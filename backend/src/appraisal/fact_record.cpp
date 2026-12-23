@@ -133,6 +133,32 @@ bool contradictory(const Fact& a, const Fact& b) {
 }
 } // namespace
 
+Json Fact::dimensions() const {
+    Json result = {{"assertion", certainty},
+                   {"provenance", {{"sourceId", source}, {"references", refs}}}};
+    if (!event.empty() && event.front() != 'U')
+        result["temporal"]["eventId"] = event;
+    if (!side.empty())
+        result["anatomy"]["side"] = side;
+    if (field == "anatomical_site")
+        result["anatomy"]["site"] = value;
+    if (field == "diagnosis" || field == "injury_type" || field == "imaging_finding" || field == "clinical_finding")
+        result["injury"]["finding"] = value;
+    if (field == "functional_impairment")
+        result["function"]["finding"] = value;
+    if (number) {
+        result["magnitude"]["value"] = *number;
+        if (!unit.empty())
+            result["magnitude"]["unit"] = unit;
+    }
+    if (field == "injury_date" || field == "age_at_injury_years" || field == "age_at_assessment_years" ||
+        field == "treatment")
+        result["temporal"]["record"] = value;
+    for (const auto& item : attributes.items())
+        result[item.key()]["quote"] = item.value();
+    return result;
+}
+
 Json Fact::json() const {
     bool image = source != "description";
     // For a scoped field the public fact attests to the quotation. Its clinical polarity is evaluated by the rule.
@@ -145,6 +171,7 @@ Json Fact::json() const {
                    {"source", image ? "image" : "description"},
                    {"sourceRefs", refs},
                    {"evidence", evidence},
+                   {"dimensions", dimensions()},
                    {"finding", finding(*this, quotedCertainty)},
                    {"verification", image ? "image_pending" : "quoted"}};
     if (!event.empty())
@@ -155,6 +182,10 @@ Json Fact::json() const {
         result["sourceFactIds"] = sourceFactIds;
     if (!assertedCertainty.empty())
         result["assertedCertainty"] = assertedCertainty;
+    if (!auxiliary.empty())
+        result["auxiliary"] = auxiliary;
+    if (!concepts.empty())
+        result["retrievalConcepts"] = concepts;
     return result;
 }
 

@@ -189,6 +189,37 @@ def main():
                 fact_text = "\n".join(f.get("evidence", "") for f in (result or {}).get("facts", []))
                 evidence_recall = (sum(q in fact_text for q in evidence_quotes) / len(evidence_quotes)
                                    if isinstance(evidence_quotes, list) and evidence_quotes else None)
+                input_ids = set(diagnostics.get("modelInputClauseIds") or [])
+                input_hit = int(bool(allowed & input_ids)) if allowed and "modelInputClauseIds" in diagnostics else None
+                annotations = case.get("referenceDimensions")
+                predicted_facts = (result or {}).get("facts", [])
+                dimension_scores = {}
+                if isinstance(annotations, list) and annotations:
+                    for dimension in ("anatomy", "injury", "magnitude", "function", "temporal",
+                                      "causality", "assertion", "provenance"):
+                        expected_items = [a for a in annotations if a.get("dimension") == dimension]
+                        if not expected_items:
+                            continue
+                        def matches_annotation(fact, annotation):
+                            quote = annotation.get("quote", "")
+                            dims = fact.get("dimensions") or {}
+                            return (dimension in dims and bool(quote) and quote in fact.get("evidence", "")
+                                    and ("value" not in annotation or fact.get("value") == annotation["value"]))
+                        dimension_scores[dimension] = sum(any(matches_annotation(f, a) for f in predicted_facts)
+                                                          for a in expected_items) / len(expected_items)
+                required_conditions = set(case.get("referenceConditionIds") or [])
+                verified = [condition for ref in (result or {}).get("references", [])
+                            if ref.get("relation") == "supports" for condition in ref.get("conditions", [])]
+                covered = {c.get("conditionId") for c in verified
+                           if c.get("met") is True and (c.get("model") or {}).get("quote")}
+                precision_counts = None
+                if case.get("referenceDimensionsComplete") is True and isinstance(annotations, list):
+                    predicted = [(f, d) for f in predicted_facts for d in (f.get("dimensions") or {})]
+                    hits = sum(any(a.get("dimension") == d and a.get("quote")
+                                   and a["quote"] in f.get("evidence", "")
+                                   and ("value" not in a or a["value"] == f.get("value"))
+                                   for a in annotations) for f, d in predicted)
+                    precision_counts = [hits, len(predicted)]
                 row = {
                     "modelId": args.model_id,
                     "caseId": case["caseId"],
@@ -225,6 +256,13 @@ def main():
                     "correctModelRejected": (int(proposed == expected["grade"] and not accepted)
                                              if proposed is not None and accepted is not None else None),
                     "factEvidenceRecall": evidence_recall,
+                    "dimensionRecall": dimension_scores or None,
+                    "dimensionPrecisionCounts": precision_counts,
+                    "modelInputHit": input_hit,
+                    "modelGradeWhenInput": (int(proposed == expected["grade"])
+                                             if input_hit == 1 and "modelGrade" in diagnostics else None),
+                    "conditionEvidenceCoverage": (len(required_conditions & covered) / len(required_conditions)
+                                                  if required_conditions else None),
                     "modelInvoked": "modelGrade" in ((result or {}).get("retrievalDiagnostics") or {}),
                     "elapsedSeconds": round(elapsed, 3),
                 }

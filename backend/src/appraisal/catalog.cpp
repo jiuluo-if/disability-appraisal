@@ -175,6 +175,17 @@ std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const
     std::vector<size_t> quality(n), ranked;
     std::map<std::string, size_t> frequency;
     auto query = tokens(text);
+    if (!includeRuleMatches) {
+        // These terms carry little anatomical or clinical discrimination.
+        // They remain in the source and never determine condition validity.
+        static const std::set<std::string> common = {
+            "本次", "此次", "患者", "受检者", "伤者", "检查", "复查", "记录", "记载", "显示",
+            "发现", "提示", "诊断", "治疗", "终结", "后", "前", "事故", "交通", "病历", "报告",
+            "正常", "异常", "情况", "相关", "临床", "明确", "目前", "进行", "以及", "程度"};
+        query.erase(std::remove_if(query.begin(), query.end(), [&](const std::string& term) {
+            return common.count(term) != 0;
+        }), query.end());
+    }
     for (const auto& term : query)
         ++frequency[term];
     for (const auto& term : query) {

@@ -107,9 +107,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     }
     Material material(sources, input.date);
     Json extracted = Json::array();
+    Json extractionCoverage = Json::array();
     const std::string sourceText = input.description + "\n" + recognized;
     const int extractionChunk = model.config.chunkChars ? model.config.chunkChars : (evidenceDriven ? 3000 : 0);
-    const bool splitSources = extractionChunk && (model.config.chunkChars || length16(sourceText) > extractionChunk);
+    const bool splitSources = evidenceDriven || (extractionChunk && (model.config.chunkChars || length16(sourceText) > extractionChunk));
     if (!splitSources) {
         std::string prompt = std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
         nlohmann::ordered_json body = {{"description", input.description}, {"recognizedText", recognized}};
@@ -117,6 +118,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             prompt += "\n\n" + std::string(contract::selectedDatePrompt);
             body["assessmentContext"] = {{"selectedInjuryDate", input.date}};
         }
+        if (evidenceDriven)
+            prompt += "\n\n" + std::string(contract::dimensionPrompt);
         if (!evidenceDriven) prompt +=
             "\n\n输出版本：" + std::string(contract::factPromptVersion) +
             "\n\n候选条款核验所需事实清单（字段名: 可接受取值短语，| 分隔）：\n" +
@@ -127,9 +130,21 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     } else {
         for (const auto& source : sources) {
             auto parts = chunks(source.text, extractionChunk);
+            size_t sourceCursor = 0;
             for (size_t i = 0; i < parts.size();) {
                 const auto& chunk = parts[i];
+                const auto position = source.text.find(chunk, sourceCursor);
+                auto coverage = [&](const char* status) {
+                    if (!evidenceDriven)
+                        return;
+                    const int start = position == std::string::npos ? -1 : length16(source.text.substr(0, position));
+                    extractionCoverage.push_back({{"sourceId", source.id}, {"start", start},
+                                                  {"end", start < 0 ? -1 : start + length16(chunk)}, {"status", status}});
+                    if (position != std::string::npos)
+                        sourceCursor = position + chunk.size();
+                };
                 if (trimInput(chunk).empty()) {
+                    coverage("empty");
                     ++i;
                     continue;
                 }
@@ -138,14 +153,22 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     std::string(factPrompt) + "\nsource=" + (source.id == "description" ? "description" : "image");
                 if (evidenceDriven && !model.config.chunkChars)
                     prompt = std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
+                if (evidenceDriven)
+                    prompt += "\n\n" + std::string(contract::dimensionPrompt);
                 if (!hints.empty())
                     prompt += "\n可能涉及的字段：\n" + hints;
                 try {
+                    OrderedJson body = {{"description", chunk}, {"recognizedText", ""}};
+                    if (evidenceDriven && !input.date.empty()) {
+                        body["assessmentContext"] = {{"selectedInjuryDate", input.date}};
+                        if (!model.config.chunkChars)
+                            prompt += "\n\n" + std::string(contract::selectedDatePrompt);
+                    }
                     auto batch = evidenceDriven && !model.config.chunkChars
-                                     ? model.complete(Stage::Extract, prompt,
-                                           OrderedJson{{"description", chunk}, {"recognizedText", ""}}.dump())
+                                     ? model.complete(Stage::Extract, prompt, body.dump())
                                      : model.complete(Stage::Extract, prompt, chunk);
                     extracted.push_back({{"sourceId", source.id}, {"output", std::move(batch)}});
+                    coverage("processed");
                     ++i;
                 } catch (const Error& e) {
                     if (evidenceDriven && e.code == "OUTPUT_TRUNCATED" && length16(chunk) > 512) {
@@ -155,6 +178,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         continue;
                     }
                     if (e.code == "OUTPUT_TRUNCATED") {
+                        coverage("truncated");
                         appendUnique(warnings, "部分材料的模型提取输出被截断，已继续核验原文，请核对遗漏。");
                         ++i;
                         continue;
@@ -164,6 +188,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (!sizeLimit)
                         throw;
                     if (size <= 512) {
+                        coverage("context_exceeded");
                         appendUnique(warnings, "部分材料的模型提取输出被截断，已继续核验原文，请核对遗漏。");
                         ++i;
                         continue;
@@ -181,132 +206,328 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     Evidence evidence = filtered ? *filtered : extractedEvidence;
     if (!material.selectedEvent.empty() && material.datedEvents.size() > 1)
         appendUnique(warnings, "已按用户所选受伤日期对应的原文事件限定本次评估；其他事件事实未用于定级。");
-    auto decision = evaluate(standard, material, evidence, input);
+    Decision decision;
+    if (evidenceDriven) {
+        decision.missing = evidence.missing;
+        if (!material.reviewReason.empty() || evidence.factLimitExceeded) {
+            decision.status = "needs_review";
+            decision.warnings = evidence.reviewReasons;
+            appendUnique(decision.warnings, material.reviewReason);
+        }
+    } else {
+        decision = evaluate(standard, material, evidence, input);
+    }
     // The same condition tree is used for both standards. The model may resolve
     // semantic unknowns with source quotes, while numeric and negative rules remain locked.
     std::string negativeEvidence;
     if (decision.status != "needs_review" &&
         (input.type != "disability" || input.treatment == "stable")) {
-        Strings allowed, grades;
-        auto candidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allowed)
-                                         : modelCandidates(standard, material, evidence, sourceText, allowed);
-        for (const auto& c : candidates)
-            appendUnique(grades, c.at("grade").get<std::string>());
-        Strings passages;
-        for (const auto& p : material.passages)
-            if (material.inScope(p) && p.source == "description")
-                passages.push_back(p.text);
-        auto scoped = join(passages, "\n");
-        std::set<std::string> relevantIds;
-        std::function<void(const Json&)> collectIds = [&](const Json& node) {
-            if (node.contains("factIds"))
-                for (const auto& id : node.at("factIds"))
-                    relevantIds.insert(id.get<std::string>());
-            if (node.contains("children"))
-                for (const auto& child : node.at("children"))
-                    collectIds(child);
+        Strings allAllowed;
+        Json stages = Json::object();
+        auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages)
+                                           : modelCandidates(standard, material, evidence, sourceText, allAllowed);
+        std::vector<Json> batches;
+        std::function<void(const Json&)> partition = [&](const Json& items) {
+            if (!evidenceDriven || items.size() <= 1 || model.tokenCount(items.dump()) <= 5000) {
+                batches.push_back(items);
+                return;
+            }
+            Json left = Json::array(), right = Json::array();
+            for (size_t i = 0; i < items.size(); ++i)
+                (i < items.size() / 2 ? left : right).push_back(items[i]);
+            partition(left);
+            partition(right);
         };
-        for (const auto& candidate : candidates)
-            collectIds(candidate.at("logic"));
-        OrderedJson facts = OrderedJson::array();
-        for (const auto& f : evidence.facts)
-            if (f.eligible && (length16(scoped) > 4000 || relevantIds.count(f.id)) &&
-                (material.selectedEvent.empty() || f.event == material.selectedEvent))
-                facts.push_back({{"id", f.id}, {"evidence", f.evidence}});
-        OrderedJson context = {{"assessmentType", input.type}, {"facts", facts},
-                               {"clauses", candidates}, {"treatmentStatus", input.treatment}};
+        partition(allCandidates);
+        Decision baseDecision = decision;
         if (evidenceDriven) {
-            // Retrieve original passages independently of extracted facts.
-            std::set<std::string> selectedIds(allowed.begin(), allowed.end());
-            std::vector<std::pair<int, size_t>> ranked;
-            for (size_t i = 0; i < material.passages.size(); ++i) {
-                const auto& p = material.passages[i];
-                if (!material.inScope(p))
-                    continue;
-                int score = 0;
-                for (auto hit : standard.search(p.text, 12, {}, false))
-                    score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? 1 : 0;
-                ranked.emplace_back(score, i);
+            baseDecision.grade = nullptr;
+            baseDecision.status = "insufficient";
+            baseDecision.refs = Json::array();
+        }
+        Decision bestDecision = decision;
+        Evidence bestEvidence = evidence;
+        bool haveAccepted = false;
+        bool allExcluded = !batches.empty();
+        Strings exclusionQuotes;
+        Json inputBatches = Json::array();
+        Json separateConclusions = Json::array();
+        auto gradeRank = [&](const Json& grade) {
+            const Strings order = input.type == "injury"
+                ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
+                : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残",
+                          "六级伤残", "七级伤残", "八级伤残", "九级伤残", "十级伤残"};
+            if (!grade.is_string())
+                return order.size();
+            return size_t(std::find(order.begin(), order.end(), grade.get<std::string>()) - order.begin());
+        };
+        for (const auto& candidates : batches) {
+            decision = baseDecision;
+            Strings allowed, grades;
+            for (const auto& candidate : candidates)
+                allowed.push_back(candidate.at("clauseId").get<std::string>());
+            for (const auto& c : candidates)
+                appendUnique(grades, c.at("grade").get<std::string>());
+            Strings passages;
+            for (const auto& p : material.passages)
+                if (material.inScope(p) && p.source == "description")
+                    passages.push_back(p.text);
+            auto scoped = join(passages, "\n");
+            std::set<std::string> relevantIds;
+            std::function<void(const Json&)> collectIds = [&](const Json& node) {
+                if (node.contains("factIds"))
+                    for (const auto& id : node.at("factIds"))
+                        relevantIds.insert(id.get<std::string>());
+                if (node.contains("children"))
+                    for (const auto& child : node.at("children"))
+                        collectIds(child);
+            };
+            for (const auto& candidate : candidates)
+                collectIds(candidate.at("logic"));
+            OrderedJson facts = OrderedJson::array();
+            for (const auto& f : evidence.facts)
+                if ((f.eligible || (evidenceDriven && (f.certainty == "conflicted" || f.certainty == "uncertain" ||
+                                                        f.certainty == "excluded"))) &&
+                    (evidenceDriven || length16(scoped) > 4000 || relevantIds.count(f.id)) &&
+                    (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
+                    OrderedJson item = {{"id", f.id}, {"evidence", f.evidence}};
+                    if (evidenceDriven) {
+                        auto dims = f.dimensions();
+                        dims.erase("provenance");
+                        item["dimensions"] = dims;
+                    }
+                    facts.push_back(item);
+                }
+            OrderedJson context = {{"assessmentType", input.type}, {"facts", facts},
+                                   {"clauses", candidates}, {"treatmentStatus", input.treatment}};
+            if (evidenceDriven) {
+                context["conflicts"] = OrderedJson(evidence.conflicts);
+                // Retrieve original passages independently of extracted facts.
+                std::set<std::string> selectedIds(allowed.begin(), allowed.end());
+                std::vector<std::pair<int, size_t>> ranked;
+                for (size_t i = 0; i < material.passages.size(); ++i) {
+                    const auto& p = material.passages[i];
+                    if (!material.inScope(p))
+                        continue;
+                    int score = 0;
+                    for (auto hit : standard.search(p.text, 12, {}, false))
+                        score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? 1 : 0;
+                    ranked.emplace_back(score, i);
+                }
+                std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+                    return a.first > b.first;
+                });
+                context["sourcePassages"] = OrderedJson::array();
+                for (const auto& [score, i] : ranked) {
+                    (void)score;
+                    const auto& p = material.passages[i];
+                    context["sourcePassages"].push_back({{"passageId", p.id()}, {"sourceId", p.source},
+                                                        {"eventId", p.event}, {"text", p.text}});
+                }
+            } else if (length16(scoped) <= 4000)
+                context["source"] = scoped;
+            if (evidenceDriven) {
+                while (model.tokenCount(context.dump()) > 10000) {
+                    auto shrink = [](OrderedJson& values) {
+                        const size_t count = std::max<size_t>(1, values.size() / 4);
+                        for (size_t i = 0; i < count && !values.empty(); ++i)
+                            values.erase(values.end() - 1);
+                    };
+                    if (!context["sourcePassages"].empty())
+                        shrink(context["sourcePassages"]);
+                    else if (!context["facts"].empty())
+                        shrink(context["facts"]);
+                    else
+                        throw Error(502, "CONTEXT_TOO_LONG", "单条条例超过判级输入预算，请人工复核。");
+                }
             }
-            std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-                return a.first > b.first;
+            auto answer = model.complete(Stage::Reference,
+                std::string(evidenceDriven ?
+                    "每项检查填写条款给出的conditionId、引用原文的passageId、factIds和quote。"
+                    "没有对应事实编号时factIds填[]。rationale说明医学语义及事件关系为何支持或反对条件。"
+                    "unknownReason区分未提取、语义待确认、缺少材料和冲突，已解决填none。"
+                    "reviewOnly条例仅供人工复核。冲突事实不可当作确定事实。引用存在不能证明条件成立。"
+                    "标准要求分别评定的独立损伤可填additionalSelections并说明separationBasis，"
+                    "同一损伤的备选等级不得重复列入。没有独立结论时填[]。" : "") +
+                "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
+                "同义医学表达可作为证据，须核对部位、侧别、性质、数量、时间及本次事件。"
+                "logic中的all表示全部满足，any表示任一满足。checks填写对应condition的index和status及quote。"
+                "只填写判级所需的条件，any可引用满足的分支。伤情等级由重至轻为重伤一级、重伤二级、"
+                "轻伤一级、轻伤二级、轻微伤。伤残一级最重，十级最轻。等级顺序仅用于已满足条款的比较。"
+                "status填写satisfied、contradicted或unknown。未知条件不得视为满足。"
+                "locked为true时遵循程序给出的明确状态。not_extracted表示尚未提取，semantic_pending表示语义待核，"
+                "material_missing表示缺少材料。请查阅sourcePassages和facts，不能凭空补充。"
+                "每个满足的未知条件必须逐字引用原文中的quote。"
+                "没有可确认条款时clauseId填null，材料不足填insufficient或review。"
+                "仅伤情所有候选均有相关反证且没有未知条件时可填not_minor，"
+                "逐条在checks中给出足以排除各条例的条件编号和原文依据。"
+                "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。",
+                context.dump(), allowed, grades, true);
+            if (evidenceDriven && answer.at("status") == "review" && answer.at("clauseId").is_string()) {
+                const auto requested = answer.at("clauseId").get<std::string>();
+                auto found = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
+                    return c.at("clauseId") == requested && !c.value("reviewOnly", false);
+                });
+                if (found != candidates.end()) {
+                    auto reviewContext = context;
+                    reviewContext["clauses"] = OrderedJson::array({OrderedJson(*found)});
+                    answer = model.complete(Stage::Review,
+                        "独立核对该条例的必要条件、冲突与事件归属。仅使用给出的原文句段。"
+                        "逐项填写conditionId、passageId、factIds、quote、rationale、unknownReason。"
+                        "有明确证据才填satisfied，无法确认填unknown。全部必要条件成立才填grade，"
+                        "否则填review或insufficient。additionalSelections填[]。", reviewContext.dump(), {requested}, grades, true);
+                }
+            }
+            const auto selected = answer.at("clauseId");
+            auto citationsValid = [&](const Json& checks) {
+                if (!evidenceDriven)
+                    return true;
+                std::set<std::string> passageIds, factIds;
+                for (const auto& p : context["sourcePassages"])
+                    passageIds.insert(p.at("passageId").get<std::string>());
+                for (const auto& f : context["facts"])
+                    factIds.insert(f.at("id").get<std::string>());
+                for (const auto& check : checks) {
+                    if (check.at("status") == "unknown")
+                        continue;
+                    if (!passageIds.count(check.value("passageId", std::string{})))
+                        return false;
+                    for (const auto& id : check.at("factIds"))
+                        if (!id.is_string() || !factIds.count(id.get<std::string>()))
+                            return false;
+                }
+                return true;
+            };
+            const bool citationsInInput = citationsValid(answer.at("checks"));
+            auto initialDiagnostics = decision.diagnostics;
+            bool accepted = false;
+            Evidence trialEvidence = evidence;
+            if (citationsInInput && answer.at("status") == "grade" && selected.is_string() &&
+                std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end()) {
+                auto confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), answer.at("checks"), evidenceDriven);
+                if (confirmed.status == "preliminary") {
+                    decision = std::move(confirmed);
+                    accepted = true;
+                    if (!evidenceDriven)
+                        evidence = trialEvidence;
+                }
+            }
+            const auto quote = answer.at("evidenceQuote").get<std::string>();
+            const bool sourceQuote = !quote.empty() && std::any_of(sources.begin(), sources.end(), [&](const Source& s) {
+                return contains(s.text, normalize(quote));
             });
-            context["sourcePassages"] = OrderedJson::array();
-            int budget = 6000;
-            for (const auto& [score, i] : ranked) {
-                (void)score;
-                const auto& p = material.passages[i];
-                const int size = length16(p.text);
-                if (size > budget)
-                    continue;
-                context["sourcePassages"].push_back({{"sourceId", p.source}, {"text", p.text}});
-                budget -= size;
-            }
-        } else if (length16(scoped) <= 4000)
-            context["source"] = scoped;
-        auto answer = model.complete(Stage::Reference,
-            "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
-            "同义医学表达可作为证据，须核对部位、侧别、性质、数量、时间及本次事件。"
-            "logic中的all表示全部满足，any表示任一满足。checks填写对应condition的index和status及quote。"
-            "只填写判级所需的条件，any可引用满足的分支。伤情等级由重至轻为重伤一级、重伤二级、"
-            "轻伤一级、轻伤二级、轻微伤。伤残一级最重，十级最轻。等级顺序仅用于已满足条款的比较。"
-            "status填写satisfied、contradicted或unknown。未知条件不得视为满足。"
-            "locked为true时遵循程序给出的明确状态。not_extracted表示尚未提取，semantic_pending表示语义待核，"
-            "material_missing表示缺少材料。请查阅sourcePassages和facts，不能凭空补充。"
-            "每个满足的未知条件必须逐字引用原文中的quote。"
-            "没有可确认条款时clauseId填null，checks填[]，status填insufficient或review。"
-            "仅伤情有客观排除证据时可填not_minor，并逐字填写evidenceQuote。"
-            "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。",
-            context.dump(), allowed, grades, true);
-        const auto selected = answer.at("clauseId");
-        auto initialDiagnostics = decision.diagnostics;
-        bool accepted = false;
-        if (answer.at("status") == "grade" && selected.is_string() &&
-            std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end()) {
-            auto confirmed = confirmModelClause(standard, material, evidence, selected.get<std::string>(), answer.at("checks"), evidenceDriven);
-            if (confirmed.status == "preliminary") {
-                decision = std::move(confirmed);
+            const bool explicitNegative = !matches(quote, R"(未见|未发现|未达|无明显|没有|不足|小于|低于|未及|未检出|正常)", 1).empty();
+            const bool notMinor = !evidenceDriven && input.type == "injury" && decision.status != "preliminary" &&
+                                  context.contains("source") && answer.at("status") == "not_minor" &&
+                                  selected.is_null() && answer.at("checks").empty() && sourceQuote && explicitNegative;
+            if (notMinor) {
+                negativeEvidence = quote;
+                decision.grade = nullptr;
+                decision.status = "not_minor";
+                decision.missing.clear();
                 accepted = true;
             }
+            if (!accepted) {
+                decision.grade = nullptr;
+                decision.status = "insufficient";
+                for (auto& ref : decision.refs)
+                    if (ref.at("relation") == "supports")
+                        ref["relation"] = "incomplete";
+                appendUnique(decision.missing, "需核实模型未能确认的条款适用条件。");
+            }
+            decision.diagnostics = std::move(initialDiagnostics);
+            decision.diagnostics["modelClauseId"] = selected;
+            decision.diagnostics["modelGrade"] = nullptr;
+            if (selected.is_string())
+                for (const auto& candidate : candidates)
+                    if (candidate.at("clauseId") == selected)
+                        decision.diagnostics["modelGrade"] = candidate.at("grade");
+            if (evidenceDriven) {
+                decision.diagnostics["workflow"] = "EVIDENCE";
+                decision.diagnostics["candidateClauseIds"] = allowed;
+                decision.diagnostics["retainedClauseIds"] = allowed;
+                decision.diagnostics["modelAccepted"] = accepted;
+            }
+            decision.diagnostics["modelStatus"] = answer.at("status");
+            decision.diagnostics["modelChecks"] = answer.at("checks");
+            if (evidenceDriven) {
+                const bool excluded = citationsInInput && input.type == "injury" && answer.at("status") == "not_minor" &&
+                    selected.is_null() && confirmExclusions(material, candidates, answer.at("checks"));
+                allExcluded &= excluded;
+                if (excluded)
+                    for (const auto& check : answer.at("checks"))
+                        appendUnique(exclusionQuotes, check.value("quote", std::string{}));
+                inputBatches.push_back({{"clauseIds", allowed}, {"modelClauseId", selected},
+                                        {"status", answer.at("status")}, {"accepted", accepted},
+                                        {"checks", answer.at("checks")}, {"excluded", excluded}});
+                inputBatches.back()["passageIds"] = Json::array();
+                for (const auto& p : context["sourcePassages"])
+                    inputBatches.back()["passageIds"].push_back(Json(p.at("passageId")));
+                inputBatches.back()["factIds"] = Json::array();
+                for (const auto& f : context["facts"])
+                    inputBatches.back()["factIds"].push_back(Json(f.at("id")));
+                if (accepted && (!haveAccepted || gradeRank(decision.grade) < gradeRank(bestDecision.grade))) {
+                    bestDecision = decision;
+                    separateConclusions = Json::array();
+                    std::set<std::string> used;
+                    auto collectProof = [&](const Decision& d) {
+                        for (const auto& ref : d.refs)
+                            for (const auto& condition : ref.at("conditions"))
+                                if (condition.value("met", Json(nullptr)) == true)
+                                    for (const auto& fid : condition.at("factIds"))
+                                        used.insert(fid.get<std::string>());
+                    };
+                    collectProof(decision);
+                    for (const auto& extra : answer.at("additionalSelections")) {
+                        if (!extra.at("clauseId").is_string() || extra.at("separationBasis").get<std::string>().empty() ||
+                            !citationsValid(extra.at("checks")))
+                            continue;
+                        const auto id = extra.at("clauseId").get<std::string>();
+                        if (id == selected || std::find(allowed.begin(), allowed.end(), id) == allowed.end())
+                            continue;
+                        auto extraEvidence = trialEvidence;
+                        auto independent = confirmModelClause(standard, material, extraEvidence, id, extra.at("checks"), true);
+                        if (independent.status != "preliminary")
+                            continue;
+                        bool overlaps = false;
+                        for (const auto& ref : independent.refs)
+                            for (const auto& condition : ref.at("conditions"))
+                                if (condition.value("met", Json(nullptr)) == true)
+                                    for (const auto& fid : condition.at("factIds"))
+                                        overlaps |= used.count(fid.get<std::string>()) != 0;
+                        if (overlaps)
+                            continue;
+                        trialEvidence = std::move(extraEvidence);
+                        collectProof(independent);
+                        separateConclusions.push_back({{"clauseId", id}, {"grade", independent.grade},
+                                                       {"references", independent.refs},
+                                                       {"separationBasis", extra.at("separationBasis")},
+                                                       {"requiresReview", true}});
+                    }
+                    bestEvidence = std::move(trialEvidence);
+                    haveAccepted = true;
+                } else if (!haveAccepted) {
+                    bestDecision = decision;
+                }
+            }
         }
-        const auto quote = answer.at("evidenceQuote").get<std::string>();
-        const bool sourceQuote = !quote.empty() && std::any_of(sources.begin(), sources.end(), [&](const Source& s) {
-            return contains(s.text, normalize(quote));
-        });
-        const bool explicitNegative = !matches(quote, R"(未见|未发现|未达|无明显|没有|不足|小于|低于|未及|未检出|正常)", 1).empty();
-        const bool notMinor = input.type == "injury" && decision.status != "preliminary" &&
-                              context.contains("source") && answer.at("status") == "not_minor" &&
-                              selected.is_null() && answer.at("checks").empty() && sourceQuote && explicitNegative;
-        if (notMinor) {
-            negativeEvidence = quote;
-            decision.grade = nullptr;
-            decision.status = "not_minor";
-            decision.missing.clear();
-            accepted = true;
-        }
-        if (!accepted) {
-            decision.grade = nullptr;
-            decision.status = "insufficient";
-            for (auto& ref : decision.refs)
-                if (ref.at("relation") == "supports")
-                    ref["relation"] = "incomplete";
-            appendUnique(decision.missing, "需核实模型未能确认的条款适用条件。");
-        }
-        decision.diagnostics = std::move(initialDiagnostics);
-        decision.diagnostics["modelClauseId"] = selected;
-        decision.diagnostics["modelGrade"] = nullptr;
-        if (selected.is_string())
-            for (const auto& candidate : candidates)
-                if (candidate.at("clauseId") == selected)
-                    decision.diagnostics["modelGrade"] = candidate.at("grade");
         if (evidenceDriven) {
+            decision = std::move(bestDecision);
+            if (haveAccepted)
+                evidence = std::move(bestEvidence);
+            if (!haveAccepted && allExcluded && input.type == "injury") {
+                decision.status = "not_minor";
+                decision.grade = nullptr;
+                decision.missing.clear();
+                negativeEvidence = join(exclusionQuotes, "；");
+            }
+            decision.diagnostics.update(stages);
+            decision.diagnostics["inputBatches"] = std::move(inputBatches);
+            decision.diagnostics["modelInputClauseIds"] = allAllowed;
+                decision.diagnostics["independentConclusions"] = std::move(separateConclusions);
+            decision.diagnostics["extractionCoverage"] = extractionCoverage;
             decision.diagnostics["workflow"] = "EVIDENCE";
-            decision.diagnostics["candidateClauseIds"] = allowed;
-            decision.diagnostics["retainedClauseIds"] = allowed;
-            decision.diagnostics["modelAccepted"] = accepted;
         }
-        decision.diagnostics["modelStatus"] = answer.at("status");
-        decision.diagnostics["modelChecks"] = answer.at("checks");
     }
     Json facts = Json::array();
     std::set<std::string> publicIds;
@@ -386,6 +607,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     result["warnings"] = std::move(warnings);
     result["executionMetrics"] = model.metrics();
     result["retrievalDiagnostics"] = std::move(decision.diagnostics);
+    if (result["retrievalDiagnostics"].contains("independentConclusions"))
+        result["independentConclusions"] = result["retrievalDiagnostics"]["independentConclusions"];
     return result;
 }
 

@@ -578,15 +578,16 @@ Json modelLogic(const Json& node, const Context& ctx, size_t& index) {
             {"locked", lockedCondition(node)}, {"factIds", proof}};
 }
 
-Json evidenceLogic(const Json& node, const Context& ctx, size_t& index) {
+Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const std::string& clauseId) {
     const auto op = node.at("op").get<std::string>();
     if (op == "all" || op == "any") {
         Json children = Json::array();
         for (const auto& child : node.at("children"))
-            children.push_back(evidenceLogic(child, ctx, index));
+            children.push_back(evidenceLogic(child, ctx, index, clauseId));
         return {{"op", op}, {"children", children}};
     }
     auto logic = modelLogic(node, ctx, index);
+    logic["conditionId"] = clauseId + ":" + std::to_string(index - 1);
     auto checked = tree(node, ctx);
     if (checked.met)
         logic["locked"] = true;
@@ -693,7 +694,8 @@ Json modelCandidates(const Catalog& standard, const Material& material, const Ev
     return proven.empty() ? possible : proven;
 }
 
-Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids) {
+Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids,
+                        Json* stages) {
     ids.clear();
     Json result = Json::array();
     std::map<size_t, double> scores;
@@ -718,6 +720,10 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
             facts += fact.evidence + "\n";
             if (fact.value.is_string())
                 facts += fact.value.get<std::string>() + "\n";
+            for (const auto& linkConcept : fact.concepts)
+                if (linkConcept.contains("related") && linkConcept["related"].is_string())
+                    addQuery(linkConcept["related"].get<std::string>(), 12,
+                             linkConcept.value("relation", "") == "synonym" ? 1.5 : 0.7);
         }
     addQuery(facts, 40, 2.0);
     std::vector<std::pair<size_t, double>> ranked(scores.begin(), scores.end());
@@ -727,22 +733,84 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     const auto ages = eventAges(evidence);
     Context ctx{evidence, material, ages};
     const auto& clauses = standard.document.at("clauses");
+    Json rawIds = Json::array(), retainedIds = Json::array(), filtered = Json::array();
     for (const auto& entry : ranked) {
-        if (result.size() == 32)
-            break;
         const auto& clause = clauses[entry.first];
+        const auto id = clause.at("id").get<std::string>();
+        rawIds.push_back(id);
         const auto& annotation = clause.at("conditionLogic");
-        if (annotation.at("annotation") != "explicit")
-            continue;
+        const bool opaque = annotation.at("annotation") != "explicit";
+        if (!opaque) {
+            const auto check = tree(annotation.at("logic"), ctx);
+            if (check.met == false && !check.proof.empty()) {
+                filtered.push_back({{"clauseId", id}, {"reason", "explicit_contradiction"}});
+                continue;
+            }
+        }
         size_t index = 0;
-        auto logic = evidenceLogic(annotation.at("logic"), ctx, index);
-        if (index > 32)
-            continue;
-        ids.push_back(clause.at("id").get<std::string>());
-        result.push_back({{"clauseId", clause.at("id")}, {"grade", clause.at("grade")},
-                          {"text", clause.at("text")}, {"logic", logic}});
+        Json logic;
+        if (opaque) {
+            logic = {{"op", "condition"}, {"conditionId", id + ":0"}, {"index", 0},
+                     {"text", clause.at("text")}, {"state", "semantic_pending"}, {"locked", true},
+                     {"factIds", Json::array()}};
+        } else {
+            logic = evidenceLogic(annotation.at("logic"), ctx, index, id);
+        }
+        if (index > 32) {
+            // Keep the official clause available for manual review.
+            logic = {{"op", "condition"}, {"conditionId", id + ":0"}, {"index", 0},
+                     {"text", clause.at("text")}, {"state", "semantic_pending"}, {"locked", true},
+                     {"factIds", Json::array()}};
+        }
+        ids.push_back(id);
+        retainedIds.push_back(id);
+        result.push_back({{"clauseId", id}, {"grade", clause.at("grade")},
+                          {"text", clause.at("text")}, {"reviewOnly", opaque || index > 32}, {"logic", logic}});
+    }
+    if (stages) {
+        (*stages)["candidateClauseIds"] = std::move(rawIds);
+        (*stages)["retainedClauseIds"] = std::move(retainedIds);
+        (*stages)["filteredClauses"] = std::move(filtered);
     }
     return result;
+}
+
+bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks) {
+    if (candidates.empty() || !checks.is_array())
+        return false;
+    std::map<std::string, Json> verdicts;
+    for (const auto& check : checks) {
+        if (!check.is_object() || !check.contains("conditionId") || !check["conditionId"].is_string() ||
+            !verdicts.emplace(check["conditionId"].get<std::string>(), check).second)
+            return false;
+    }
+    std::function<bool(const Json&)> excluded = [&](const Json& node) {
+        const auto op = node.at("op").get<std::string>();
+        if (op == "all" || op == "any") {
+            auto predicate = [&](const Json& child) { return excluded(child); };
+            const auto& children = node.at("children");
+            return op == "all" ? std::any_of(children.begin(), children.end(), predicate)
+                               : !children.empty() && std::all_of(children.begin(), children.end(), predicate);
+        }
+        auto found = verdicts.find(node.at("conditionId").get<std::string>());
+        if (found == verdicts.end())
+            return false;
+        const auto& check = found->second;
+        if (check.value("status", "") != "contradicted" || check.value("unknownReason", "") != "none" ||
+            check.value("rationale", std::string{}).empty())
+            return false;
+        if (node.value("locked", false) && node.value("state", "") != "contradicted")
+            return false;
+        const auto quote = normalize(check.value("quote", std::string{}));
+        const auto passage = check.value("passageId", std::string{});
+        return !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+            return p.id() == passage && material.inScope(p) && contains(p.text, quote);
+        });
+    };
+    for (const auto& candidate : candidates)
+        if (candidate.value("reviewOnly", false) || !excluded(candidate.at("logic")))
+            return false;
+    return true;
 }
 
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
@@ -786,15 +854,43 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         const size_t at = index++;
         auto known = tree(node, ctx);
         Check resolved;
+        if (known.met == false)
+            resolved = known;
         auto verdict = indexed.find(at);
         if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
+            const auto& check = verdict->second;
+            const auto quote = check.value("quote", std::string{});
+            const auto passageId = check.value("passageId", std::string{});
+            if (evidenceDriven) {
+                if (check.value("conditionId", std::string{}) != id + ":" + std::to_string(at) ||
+                    passageId.empty() || quote.empty() || check.value("rationale", std::string{}).empty() ||
+                    check.value("unknownReason", std::string{}) != "none" ||
+                    !check.contains("factIds") || !check.at("factIds").is_array())
+                    return resolved;
+                const auto passage = std::find_if(material.passages.begin(), material.passages.end(),
+                    [&](const Passage& p) { return p.id() == passageId && material.inScope(p) &&
+                                                   contains(p.text, normalize(quote)); });
+                if (passage == material.passages.end())
+                    return resolved;
+                for (const auto& factId : check.at("factIds")) {
+                    if (!factId.is_string())
+                        return resolved;
+                    auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
+                        return f.id == factId && std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+                            return ref.value("passageId", std::string{}) == passageId;
+                        });
+                    });
+                    if (fact == evidence.facts.end())
+                        return resolved;
+                }
+            }
             if (known.met == true) {
                 resolved = known;
             } else if (!known.met && !lockedCondition(node)) {
                 const auto quote = verdict->second.value("quote", std::string{});
                 const auto text = node.value("sourceText", std::string{});
                 if (evidenceDriven || semanticSite(text, quote)) {
-                    auto factId = recordSemanticQuote(evidence, material, quote);
+                    auto factId = recordSemanticQuote(evidence, material, quote, evidenceDriven ? passageId : "");
                     auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
                                              [&](const Fact& f) { return f.id == factId && f.eligible; });
                     if (fact != evidence.facts.end()) {
@@ -804,7 +900,15 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 }
             }
         }
-        conditions.push_back(condition(node, resolved));
+        auto detail = condition(node, resolved);
+        if (evidenceDriven) {
+            detail["conditionId"] = id + ":" + std::to_string(at);
+            if (verdict != indexed.end())
+                for (const char* key : {"status", "quote", "passageId", "factIds", "rationale", "unknownReason"})
+                    if (verdict->second.contains(key))
+                        detail["model"][key] = verdict->second.at(key);
+        }
+        conditions.push_back(std::move(detail));
         return resolved;
     };
     const auto& root = found->at("conditionLogic").at("logic");

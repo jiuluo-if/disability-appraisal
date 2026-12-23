@@ -130,6 +130,14 @@ def pipeline_metrics(rows):
     model_checked = [r for r in graded if r.get("retainedHit") == 1 and r.get("modelInvoked")]
     rejected = [r for r in graded if r.get("correctModelRejected") is not None]
     evidence = [r["factEvidenceRecall"] for r in rows if r.get("factEvidenceRecall") is not None]
+    input_hits = [r["modelInputHit"] for r in graded if r.get("modelInputHit") is not None]
+    conditional = [r["modelGradeWhenInput"] for r in graded if r.get("modelGradeWhenInput") is not None]
+    coverage = [r["conditionEvidenceCoverage"] for r in rows if r.get("conditionEvidenceCoverage") is not None]
+    dimensions = defaultdict(list)
+    precision = [r["dimensionPrecisionCounts"] for r in rows if r.get("dimensionPrecisionCounts") is not None]
+    for row in rows:
+        for dimension, score in (row.get("dimensionRecall") or {}).items():
+            dimensions[dimension].append(score)
     return {
         "runs": len(rows), "cases": len(cases), "correct": sum(r["exactMatch"] for r in rows),
         "candidateHits": [sum(r["candidateHit"] for r in candidates), len(candidates)],
@@ -144,6 +152,12 @@ def pipeline_metrics(rows):
         "modelGradeWhenRetained": [sum(r["modelGrade"] == r["expectedGrade"] for r in model_checked), len(model_checked)],
         "correctModelRejected": [sum(r["correctModelRejected"] for r in rejected), len(rejected)],
         "factEvidenceRecall": statistics.mean(evidence) if evidence else None,
+        "dimensionRecall": {key: statistics.mean(values) for key, values in dimensions.items()},
+        "dimensionPrecision": (sum(p[0] for p in precision) / sum(p[1] for p in precision)
+                               if precision and sum(p[1] for p in precision) else None),
+        "modelInputHits": [sum(input_hits), len(input_hits)],
+        "modelGradeWhenInput": [sum(conditional), len(conditional)],
+        "conditionEvidenceCoverage": statistics.mean(coverage) if coverage else None,
         "gradedMaterialInsufficient": sum(r.get("expectedStatus") == "insufficient" and bool(r.get("actualGrade"))
                                           for r in rows),
         "modelCalls": sum(sum(u.get("calls", [])) for u in usage),

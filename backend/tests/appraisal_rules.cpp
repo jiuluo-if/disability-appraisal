@@ -66,12 +66,79 @@ int main(int argc, char** argv) {
         std::vector<Source> sources{{"description", normalize("本次外伤后检查发现颅内感染形成脓腔。")}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);
-        auto checks = Json::array({{{"index", size_t(0)}, {"status", "satisfied"}, {"quote", "颅内感染形成脓腔"}}});
-        return confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status == "preliminary";
+        auto checks = Json::array({{{"index", size_t(0)}, {"status", "satisfied"}, {"quote", "颅内感染形成脓腔"},
+                                   {"conditionId", "5.1.2.j:0"}, {"passageId", material.passages.front().id()},
+                                   {"factIds", Json::array()}, {"rationale", "模型判定该描述支持条件"},
+                                   {"unknownReason", "none"}}});
+        const bool accepted = confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status == "preliminary";
+        checks[0]["passageId"] = "description@999";
+        const bool rejected = confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status != "preliminary";
+        return accepted && rejected;
     };
     if (!paraphrase()) {
         std::cerr << "Source-grounded semantic paraphrase rejected\n";
         ++failures;
+    }
+    {
+        std::vector<Source> sources{{"description", normalize("右膝活动正常。左膝活动受限。")}};
+        Material material(sources, "");
+        Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
+            {"op", "any"}, {"children", Json::array({
+                {{"op", "condition"}, {"conditionId", "C:0"}, {"locked", false}},
+                {{"op", "condition"}, {"conditionId", "C:1"}, {"locked", false}}
+            })}}}}});
+        Json checks = Json::array({{{"conditionId", "C:0"}, {"status", "contradicted"},
+            {"unknownReason", "none"}, {"rationale", "对应部位检查正常"}, {"quote", "右膝活动正常"},
+            {"passageId", material.passages.front().id()}}});
+        if (confirmExclusions(material, candidates, checks)) {
+            std::cerr << "Unknown alternative incorrectly excluded\n";
+            ++failures;
+        }
+    }
+    {
+        std::vector<Source> sources{{"description", normalize("本次右膝活动受限。复查右膝屈曲80度。")}};
+        Material material(sources, "");
+        const auto& standard = catalog("disability");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        for (const auto& p : material.passages) {
+            if (p.id() != p.source + "@" + std::to_string(p.start)) {
+                std::cerr << "Unstable passage identifier\\n";
+                ++failures;
+            }
+        }
+        for (const auto& f : evidence.facts) {
+            auto dimensions = f.json().at("dimensions");
+            if (!dimensions.contains("assertion") || !dimensions.contains("provenance")) {
+                std::cerr << "Missing fact provenance dimensions\\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        Evidence evidence;
+        Fact a{};
+        a.id = "F1";
+        a.field = "functional_impairment";
+        a.value = "右膝活动受限";
+        a.evidence = "右膝活动受限";
+        a.source = "description";
+        a.event = "E1";
+        a.certainty = "reported";
+        a.eligible = true;
+        a.refs = Json::array({{{"sourceId", "description"}}});
+        Fact b = a;
+        b.id = "F2";
+        b.source = "image-1";
+        b.refs = Json::array({{{"sourceId", "image-1"}}});
+        Fact c = b;
+        c.id = "F3";
+        c.event = "E2";
+        evidence.facts = {a, b, c};
+        mergeClinicalFindings(evidence);
+        if (evidence.facts.size() != 2 || evidence.facts.front().refs.size() != 2) {
+            std::cerr << "Cross-report deduplication or event isolation failed\n";
+            ++failures;
+        }
     }
     {
         const auto& standard = catalog("injury");

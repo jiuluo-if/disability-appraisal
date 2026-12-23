@@ -162,6 +162,7 @@ std::vector<Match> injuryAnchors(const std::string& text) {
 Json ref(const Passage& p, const std::string& evidence, int at) {
     return {{"source", p.source == "description" ? "description" : "image"},
             {"sourceId", p.source},
+            {"passageId", p.id()},
             {"evidence", evidence},
             {"normalizedStart", p.start + at},
             {"normalizedEnd", p.start + at + length16(evidence)}};
@@ -1253,16 +1254,28 @@ bool Material::inScope(const Passage& p) const {
     return p.current && (selectedEvent.empty() || p.event.empty() || p.event == selectedEvent);
 }
 
-std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& rawQuote) {
+std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& rawQuote,
+                                const std::string& passageId) {
     const auto quote = normalize(rawQuote);
     if (length16(quote) < 2 || length16(quote) > 240 || !material.reviewReason.empty())
         return {};
     for (const auto& p : material.passages) {
+        if (!passageId.empty() && p.id() != passageId)
+            continue;
         if (!material.inScope(p) || p.priorHistoryStart >= 0 ||
             (!material.selectedEvent.empty() && p.event != material.selectedEvent))
             continue;
         const auto pos = p.text.find(quote);
         if (pos == std::string::npos)
+            continue;
+        bool disputed = false;
+        for (const auto& f : evidence.facts)
+            if (f.certainty == "conflicted" && (contains(f.evidence, quote) || contains(quote, f.evidence)) &&
+                std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& r) {
+                    return r.value("passageId", std::string{}) == p.id();
+                }))
+                disputed = true;
+        if (disputed)
             continue;
         const auto context = contextAt(p.text, pos, pos + quote.size());
         if (historic(context) || negative(context) || uncertain(context) || otherSubject(context) || restrictedScope(context))
@@ -1500,6 +1513,41 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                         }
                         const auto before = out.facts.size();
                         auto& fact = add(out, linked, name, value, excerpt, state, at);
+                        if (raw.contains("dimensions") && raw["dimensions"].is_object()) {
+                            static const std::set<std::string> dimensions = {
+                                "anatomy", "injury", "magnitude", "function", "temporal", "causality"};
+                            for (const auto& item : raw["dimensions"].items())
+                                if (dimensions.count(item.key()) && item.value().is_string()) {
+                                    auto text = normalize(item.value().get<std::string>());
+                                    if (!text.empty() && contains(fact.evidence, text))
+                                        fact.attributes[item.key()] = text;
+                                }
+                        }
+                        if (raw.contains("auxiliary") && raw["auxiliary"].is_object()) {
+                            static const std::set<std::string> keys = {"subject", "examination", "treatment", "documentType"};
+                            for (const auto& item : raw["auxiliary"].items())
+                                if (keys.count(item.key()) && item.value().is_string()) {
+                                    auto text = normalize(item.value().get<std::string>());
+                                    if (!text.empty() && contains(fact.evidence, text))
+                                        fact.auxiliary[item.key()] = text;
+                                }
+                        }
+                        if (raw.contains("concepts") && raw["concepts"].is_array())
+                            for (const auto& linkConcept : raw["concepts"]) {
+                                if (!linkConcept.is_object() || !linkConcept.contains("term") || !linkConcept["term"].is_string() ||
+                                    !linkConcept.contains("related") || !linkConcept["related"].is_string() ||
+                                    !linkConcept.contains("relation") || !linkConcept["relation"].is_string())
+                                    continue;
+                                const auto term = normalize(linkConcept["term"].get<std::string>());
+                                const auto related = normalize(linkConcept["related"].get<std::string>());
+                                const auto relation = linkConcept["relation"].get<std::string>();
+                                if (!term.empty() && !related.empty() && contains(fact.evidence, term) &&
+                                    (relation == "synonym" || relation == "is_a" || relation == "related")) {
+                                    Json link = {{"term", term}, {"related", related}, {"relation", relation}};
+                                    if (std::find(fact.concepts.begin(), fact.concepts.end(), link) == fact.concepts.end())
+                                        fact.concepts.push_back(link);
+                                }
+                            }
                         if (out.facts.size() > before) {
                             fact.origin = FactOrigin::Model;
                             fact.eventFromExtraction = raw.contains("eventId") && raw["eventId"].is_string();

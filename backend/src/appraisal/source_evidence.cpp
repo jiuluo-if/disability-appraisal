@@ -224,7 +224,16 @@ void mergeClinicalFindings(Evidence& evidence) {
     std::map<std::string, std::string> aliases;
     for (auto& f : evidence.facts) {
         auto prior = merged.end();
-        if (f.field == "clinical_finding" && f.source == "description" && f.eligible)
+        // Exact cross-report identity requires an established event and the same
+        // finding, side, measurement and assertion. Keep every source reference.
+        if (!f.event.empty() && f.event.front() != 'U' && !f.evidence.empty() && f.parents.empty())
+            prior = std::find_if(merged.begin(), merged.end(), [&](const Fact& item) {
+                return item.source != f.source && item.event == f.event && item.field == f.field &&
+                       item.value == f.value && item.evidence == f.evidence && item.side == f.side &&
+                       item.number == f.number && item.unit == f.unit && item.certainty == f.certainty &&
+                       item.parents.empty();
+            });
+        if (prior == merged.end() && f.field == "clinical_finding" && f.source == "description" && f.eligible)
             prior = std::find_if(merged.begin(), merged.end(), [&](const Fact& item) {
                 return item.field == f.field && item.value == f.value && item.source == f.source &&
                        item.event == f.event && item.eligible &&
@@ -235,6 +244,10 @@ void mergeClinicalFindings(Evidence& evidence) {
             continue;
         }
         aliases.emplace(f.id, prior->id);
+        if (f.eligible && !prior->eligible) {
+            prior->eligible = true;
+            prior->source = f.source;
+        }
         if (f.certainty == "observed" ||
             (prior->certainty != "observed" && f.evidence.size() > prior->evidence.size())) {
             prior->evidence = f.evidence;
@@ -244,6 +257,15 @@ void mergeClinicalFindings(Evidence& evidence) {
             appendReference(prior->refs, ref);
         for (const auto& id : f.sourceFactIds)
             appendUnique(prior->sourceFactIds, id);
+        for (const auto& attr : f.attributes.items())
+            if (!prior->attributes.contains(attr.key()))
+                prior->attributes[attr.key()] = attr.value();
+        for (const auto& linkConcept : f.concepts)
+            if (std::find(prior->concepts.begin(), prior->concepts.end(), linkConcept) == prior->concepts.end())
+                prior->concepts.push_back(linkConcept);
+        for (const auto& attr : f.auxiliary.items())
+            if (!prior->auxiliary.contains(attr.key()))
+                prior->auxiliary[attr.key()] = attr.value();
     }
     evidence.facts = std::move(merged);
     auto replace = [&](Strings ids) {

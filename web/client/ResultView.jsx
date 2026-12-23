@@ -84,6 +84,14 @@ export function ResultView({ result, busy, elapsed, error, onRetry, retryDisable
         <a className="source-link" href={reference.sourceUrl} target="_blank" rel="noreferrer"><ExternalLink size={13} /> 官方原文 · {result.standard.version}</a>
       </div>) : <p className="muted">当前材料尚不能支持引用具体等级条款。</p>}
     </section>
+    {(result.independentConclusions || []).length > 0 && <section className="report-section">
+      <h3>其他独立评定建议</h3>
+      {result.independentConclusions.map(item => <div className="reference-row" key={item.clauseId}>
+        <strong>{item.clauseId} · {item.grade}</strong>
+        <p>{item.separationBasis}（分别评定依据需专业复核）</p>
+        {item.references.map(ref => <p key={ref.id}>{ref.text}</p>)}
+      </div>)}
+    </section>}
     {result.missingMaterials.length > 0 && <section className="report-section missing-materials"><h3><AlertTriangle size={17} />需补充材料</h3><ul>{result.missingMaterials.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
     {result.nextSteps.length > 0 && <section className="report-section"><h3>后续核对</h3><ol>{result.nextSteps.map((item, index) => <li key={index}>{item}</li>)}</ol></section>}
     {result.recognizedText && <details className="report-section transcription"><summary>报告识别原文 · 待人工核对</summary><pre>{result.recognizedText}</pre><button type="button" className="text-button" onClick={() => onEditText(result.recognizedText)}>补入描述并重新核对</button></details>}

@@ -1,6 +1,7 @@
 #include "appraisal.hpp"
 #include "model_contract.hpp"
 #include "httplib.h"
+#include <cstdlib>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -250,6 +251,21 @@ void checkDeadline(Clock::time_point deadline) {
         timeout();
 }
 
+size_t Model::tokenCount(const std::string& text) const {
+    const auto payload = Json{{"content", text}, {"add_special", false}, {"parse_special", false}}.dump();
+    auto response = modelRequest(config, std::min(deadline, Clock::now() + std::chrono::seconds(5)), cancelled,
+                                 std::chrono::seconds(2), [&](httplib::Client& client) {
+        return client.Post("/tokenize", payload, "application/json");
+    });
+    if (response && response->status == 200) {
+        const auto body = Json::parse(response->body, nullptr, false);
+        if (body.contains("tokens") && body["tokens"].is_array())
+            return body["tokens"].size();
+    }
+    // Compatible servers without tokenization use a conservative byte bound.
+    return text.size();
+}
+
 ModelInfo discover(const Config& config, const std::function<bool()>& cancelled, Clock::time_point deadline) {
     auto lookupDeadline = std::min(deadline, Clock::now() + std::chrono::seconds(3));
     auto response = modelRequest(config, lookupDeadline, cancelled, std::chrono::seconds(2),
@@ -289,8 +305,25 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
         throw Error(503, "VISION_UNAVAILABLE", "当前 llama-server 只接受文本，请提交病历文字或配置视觉模型。");
     const char* names[] = {"medical_report_transcription", "fact_extraction", "assessment_result", "reference_grade"};
     const bool compact = config.chunkChars > 0;
-    auto spec = schema(stage, compact);
-    if (stage == Stage::Reference && structuredAssessment) {
+    auto spec = schema(stage == Stage::Review && structuredAssessment ? Stage::Reference : stage, compact);
+    const char* workflow = std::getenv("APPRAISAL_WORKFLOW");
+    const bool evidenceDriven = workflow && std::string(workflow) == "EVIDENCE";
+    if (stage == Stage::Extract && evidenceDriven) {
+        Json dimensions = {{"type", "object"}, {"properties", Json::object()},
+                           {"required", Json::array()}, {"additionalProperties", false}};
+        for (const char* key : {"anatomy", "injury", "magnitude", "function", "temporal", "causality"})
+            dimensions["properties"][key] = str(240);
+        spec["properties"]["facts"]["items"]["properties"]["dimensions"] = OrderedJson(dimensions);
+        Json auxiliary = {{"type", "object"}, {"properties", Json::object()},
+                          {"required", Json::array()}, {"additionalProperties", false}};
+        for (const char* key : {"subject", "examination", "treatment", "documentType"})
+            auxiliary["properties"][key] = str(240);
+        auto& properties = spec["properties"]["facts"]["items"]["properties"];
+        properties["auxiliary"] = OrderedJson(auxiliary);
+        properties["concepts"] = OrderedJson(array(object({{"term", str(120)}, {"related", str(120)},
+            {"relation", enumeration({"synonym", "is_a", "related"})}}), 8));
+    }
+    if ((stage == Stage::Reference || stage == Stage::Review) && structuredAssessment) {
         auto ids = OrderedJson::array();
         for (const auto& id : allowedClauses)
             ids.push_back(id);
@@ -304,10 +337,33 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
                             {"status", {{"enum", {"satisfied", "contradicted", "unknown"}}}},
                             {"quote", {{"type", "string"}, {"maxLength", 240}}}}}}}};
         spec["properties"]["checks"] = OrderedJson(checks);
+        if (evidenceDriven) {
+            spec["properties"]["checks"]["maxItems"] = 256;
+            auto& check = spec["properties"]["checks"]["items"];
+            check["properties"]["conditionId"] = OrderedJson(str(80));
+            check["properties"]["passageId"] = OrderedJson(str(100));
+            check["properties"]["factIds"] = OrderedJson(array(str(24), 12));
+            check["properties"]["rationale"] = OrderedJson(str(240));
+            check["properties"]["unknownReason"] = OrderedJson(enumeration(
+                {"none", "not_extracted", "semantic_pending", "missing_material", "conflict"}));
+            for (const char* key : {"conditionId", "passageId", "factIds", "rationale", "unknownReason"})
+                check["required"].push_back(key);
+        }
         spec["properties"]["reason"]["maxLength"] = 120;
         spec["properties"]["status"] = OrderedJson{{"enum", {"grade", "not_minor", "insufficient", "review"}}};
         spec["properties"]["evidenceQuote"] = OrderedJson{{"type", "string"}, {"maxLength", 240}};
         spec["required"] = OrderedJson{"clauseId", "confidence", "reason", "checks", "status", "evidenceQuote"};
+        if (evidenceDriven) {
+            OrderedJson separate = {
+                {"type", "object"}, {"additionalProperties", false},
+                {"properties", {{"clauseId", spec["properties"]["clauseId"]},
+                                {"checks", spec["properties"]["checks"]},
+                                {"separationBasis", OrderedJson(str(240))}}},
+                {"required", {"clauseId", "checks", "separationBasis"}}};
+            spec["properties"]["additionalSelections"] = {
+                {"type", "array"}, {"items", separate}, {"maxItems", 12}};
+            spec["required"].push_back("additionalSelections");
+        }
     }
     const auto instruction = compact ? system
                                      : std::string("只输出符合以下JSON Schema的完整JSON对象：") +
@@ -322,7 +378,8 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             {"response_format",
              {{"type", "json_schema"},
               {"json_schema", {{"name", names[static_cast<int>(stage)]}, {"strict", true}, {"schema", spec}}}}},
-            {"max_tokens", compact ? (stage == Stage::Extract ? 1024 : stage == Stage::Transcribe ? 1536 : 2048)
+            {"max_tokens", evidenceDriven && (stage == Stage::Reference || stage == Stage::Review) ? 2048 :
+                           compact ? (stage == Stage::Extract ? 1024 : stage == Stage::Transcribe ? 1536 : 2048)
                                    : config.maxTokens},
             {"chat_template_kwargs", {{"enable_thinking", false}}}};
         if (modelId == "kimi-k2.5" || modelId == "kimi-k2.6")

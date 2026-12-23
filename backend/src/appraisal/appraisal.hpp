@@ -81,6 +81,7 @@ struct Passage {
     int start;
     bool current;
     int priorHistoryStart = -1;
+    std::string id() const { return source + "@" + std::to_string(start); }
 };
 struct Material {
     std::vector<Passage> passages;
@@ -107,6 +108,9 @@ struct Fact {
     FactOrigin origin = FactOrigin::Parser;
     bool eventFromExtraction = false;
     Strings unpositionedQuotes;
+    Json attributes = Json::object();
+    Json concepts = Json::array(), auxiliary = Json::object();
+    Json dimensions() const;
     Json json() const;
 };
 struct Evidence {
@@ -137,7 +141,8 @@ bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts)
 OrderedJson extractedFact(const Fact& fact);
 std::string factsDigest(const Evidence& evidence);
 void finalizeEvidence(Evidence& evidence);
-std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& quote);
+std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& quote,
+                                const std::string& passageId = "");
 Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact,
                 const Catalog* literalCatalog = nullptr);
 
@@ -155,9 +160,11 @@ std::optional<bool> checkClause(const Catalog& standard, const std::string& id, 
 Json checkClauses(const Catalog& standard, const Strings& ids, const Material& material, const Evidence& evidence);
 Json modelCandidates(const Catalog& standard, const Material& material, const Evidence& evidence,
                      const std::string& text, Strings& ids);
-Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids);
+Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids,
+                        Json* stages = nullptr);
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven = false);
+bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks);
 
 struct Config {
     std::string host, upstream, textModel, visionModel;
@@ -184,6 +191,7 @@ struct Model {
         return {{"calls", calls}, {"promptTokens", promptTokens}, {"completionTokens", completionTokens},
                 {"inferenceMs", inferenceMs}};
     }
+    size_t tokenCount(const std::string& text) const;
     Json complete(Stage stage, const std::string& system, const OrderedJson& user,
                   const Strings& allowedClauses = {}, const Strings& allowedGrades = {},
                   bool structuredAssessment = false) const;
