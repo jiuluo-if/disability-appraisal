@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(disabled_appraisal_agent_cplus_lite LANGUAGES CXX)
+project(disability_appraisal_backend LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/out/install" CACHE PATH "Install path prefix" FORCE)
@@ -58,8 +58,8 @@ string(SHA256 code_hash "${source_hashes}")
 add_executable(appraisal-server ${sources})
 target_compile_definitions(appraisal-server PRIVATE
     T7B_REFERENCE_PATH="${reference_dir}"
-    SHANGCAN_DATA_DIR="${CMAKE_INSTALL_DATADIR}/shangcan"
-    SHANGCAN_WEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web/dist")
+    DISABILITY_APPRAISAL_DATA_DIR="${CMAKE_INSTALL_DATADIR}/disability-appraisal"
+    DISABILITY_APPRAISAL_WEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../web/dist")
 target_include_directories(appraisal-server PRIVATE src/appraisal "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(appraisal-server SYSTEM PRIVATE third_party)
 set_property(SOURCE src/appraisal/assessment.cpp APPEND PROPERTY COMPILE_DEFINITIONS APPRAISAL_CODE_HASH="${code_hash}")
@@ -74,9 +74,9 @@ install(TARGETS appraisal-server RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES "${reference_dir}/service.py" "${reference_dir}/engine.py" "${reference_dir}/ab_think_ref.py"
     "${reference_dir}/clause_retriever_ref.py" "${reference_dir}/t7b_router_ref.py"
     "${reference_dir}/injury.json" "${reference_dir}/injury_atomic_v2.json" "${reference_dir}/injury_compact.txt"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/shangcan/assessment")
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/disability-appraisal/assessment")
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../web/dist/"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/shangcan/web" OPTIONAL)
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/disability-appraisal/web" OPTIONAL)
 
 option(BUILD_TESTING "Build appraisal tests" OFF)
 include(CTest)

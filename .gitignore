@@ -13,3 +13,16 @@ __pycache__/
 *.key
 *.pem
 *.lic
+/inference/
+/legacy/
+/backend/src/appraisal/license_controller.*
+/web/client/LicenseActivation.jsx
+/start.cmd
+/backend/docs/*
+!/backend/docs/model-size-eval/
+/backend/docs/model-size-eval/*
+!/backend/docs/model-size-eval/run_eval.py
+!/backend/docs/model-size-eval/run_t7b_eval.py
+!/backend/docs/model-size-eval/summarize.py
+*.jsonl
+.user.ini

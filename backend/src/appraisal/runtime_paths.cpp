@@ -39,7 +39,7 @@ fs::path executableDirectory() {
 
 fs::path installedDataDirectory() {
     auto executable = executableDirectory();
-    return executable.empty() ? fs::path{} : executable.parent_path() / SHANGCAN_DATA_DIR;
+    return executable.empty() ? fs::path{} : executable.parent_path() / DISABILITY_APPRAISAL_DATA_DIR;
 }
 
 fs::path assessmentCoreDirectory() {
@@ -53,11 +53,14 @@ fs::path assessmentCoreDirectory() {
 }
 
 fs::path webAssetsDirectory() {
-    if (const char* configured = std::getenv("SHANGCAN_WEB_ROOT"); configured && *configured)
+    const char* configured = std::getenv("DISABILITY_APPRAISAL_WEB_ROOT");
+    if (!configured || !*configured)
+        configured = std::getenv("SHANGCAN_WEB_ROOT");
+    if (configured && *configured)
         return fs::u8path(configured);
     auto installed = installedDataDirectory();
     auto portable = executableDirectory().parent_path() / "web/dist";
-    for (const auto& path : {installed / "web", portable, fs::u8path(SHANGCAN_WEB_SOURCE_DIR), fs::path("www")}) {
+    for (const auto& path : {installed / "web", portable, fs::u8path(DISABILITY_APPRAISAL_WEB_SOURCE_DIR), fs::path("www")}) {
         std::error_code error;
         if (fs::is_directory(path / "assets", error) && fs::is_directory(path / "analyst.lintsing.net", error) &&
             fs::is_directory(path / "appraise.lintsing.net", error)) return path;
