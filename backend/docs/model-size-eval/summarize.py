@@ -112,14 +112,63 @@ def accuracy(rows, field="exactMatch"):
     return sum(int(row[field]) for row in rows) / len(rows) if rows else None
 
 
+def pipeline_metrics(rows):
+    grades = (["重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"]
+              if rows and rows[0].get("assessmentType") == "injury"
+              else [f"{n}级伤残" for n in "一二三四五六七八九十"])
+    rank = {grade: i for i, grade in enumerate(grades)}
+    cases = defaultdict(list)
+    for row in rows:
+        cases[row["caseId"]].append(row)
+    graded = [r for r in rows if r.get("expectedGrade") in rank]
+    comparable = [r for r in graded if r.get("actualGrade") in rank]
+    candidates = [r for r in graded if r.get("candidateHit") is not None]
+    retained = [r for r in candidates if r.get("retainedHit") is not None]
+    usage = [r["executionMetrics"] for r in rows if r.get("executionMetrics")]
+    times = [r["elapsedSeconds"] for r in rows if not r.get("errorCode")]
+    complete = [group for group in cases.values() if len(group) == group[0].get("repeatCount", 3)]
+    model_checked = [r for r in graded if r.get("retainedHit") == 1 and r.get("modelInvoked")]
+    return {
+        "runs": len(rows), "cases": len(cases), "correct": sum(r["exactMatch"] for r in rows),
+        "candidateHits": [sum(r["candidateHit"] for r in candidates), len(candidates)],
+        "retainedHits": [sum(r["retainedHit"] for r in retained), len(retained)],
+        "overGrade": (sum(rank[r["actualGrade"]] < rank[r["expectedGrade"]] for r in comparable)
+                      + sum(r.get("expectedStatus") == "not_minor" and r.get("actualGrade") in rank for r in rows)),
+        "underGrade": sum(rank[r["actualGrade"]] > rank[r["expectedGrade"]] for r in comparable),
+        "falseReject": sum(not r.get("actualGrade") and not r.get("errorCode") for r in graded),
+        "completedCases": len(complete),
+        "repeatConsistent": sum(len({(r.get("actualStatus"), r.get("actualGrade"), r.get("errorCode"))
+                                     for r in group}) == 1 for group in complete),
+        "modelGradeWhenRetained": [sum(r["modelGrade"] == r["expectedGrade"] for r in model_checked), len(model_checked)],
+        "medianSeconds": round(statistics.median(times), 2) if times else None,
+        "p95Seconds": round(percentile(times, .95), 2) if times else None,
+        "promptTokens": sum(u.get("promptTokens", 0) for u in usage),
+        "completionTokens": sum(u.get("completionTokens", 0) for u in usage),
+        "reviewRuns": sum(len(u.get("calls", [])) > 2 and u["calls"][2] > 0 for u in usage),
+        "inferenceSeconds": round(sum(u.get("inferenceMs", 0) for u in usage) / 1000, 2),
+        "usageRuns": len(usage),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=HERE / "results.jsonl")
     parser.add_argument("--output", type=Path, default=HERE / "summary.md")
     parser.add_argument("--model-id", action="append", dest="model_ids", help="Include a model ID; repeat for multiple models")
+    parser.add_argument("--pipeline-metrics", action="store_true", help="Print stage metrics grouped by assessment and pipeline")
     args = parser.parse_args()
     if not args.input.exists():
         parser.error(f"results file not found: {args.input}")
+    if args.pipeline_metrics:
+        groups = defaultdict(list)
+        for line in args.input.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                if not args.model_ids or row["modelId"] in args.model_ids:
+                    groups[(row["modelId"], row.get("assessmentType"), row.get("pipeline"), row.get("partition"))].append(row)
+        for key, rows in sorted(groups.items()):
+            print(json.dumps({"group": key, **pipeline_metrics(rows)}, ensure_ascii=False))
+        return
 
     by_model = defaultdict(list)
     model_order = []

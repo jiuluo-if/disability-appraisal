@@ -136,10 +136,13 @@ bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts)
 OrderedJson extractedFact(const Fact& fact);
 std::string factsDigest(const Evidence& evidence);
 void finalizeEvidence(Evidence& evidence);
-Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact);
+std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& quote);
+Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact,
+                const Catalog* literalCatalog = nullptr);
 
 struct Decision {
     Json refs = Json::array();
+    Json diagnostics = Json::object();
     Json grade = nullptr;
     std::string status = "insufficient";
     Strings pending, reviewClauses, missing, warnings;
@@ -149,6 +152,10 @@ Decision evaluate(const Catalog& standard, const Material& material, const Evide
 std::optional<bool> checkClause(const Catalog& standard, const std::string& id, const Material& material,
                                 const Evidence& evidence);
 Json checkClauses(const Catalog& standard, const Strings& ids, const Material& material, const Evidence& evidence);
+Json modelCandidates(const Catalog& standard, const Material& material, const Evidence& evidence,
+                     const std::string& text, Strings& ids);
+Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
+                            const std::string& id, const Json& checks);
 
 struct Config {
     std::string host, upstream, textModel, visionModel;
@@ -168,7 +175,16 @@ struct Model {
     ModelInfo info;
     Clock::time_point deadline;
     std::function<bool()> cancelled;
-    Json complete(Stage stage, const std::string& system, const OrderedJson& user) const;
+    mutable std::array<size_t, 4> calls{};
+    mutable size_t promptTokens = 0, completionTokens = 0;
+    mutable double inferenceMs = 0;
+    Json metrics() const {
+        return {{"calls", calls}, {"promptTokens", promptTokens}, {"completionTokens", completionTokens},
+                {"inferenceMs", inferenceMs}};
+    }
+    Json complete(Stage stage, const std::string& system, const OrderedJson& user,
+                  const Strings& allowedClauses = {}, const Strings& allowedGrades = {},
+                  bool structuredAssessment = false) const;
 };
 Json assess(const Input& input, const Catalog& standard, const Model& model, const std::string& requestId);
 std::optional<Json> assessT7b(const Input& input, const Model& model, const std::string& requestId,

@@ -147,6 +147,7 @@ Json invoke(const Model& model, const Json& request) {
 std::optional<Json> assessT7b(const Input& input, const Model& model, const std::string& id,
                                const std::string& recognized, const std::vector<Source>& sources) {
     auto mode = setting("INJURY_ASSESSMENT_MODE", "R9");
+    if (mode == "legacy-r9") mode = "R9";
     if (input.type != "injury" || mode == "legacy") return std::nullopt;
     if (mode != "A" && mode != "T7b" && mode != "R8" && mode != "R9")
         throw Error(503, "INVALID_MODE", "伤情评估模式配置无效。");

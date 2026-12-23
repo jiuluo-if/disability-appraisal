@@ -713,6 +713,8 @@ void Observation::diagnoses() const {
             p.text,
             R"((?:外伤性|创伤性)蛛网膜下腔出血|(?:外伤性|创伤性)迟发性癫痫|(?:广泛性|多发性)?脑挫(?:裂)?伤|(?:神志|意识)(?:浅|深)?昏迷|(?:神志|意识)(?:不清|模糊|障碍)|昏迷|嗜睡|瞳孔不等大|(?:左|右|双侧)?(?:侧)?(?:瞳孔)?(?:对光反射|光反射)(?:迟钝|消失)|(?:不能|无法)按(?:吩咐|指令|命令)动作|病理反射阳性|病理征阳性|Babinski征阳性|眼球萎缩(?:塌陷)?|玻璃体(?:混浊/积血|积血|出血)|视网膜前出血|视网膜出血|(?:头部|头颅|颅脑)(?:外伤|损伤|受伤))"))
         finding(m, "clinical_finding", m.group[0]);
+    for (const auto& m : matches(p.text, R"((?:左|右|双)(?:侧)?眼球(?:钝性?|闭合性)?挫伤)"))
+        finding(m, "clinical_finding", "眼部挫伤");
     for (
         const auto& m : matches(
             p.text,
@@ -1251,12 +1253,59 @@ bool Material::inScope(const Passage& p) const {
     return p.current && (selectedEvent.empty() || p.event.empty() || p.event == selectedEvent);
 }
 
-Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact) {
+std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& rawQuote) {
+    const auto quote = normalize(rawQuote);
+    if (length16(quote) < 2 || length16(quote) > 240 || !material.reviewReason.empty())
+        return {};
+    for (const auto& p : material.passages) {
+        if (p.source != "description" || !material.inScope(p) || p.priorHistoryStart >= 0 ||
+            (!material.selectedEvent.empty() && p.event != material.selectedEvent))
+            continue;
+        const auto pos = p.text.find(quote);
+        if (pos == std::string::npos)
+            continue;
+        const auto context = contextAt(p.text, pos, pos + quote.size());
+        if (historic(context) || negative(context) || uncertain(context) || otherSubject(context) || restrictedScope(context))
+            continue;
+        const auto start = p.text.rfind(context, pos);
+        if (start == std::string::npos || evidence.facts.size() >= 200)
+            continue;
+        auto& fact = add(evidence, p, "clinical_finding", quote, context, "reported",
+                         length16(p.text.substr(0, start)), {}, {}, {}, -1, FactOrigin::Model);
+        return fact.eligible ? fact.id : std::string{};
+    }
+    return {};
+}
+
+Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact,
+                const Catalog* literalCatalog) {
     Evidence out;
     appendUnique(out.reviewReasons, material.reviewReason);
     std::map<std::string, const Source*> bySource;
     for (const auto& source : sources)
         bySource.emplace(source.id, &source);
+    // Recover literal clinical findings omitted by extraction using the local standard's explicit leaves.
+    // Only source wording is recorded. Qualifiers and event scope remain subject to verification.
+    std::set<std::string> literalFindings;
+    if (literalCatalog) {
+        std::function<void(const Json&)> collect = [&](const Json& node) {
+            if (node.value("op", "") == "condition" && node.contains("factMatch")) {
+                const auto& spec = node.at("factMatch");
+                if (spec.value("field", "") == "clinical_finding" && spec.contains("values"))
+                    for (const auto& value : spec.at("values"))
+                        if (value.is_string() && length16(value.get<std::string>()) >= 3)
+                            literalFindings.insert(value.get<std::string>());
+            }
+            if (node.contains("children"))
+                for (const auto& child : node.at("children"))
+                    collect(child);
+        };
+        for (const auto& clause : literalCatalog->document.at("clauses")) {
+            const auto& logic = clause.at("conditionLogic");
+            if (logic.at("annotation") == "explicit")
+                collect(logic.at("logic"));
+        }
+    }
     for (const auto& p : material.passages) {
         const auto& source = *bySource.at(p.source);
         Observation observation{p, out, source};
@@ -1264,6 +1313,19 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
             observation.ribs();
             continue;
         }
+        if (!literalFindings.empty() && p.priorHistoryStart < 0 && !restrictedScope(p.text))
+            for (const auto& term : literalFindings) {
+                for (auto pos = p.text.find(term); pos != std::string::npos; pos = p.text.find(term, pos + term.size())) {
+                    const auto context = contextAt(p.text, pos, pos + term.size());
+                    if (historic(context) || negative(context) || uncertain(context) || otherSubject(context))
+                        continue;
+                    const auto start = p.text.rfind(context, pos);
+                    if (start != std::string::npos &&
+                        matches(p.text.substr(start, pos - start),
+                                R"((?:无|非|未见|未发现|否认|排除|不伴|不支持)(?:明显|明确|相关|任何|确切|证据|提示|发现|见|有){0,3}$)", 1).empty())
+                        add(out, p, "clinical_finding", term, context, "reported", length16(p.text.substr(0, start)));
+                }
+            }
         if (length16(p.text) <= 1000 && !restrictedScope(p.text) &&
             !hasAny(p.text, {"另一次", "另一起", "不同次", "再次受伤"}) &&
             matches(p.text,

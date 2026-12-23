@@ -1,5 +1,5 @@
 export function reportText(result) {
-  const statuses = { preliminary: '初步评估', insufficient: '材料不足', needs_review: '需复核', not_applicable: '标准不适用' };
+  const statuses = { preliminary: '初步评估', insufficient: '材料不足', needs_review: '需复核', not_applicable: '标准不适用', not_minor: '初步不构成轻微伤' };
   const certainties = { reported: '材料陈述', observed: '已观察', derived: '规则推导', uncertain: '不确定', excluded: '已排除', conflicted: '存在冲突', unknown: '待核实' };
   const conflicts = result.conflicts || [];
   const lines = [result.standard.name + ' · 辅助评估', `时间：${new Date(result.createdAt).toLocaleString('zh-CN')}`,

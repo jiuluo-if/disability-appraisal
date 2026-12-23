@@ -14,7 +14,7 @@ const std::string site =
 
 int woundStart(const std::string& clause, int at) {
     auto before = firstChars(clause, at);
-    const auto sites = matches(before, site);
+    const auto sites = matches(before, site + "|(?:左|右)?(?:下睑|上睑|唇角)");
     if (sites.empty())
         return std::max(0, at - 12);
     const auto& last = sites.back();
@@ -27,6 +27,9 @@ int woundStart(const std::string& clause, int at) {
              hasAny(last.group[0], {"耳廓", "耳部", "外耳"})) ||
             (last.group[0] == "头皮" && hasAny(prior.group[0], {"枕部", "顶部", "颞部"})) ||
             (hasAny(prior.group[0], {"枕部", "顶部", "颞部", "头皮", "发际内"}) &&
+             hasAny(slice16(before, prior.end, last.start), {"至", "到", "经", "延", "连"})) ||
+            (hasAny(prior.group[0], {"下睑", "上睑", "眼睑", "面部", "眉部"}) &&
+             hasAny(last.group[0], {"唇角", "口唇", "下唇", "上唇"}) &&
              hasAny(slice16(before, prior.end, last.start), {"至", "到", "经", "延", "连"})))
             return prior.start;
     }
@@ -550,7 +553,11 @@ bool woundMatchesPredicate(const Fact& fact, const Json& groups) {
                 return false;
             return std::any_of(contexts.begin(), contexts.end(), [&](const auto& ctx) {
                 return std::any_of(group.begin(), group.end(), [&](const Json& alias) {
-                    return contains(regional ? ctx.first : ctx.second, alias.get_ref<const std::string&>());
+                    const auto& term = alias.get_ref<const std::string&>();
+                    const auto& text = regional ? ctx.first : ctx.second;
+                    return contains(text, term) ||
+                           (term == "眼睑" && hasAny(text, {"下睑", "上睑"})) ||
+                           (term == "口唇" && contains(text, "唇角"));
                 });
             });
         });

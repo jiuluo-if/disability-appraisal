@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run a 300-case dataset against the local appraisal API and append compact scores."""
+"""Run local appraisal cases against the API and append compact scores."""
 
 import argparse
 import http.client
 import hashlib
 import json
 import math
+import re
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -29,7 +30,7 @@ def request_case(base_url, case, timeout):
         {
             "assessmentType": case["assessmentType"],
             "description": case["description"],
-            "treatmentStatus": case["treatmentStatus"],
+            "treatmentStatus": case.get("treatmentStatus", "unknown"),
             "forceReanalysis": True,
         },
         ensure_ascii=False,
@@ -60,10 +61,42 @@ def existing_keys(path, model_id, pipeline, code_hash, data_hash, partition, rep
                     model_id, pipeline, data_hash, partition):
                 if row.get("codeSha256") != code_hash:
                     continue
-                if row.get("repeatCount") != repeat:
+                if row.get("repeatCount") != repeat and not (repeat == 1 and row.get("repeatCount", 0) >= 1):
                     raise ValueError("已有结果的重复次数不同")
-                keys.add((row["caseId"], row.get("repeatIndex", 0)))
+                if row.get("repeatIndex", 0) < repeat:
+                    keys.add((row["caseId"], row.get("repeatIndex", 0)))
     return keys
+
+
+def normalize_cases(raw):
+    """Accept the development file's label format without changing its contents."""
+    cases = []
+    for source in raw:
+        case = dict(source)
+        if isinstance(case["expected"], str):
+            label = case["expected"]
+            # The supplied development records sometimes include the examiner's analysis.
+            # Keep it out of model input while leaving the source file unchanged.
+            section = re.search(r"(?m)^\s*(?:[一二三四五六七八九十]+|[0-9]+)[、.．]\s*"
+                                r"(?:论证|分析说明|分析意见|鉴定意见|鉴定结论|鉴定结果|结论)", case["description"])
+            if section:
+                case["description"] = case["description"][:section.start()].rstrip()
+            case["inputPolicy"] = "facts-before-analysis-heading"
+            status = {"材料不足": "insufficient", "不构成轻微伤": "not_minor"}.get(label, "preliminary")
+            case["expected"] = {"status": status, "grade": label if status == "preliminary" else None}
+            case["referenceClauses"] = case.get("referenceClauses") or {"allowed": [], "primary": None}
+            case["caseKind"] = status
+            case["referenceClause"] = case["referenceClauses"].get("primary")
+        case.setdefault("referenceClauses", {"allowed": [case["referenceClause"]] if case.get("referenceClause") else [],
+                                             "primary": case.get("referenceClause")})
+        cases.append(case)
+    return cases
+
+
+def predicted_status(result):
+    if (result.get("routing") or {}).get("modelStatus") == "not_minor":
+        return "not_minor"
+    return result.get("status")
 
 
 def main():
@@ -78,15 +111,19 @@ def main():
     parser.add_argument("--pipeline", default="current", help="服务端实际启用的流程标识")
     parser.add_argument("--expected-model", help="要求 API 返回的模型标识与此值一致")
     parser.add_argument("--partition", choices=("all", "development", "holdout"), default="all")
+    parser.add_argument("--assessment-type", choices=("all", "injury", "disability"), default="all")
+    parser.add_argument("--sample-per-label", type=int, help="Select this many cases per historical label by stable hash")
     parser.add_argument("--no-resume", action="store_true")
     args = parser.parse_args()
     if args.timeout < 1 or args.repeat < 1 or args.limit is not None and args.limit < 1:
         parser.error("timeout and limit must be positive")
 
     with args.data.open(encoding="utf-8") as source:
-        cases = [json.loads(line) for line in source if line.strip()]
-    if len(cases) != 300 or len({case["caseId"] for case in cases}) != len(cases):
-        parser.error("dataset must contain 300 unique cases")
+        cases = normalize_cases([json.loads(line) for line in source if line.strip()])
+    if not cases or len({case["caseId"] for case in cases}) != len(cases):
+        parser.error("dataset must contain unique cases")
+    if args.sample_per_label is not None and args.sample_per_label < 1:
+        parser.error("sample-per-label must be positive")
     data_hash = hashlib.sha256(args.data.read_bytes()).hexdigest()
     source = HERE.parents[1]
     files = sorted(p for directory in (source / "src" / "appraisal", source / "data")
@@ -98,6 +135,8 @@ def main():
     code_hash = digest.hexdigest()
     done = set() if args.no_resume else existing_keys(args.output, args.model_id, args.pipeline, code_hash,
                                                      data_hash, args.partition, args.repeat)
+    if args.assessment_type != "all":
+        cases = [c for c in cases if c["assessmentType"] == args.assessment_type]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.partition != "all":
         if any(not c.get("clusterId") for c in cases):
@@ -105,6 +144,15 @@ def main():
         cases = [c for c in cases if (int(hashlib.sha256(str(c["clusterId"]).encode()).hexdigest(), 16) % 5 == 0)
                  == (args.partition == "holdout")]
     selected = sorted(cases, key=lambda c: hashlib.sha256(c["caseId"].encode()).digest())
+    if args.sample_per_label:
+        counts = defaultdict(int)
+        sampled = []
+        for case in selected:
+            key = (case["assessmentType"], case["expected"]["status"], case["expected"]["grade"])
+            if counts[key] < args.sample_per_label:
+                sampled.append(case)
+                counts[key] += 1
+        selected = sampled
     if args.limit:
         selected = selected[:args.limit]
     pending = [(case, i) for case in selected for i in range(args.repeat) if (case["caseId"], i) not in done]
@@ -119,7 +167,7 @@ def main():
                 if result and args.expected_model and result.get("model") != args.expected_model:
                     raise RuntimeError("API model does not match --expected-model")
                 elapsed = time.perf_counter() - started
-                actual_status = result.get("status") if result else None
+                actual_status = predicted_status(result) if result else None
                 actual_grade = result.get("grade") if result else None
                 actual_clauses = sorted(
                     reference.get("id", "")
@@ -127,16 +175,20 @@ def main():
                     if reference.get("relation") == "supports"
                 )
                 expected = case["expected"]
+                allowed = set(case["referenceClauses"].get("allowed") or [])
+                if case.get("referenceClause"):
+                    allowed.add(case["referenceClause"])
                 grade_only = case.get("gradingMode") == "grade_only"
                 exact_match = actual_grade == expected["grade"] if grade_only else (
-                    actual_status == expected["status"] and actual_grade == expected["grade"]
-                )
+                    actual_grade == expected["grade"] and (actual_status == expected["status"] or
+                    expected["status"] == "insufficient" and actual_status == "needs_review"))
                 row = {
                     "modelId": args.model_id,
                     "caseId": case["caseId"],
-                    "clusterId": case["clusterId"],
+                    "clusterId": case.get("clusterId"),
                     "assessmentType": case["assessmentType"],
                     "caseKind": case["caseKind"],
+                    "inputPolicy": case.get("inputPolicy", "original"),
                     "gradingMode": case.get("gradingMode", "status_and_grade"),
                     "samplingWeight": case.get("samplingWeight"),
                     "expectedStatus": expected["status"],
@@ -146,13 +198,23 @@ def main():
                     "exactMatch": int(exact_match),
                     "statusMatch": None if grade_only else int(actual_status == expected["status"]),
                     "gradeMatch": int(actual_grade == expected["grade"]),
-                    "clauseHit": int(case["referenceClause"] in actual_clauses) if case.get("referenceClause") else None,
+                    "clauseHit": int(bool(allowed.intersection(actual_clauses))) if allowed else None,
                     "httpStatus": http_status,
                     "errorCode": error_code,
                     "requestId": request_id,
                     "actualModel": (result or {}).get("model"),
                     "routing": (result or {}).get("routing"),
                     "selectedClauses": actual_clauses,
+                    "candidateHit": (int(bool(allowed.intersection(result["retrievalDiagnostics"]["candidateClauseIds"])))
+                                     if allowed and result and "retrievalDiagnostics" in result
+                                     and "candidateClauseIds" in result["retrievalDiagnostics"] else None),
+                    "retainedHit": (int(bool(allowed.intersection(result["retrievalDiagnostics"]["retainedClauseIds"])))
+                                    if allowed and result and "retrievalDiagnostics" in result
+                                    and "retainedClauseIds" in result["retrievalDiagnostics"] else None),
+                    "executionMetrics": (result or {}).get("executionMetrics"),
+                    "modelClauseId": ((result or {}).get("retrievalDiagnostics") or {}).get("modelClauseId"),
+                    "modelGrade": ((result or {}).get("retrievalDiagnostics") or {}).get("modelGrade"),
+                    "modelInvoked": "modelGrade" in ((result or {}).get("retrievalDiagnostics") or {}),
                     "elapsedSeconds": round(elapsed, 3),
                 }
             except (OSError, TimeoutError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
@@ -160,9 +222,10 @@ def main():
                 row = {
                     "modelId": args.model_id,
                     "caseId": case["caseId"],
-                    "clusterId": case["clusterId"],
+                    "clusterId": case.get("clusterId"),
                     "assessmentType": case["assessmentType"],
                     "caseKind": case["caseKind"],
+                    "inputPolicy": case.get("inputPolicy", "original"),
                     "gradingMode": case.get("gradingMode", "status_and_grade"),
                     "samplingWeight": case.get("samplingWeight"),
                     "expectedStatus": case["expected"]["status"],

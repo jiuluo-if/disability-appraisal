@@ -81,6 +81,16 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../web/dist/"
 option(BUILD_TESTING "Build appraisal tests" OFF)
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(appraisal-rules-test tests/appraisal_rules.cpp src/appraisal/common.cpp
+        src/appraisal/catalog.cpp src/appraisal/wounds.cpp src/appraisal/source_evidence.cpp
+        src/appraisal/fact_record.cpp src/appraisal/evidence.cpp src/appraisal/rules.cpp)
+    target_include_directories(appraisal-rules-test PRIVATE src/appraisal "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_include_directories(appraisal-rules-test SYSTEM PRIVATE third_party)
+    target_link_libraries(appraisal-rules-test PRIVATE ICU::uc ICU::i18n OpenSSL::Crypto Threads::Threads)
+    if(MSVC)
+        target_compile_options(appraisal-rules-test PRIVATE /utf-8)
+    endif()
+    add_test(NAME appraisal-rules COMMAND appraisal-rules-test)
     find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME assessment-core COMMAND "${Python3_EXECUTABLE}" -I -B

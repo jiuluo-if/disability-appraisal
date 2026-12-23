@@ -1,0 +1,66 @@
+#include "appraisal.hpp"
+#include <iostream>
+
+int main(int argc, char** argv) {
+    using namespace appraisal;
+    if (argc == 3 && std::string(argv[1]) == "--inspect") {
+        Json request;
+        std::cin >> request;
+        const auto& standard = catalog(argv[2]);
+        std::vector<Source> sources{{"description", normalize(request.at("description").get<std::string>())}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto ids = request.at("clauses").get<Strings>();
+        auto checks = checkClauses(standard, ids, material, evidence);
+        Strings candidates;
+        auto options = modelCandidates(standard, material, evidence, request.at("description").get<std::string>(), candidates);
+        auto candidateChecks = checkClauses(standard, candidates, material, evidence);
+        Json facts = Json::array();
+        for (const auto& fact : evidence.facts)
+            facts.push_back(fact.json());
+        std::cout << Json{{"checks", checks}, {"facts", facts}, {"candidateCount", candidates.size()},
+                          {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks}}.dump();
+        return 0;
+    }
+    int failures = 0;
+    const auto check = [&](const std::string& type, const std::string& text, const std::string& clause, bool expected) {
+        const auto& standard = catalog(type);
+        std::vector<Source> sources{{"description", normalize(text)}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto result = checkClause(standard, clause, material, evidence);
+        if ((result == true) != expected) {
+            std::cerr << "Condition check failed: " << clause << '\n';
+            ++failures;
+        }
+    };
+    check("disability", "本次外伤后检查明确双眼盲目3级。", "5.4.2.4", true);
+    check("disability", "本次外伤后检查未见双眼盲目3级。", "5.4.2.4", false);
+    check("disability", "本次外伤后疑似双眼盲目3级。", "5.4.2.4", false);
+    check("disability", "既往双眼盲目3级，本次外伤后视力检查正常。", "5.4.2.4", false);
+    check("disability", "本次外伤后双耳听力障碍≥81dBHL。", "5.5.2.6", true);
+    check("disability", "本次外伤后双耳听力障碍≥81dBHL。", "5.4.2.6", false);
+    check("injury", "本次外伤后检查明确外伤性脑脓肿。", "5.1.2.j", true);
+    check("injury", "本次外伤后检查未见外伤性脑脓肿。", "5.1.2.j", false);
+    check("injury", "本次外伤后疑似外伤性脑脓肿。", "5.1.2.j", false);
+    check("injury", "本次检查无外伤性脑脓肿。", "5.1.2.j", false);
+    check("injury", "本次检查左眼球钝挫伤。", "5.2.5.e", true);
+    check("injury", "本次检查左下睑下方至左唇角见瘢痕，长6.8cm。", "5.2.3.a", true);
+    check("disability", "本次检查无双眼盲目3级。", "5.4.2.4", false);
+    const auto semantic = [&](const std::string& text, bool expected) {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize(text)}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto checks = Json::array({{{"index", size_t(0)}, {"status", "satisfied"}, {"quote", "创伤性脑脓肿"}}});
+        auto decision = confirmModelClause(standard, material, evidence, "5.1.2.j", checks);
+        if ((decision.status == "preliminary") != expected) {
+            std::cerr << "Semantic evidence check failed\n";
+            ++failures;
+        }
+    };
+    semantic("本次外伤后检查明确创伤性脑脓肿。", true);
+    semantic("本次检查未见创伤性脑脓肿。", false);
+    check("injury", "既往外伤性脑脓肿，本次外伤后检查正常。", "5.1.2.j", false);
+    return failures ? 1 : 0;
+}

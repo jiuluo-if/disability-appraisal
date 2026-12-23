@@ -234,7 +234,13 @@ std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const
             (!facts.empty() && rule["annotation"] == "explicit" && matchesFacts(rule["logic"], facts)))
             selected.insert(i);
     }
-    return {selected.begin(), selected.end()};
+    // Preserve retrieval score order. Additional rule matches remain available after the ranked results.
+    std::vector<size_t> result = ranked;
+    const std::set<size_t> rankedSet(ranked.begin(), ranked.end());
+    for (auto i : selected)
+        if (!rankedSet.count(i))
+            result.push_back(i);
+    return result;
 }
 
 std::string Catalog::hints(const std::vector<size_t>& candidates) const {

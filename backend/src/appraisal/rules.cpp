@@ -542,6 +542,208 @@ Json checkClauses(const Catalog& standard, const Strings& ids, const Material& m
     return result;
 }
 
+namespace {
+std::map<std::string, EventAges> eventAges(const Evidence& evidence) {
+    std::map<std::string, EventAges> ages;
+    for (const auto& f : evidence.facts)
+        if (!f.event.empty() && f.event.front() != 'U' &&
+            (f.field == "age_at_injury_years" || f.field == "age_at_assessment_years") && !ages.count(f.event))
+            ages[f.event] = {verifiedAge(evidence, f.event, "age_at_injury_years", "(?:受伤|事故|损伤)"),
+                             verifiedAge(evidence, f.event, "age_at_assessment_years", "(?:评残|伤残评定|残疾评定|鉴定|评估)")};
+    return ages;
+}
+
+bool lockedCondition(const Json& node) {
+    const auto text = node.value("sourceText", std::string{});
+    return node.contains("predicate") || node.value("op", "") == "not" || node.contains("ageAdjustment") ||
+           !matches(text, R"([0-9ⅠⅡⅢⅣⅤⅥ一二两三四五六七八九十]+\s*(?:周|天|日|月|年|级|度|厘米|cm|mm|%|％|分|处|根|枚|只|侧))", 1).empty();
+}
+
+Json modelLogic(const Json& node, const Context& ctx, size_t& index) {
+    const auto op = node.at("op").get<std::string>();
+    if (op == "all" || op == "any") {
+        Json children = Json::array();
+        for (const auto& child : node.at("children"))
+            children.push_back(modelLogic(child, ctx, index));
+        return {{"op", op}, {"children", children}};
+    }
+    auto result = tree(node, ctx);
+    Strings proof;
+    for (const auto* f : result.proof)
+        if (f->eligible)
+            appendUnique(proof, f->id);
+    return {{"op", "condition"}, {"index", index++},
+            {"text", node.value("conditionText", node.value("sourceText", std::string{}))},
+            {"state", result.met ? Json(*result.met ? "satisfied" : "contradicted") : Json("unknown")},
+            {"locked", lockedCondition(node)}, {"factIds", proof}};
+}
+
+bool semanticSite(const std::string& condition, const std::string& quote) {
+    if (hasAny(condition, {"外伤性", "创伤性"}) &&
+        !hasAny(quote, {"外伤", "创伤", "受伤", "伤后", "撞击", "击打", "摔伤", "车祸"}))
+        return false;
+    if (contains(condition, "完全") && hasAny(quote, {"不完全", "部分", "未完全"}))
+        return false;
+    if (hasAny(condition, {"双侧", "双眼", "双耳", "双下肢", "双上肢"}) &&
+        !hasAny(quote, {"双", "两侧", "两眼", "两耳", "两下肢", "两上肢"}))
+        return false;
+    static const std::vector<Strings> sites = {
+        {"眼球", "眼部", "眼挫", "眼钝挫"}, {"眼眶", "眶壁", "眶内壁", "眶底"},
+        {"眼睑", "上睑", "下睑"}, {"鼓膜", "耳膜"}, {"耳廓", "耳郭"},
+        {"颅骨", "颞骨", "额骨", "顶骨", "枕骨", "颅底"}, {"鼻骨", "鼻部"},
+        {"上颌骨", "上颌"}, {"下颌骨", "下颌"}, {"肋骨"}, {"锁骨"}, {"肩胛骨"},
+        {"肱骨"}, {"桡骨"}, {"尺骨"}, {"股骨"}, {"胫骨"}, {"腓骨"},
+        {"颈椎"}, {"胸椎"}, {"腰椎"}, {"肝脏", "肝"}, {"脾脏", "脾"}, {"肾脏", "肾"}};
+    for (const auto& group : sites) {
+        auto has = [&](const std::string& text) {
+            return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(text, term); });
+        };
+        if (has(condition) && !has(quote))
+            return false;
+    }
+    if ((contains(condition, "左") && contains(quote, "右") && !contains(quote, "左")) ||
+        (contains(condition, "右") && contains(quote, "左") && !contains(quote, "右")))
+        return false;
+    // Require a shared clinical expression before accepting a model's semantic equivalence.
+    const auto size = length16(condition);
+    for (int i = 0; i + 2 <= size; ++i) {
+        auto word = slice16(condition, i, i + 2);
+        if (word != "损伤" && word != "外伤" && word != "功能" && word != "检查" && word != "明显" &&
+            word != "临床" && word != "伤后" && contains(quote, word))
+            return true;
+    }
+    return false;
+}
+
+bool possibleLogic(const Json& node, const Context& ctx, const std::vector<Match>& passages) {
+    const auto op = node.value("op", "");
+    if (op == "all" || op == "any") {
+        auto possible = [&](const Json& child) { return possibleLogic(child, ctx, passages); };
+        return op == "all" ? std::all_of(node.at("children").begin(), node.at("children").end(), possible)
+                           : std::any_of(node.at("children").begin(), node.at("children").end(), possible);
+    }
+    auto checked = tree(node, ctx);
+    if (checked.met == true)
+        return true;
+    if (checked.met == false)
+        return false;
+    const auto text = node.value("sourceText", std::string{});
+    return !lockedCondition(node) && std::any_of(passages.begin(), passages.end(), [&](const Match& part) {
+        return semanticSite(text, part.group[0]);
+    });
+}
+} // namespace
+
+Json modelCandidates(const Catalog& standard, const Material& material, const Evidence& evidence,
+                     const std::string& text, Strings& ids) {
+    Json proven = Json::array(), possible = Json::array();
+    Strings provenIds, possibleIds;
+    if (!material.reviewReason.empty() || !evidence.reviewReasons.empty())
+        return proven;
+    const auto ages = eventAges(evidence);
+    Context ctx{evidence, material, ages};
+    const auto& clauses = standard.document.at("clauses");
+    const auto passages = matches(text, "[^。；;\\n,，]+");
+    for (auto i : standard.search(text, 40, evidence.facts)) {
+        const auto& clause = clauses[i];
+        const auto& annotation = clause.at("conditionLogic");
+        if (annotation.at("annotation") != "explicit")
+            continue;
+        const auto state = tree(annotation.at("logic"), ctx).met;
+        if (state == false ||
+            !possibleLogic(annotation.at("logic"), ctx, passages))
+            continue;
+        size_t index = 0;
+        auto logic = modelLogic(annotation.at("logic"), ctx, index);
+        if (index > 32)
+            continue;
+        auto& group = state == true ? proven : possible;
+        auto& groupIds = state == true ? provenIds : possibleIds;
+        groupIds.push_back(clause.at("id").get<std::string>());
+        group.push_back({{"clauseId", clause.at("id")}, {"grade", clause.at("grade")},
+                         {"text", clause.at("text")}, {"logic", logic}});
+    }
+    // First ask the model to assess every fully supported clause. When none is
+    // supported, ask it to resolve the feasible semantic conditions.
+    ids = proven.empty() ? std::move(possibleIds) : std::move(provenIds);
+    return proven.empty() ? possible : proven;
+}
+
+Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
+                            const std::string& id, const Json& checks) {
+    Decision decision;
+    evidence.facts.reserve(200);
+    const auto& clauses = standard.document.at("clauses");
+    auto found = std::find_if(clauses.begin(), clauses.end(), [&](const Json& c) { return c.at("id") == id; });
+    if (found == clauses.end() || found->at("conditionLogic").at("annotation") != "explicit" || !checks.is_array())
+        return decision;
+    std::map<size_t, Json> indexed;
+    for (const auto& check : checks) {
+        if (!check.is_object() || !check.contains("index") || !check["index"].is_number_unsigned() ||
+            !indexed.emplace(check["index"].get<size_t>(), check).second)
+            return decision;
+    }
+    const auto ages = eventAges(evidence);
+    Context ctx{evidence, material, ages};
+    size_t index = 0;
+    Json conditions = Json::array();
+    std::function<Check(const Json&)> evaluateModel = [&](const Json& node) -> Check {
+        auto op = node.at("op").get<std::string>();
+        if (op == "all" || op == "any") {
+            std::vector<Check> children;
+            for (const auto& child : node.at("children"))
+                children.push_back(evaluateModel(child));
+            const bool all = op == "all";
+            Check result;
+            auto decisive = std::find_if(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
+            if (decisive != children.end())
+                return *decisive;
+            if (!std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; }))
+                return result;
+            if (all && !sameOrigin(children, node.value("allowSharedFact", false)))
+                return result;
+            result.met = all;
+            for (const auto& child : children)
+                result.proof.insert(result.proof.end(), child.proof.begin(), child.proof.end());
+            return result;
+        }
+        const size_t at = index++;
+        auto known = tree(node, ctx);
+        Check resolved;
+        auto verdict = indexed.find(at);
+        if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
+            if (known.met == true) {
+                resolved = known;
+            } else if (!known.met && !lockedCondition(node)) {
+                const auto quote = verdict->second.value("quote", std::string{});
+                const auto text = node.value("sourceText", std::string{});
+                if (semanticSite(text, quote)) {
+                    auto factId = recordSemanticQuote(evidence, material, quote);
+                    auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                                             [&](const Fact& f) { return f.id == factId && f.eligible; });
+                    if (fact != evidence.facts.end()) {
+                        resolved.met = true;
+                        resolved.proof.push_back(&*fact);
+                    }
+                }
+            }
+        }
+        conditions.push_back(condition(node, resolved));
+        return resolved;
+    };
+    const auto& root = found->at("conditionLogic").at("logic");
+    auto met = evaluateModel(root);
+    if ((!indexed.empty() && indexed.rbegin()->first >= index) || met.met != true)
+        return decision;
+    decision.grade = found->at("grade");
+    decision.status = "preliminary";
+    decision.refs.push_back({{"id", id}, {"grade", found->at("grade")}, {"text", found->at("text")},
+                             {"category", found->at("category")}, {"sourceUrl", standard.document.at("standard").at("sourceUrl")},
+                             {"relation", "supports"}, {"conditions", conditions},
+                             {"evidence", ""}, {"reasoning", "模型逐条件核对并通过原文与明确条件校验。"}});
+    return decision;
+}
+
 std::optional<bool> checkClause(const Catalog& standard, const std::string& id, const Material& material,
                                 const Evidence& evidence) {
     auto checks = checkClauses(standard, {id}, material, evidence);
@@ -602,6 +804,10 @@ Decision evaluate(const Catalog& standard, const Material& material, const Evide
     }
     auto ranked = standard.search(scopedText, 40, evidence.facts);
     std::set<size_t> candidates(ranked.begin(), ranked.end());
+    d.diagnostics["candidateClauseIds"] = Json::array();
+    d.diagnostics["retainedClauseIds"] = Json::array();
+    for (auto i : ranked)
+        d.diagnostics["candidateClauseIds"].push_back(clauses[i]["id"]);
     const Strings grades = input.type == "injury"
                                ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
                                : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残",
@@ -652,6 +858,8 @@ Decision evaluate(const Catalog& standard, const Material& material, const Evide
         const auto& root = annotation.at("logic");
         const bool explicitRule = annotation["annotation"] == "explicit";
         auto result = explicitRule ? tree(root, ctx) : Check{};
+        if (candidates.count(i) && result.met != false)
+            d.diagnostics["retainedClauseIds"].push_back(clause.at("id"));
         bool reviewable = false;
         if (explicitRule && result.met != false && candidates.count(i) && !availableFields.empty()) {
             auto fields = logicFields(root);
@@ -705,19 +913,8 @@ Decision evaluate(const Catalog& standard, const Material& material, const Evide
             continue;
         d.pending.push_back(clauses[i]["id"]);
     }
-    bool ribHigher =
-        best && contains(clauses[*best]["text"].get_ref<const std::string&>(), "肋骨骨折") &&
-        std::any_of(d.pending.begin(), d.pending.end(), [&](const std::string& id) { return ribResults.count(id); });
-    if (ribHigher && review.is_null()) {
-        // A separately supported injury at this grade survives the provisional rib comparison.
-        const auto grade = clauses[*best]["grade"];
-        ribHigher = std::none_of(d.refs.begin(), d.refs.end(), [&](const Json& ref) {
-            return ref["relation"] == "supports" && ref["grade"] == grade &&
-                   !ribResults.count(ref["id"].get<std::string>());
-        });
-    }
-    if ((!d.pending.empty() && !review.is_null()) || ribHigher ||
-        (input.type == "disability" && input.treatment != "stable")) {
+    // Unknown higher clauses remain pending. They cannot invalidate independently supported conditions.
+    if (input.type == "disability" && input.treatment != "stable") {
         d.grade = nullptr;
         d.status = "insufficient";
     }
@@ -746,8 +943,7 @@ Decision evaluate(const Catalog& standard, const Material& material, const Evide
                                std::find(grades.begin(), grades.end(), ref["grade"].get<std::string>());
                 });
                 ref["relation"] = ribCheck->second.met == true ? (higher ? "differential" : "supports") : "incomplete";
-            } else if (best && ref["relation"] == "supports" &&
-                       (input.type == "disability" || ref["grade"] == clauses[*best]["grade"])) {
+            } else if (best && ref["relation"] == "supports") {
                 if (!review.is_null() && !d.pending.empty())
                     ref["relation"] = "differential";
             } else if ((review.is_null() || !best ||

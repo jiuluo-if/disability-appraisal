@@ -29,15 +29,15 @@ Json enumeration(Json values) {
 const Json& compactSchema(Stage stage) {
     static const Json extraction =
         object({{"facts", array(object({{"field", str(64)},
-                                        {"value", str()},
-                                        {"evidence", str()},
+                                        {"value", str(80)},
+                                        {"evidence", str(120)},
                                         {"source", enumeration({"description", "image"})},
                                         {"certainty", enumeration({"observed", "reported", "derived", "uncertain",
                                                                    "excluded", "conflicted", "unknown"})}}),
-                                200)},
-                {"missingMaterials", array(str(), 100)},
+                                8)},
+                {"missingMaterials", array(str(), 8)},
                 {"requiresReview", {{"type", "boolean"}}},
-                {"conflicts", array(object({{"factIds", array(str(24), 30)}, {"reason", str()}}), 100)}});
+                {"conflicts", array(object({{"factIds", array(str(24), 30)}, {"reason", str()}}), 8)}});
     static const Json transcription =
         object({{"pages", array(object({{"imageIndex", {{"type", "integer"}, {"minimum", 1}, {"maximum", 6}}},
                                         {"text", str(8000)},
@@ -283,12 +283,32 @@ ModelInfo discover(const Config& config, const std::function<bool()>& cancelled,
     return {text, vision, visionAvailable};
 }
 
-Json Model::complete(Stage stage, const std::string& system, const OrderedJson& user) const {
+Json Model::complete(Stage stage, const std::string& system, const OrderedJson& user,
+                     const Strings& allowedClauses, const Strings& allowedGrades, bool structuredAssessment) const {
     if (stage == Stage::Transcribe && info.visionAvailable == false)
         throw Error(503, "VISION_UNAVAILABLE", "当前 llama-server 只接受文本，请提交病历文字或配置视觉模型。");
     const char* names[] = {"medical_report_transcription", "fact_extraction", "assessment_result", "reference_grade"};
     const bool compact = config.chunkChars > 0;
-    const auto& spec = schema(stage, compact);
+    auto spec = schema(stage, compact);
+    if (stage == Stage::Reference && structuredAssessment) {
+        auto ids = OrderedJson::array();
+        for (const auto& id : allowedClauses)
+            ids.push_back(id);
+        (void)allowedGrades;
+        ids.push_back(nullptr);
+        spec["properties"]["clauseId"]["enum"] = std::move(ids);
+        spec["properties"].erase("grade");
+        const Json checks = {{"type", "array"}, {"maxItems", 32}, {"items", {
+            {"type", "object"}, {"additionalProperties", false}, {"required", {"index", "status", "quote"}},
+            {"properties", {{"index", {{"type", "integer"}, {"minimum", 0}, {"maximum", 31}}},
+                            {"status", {{"enum", {"satisfied", "contradicted", "unknown"}}}},
+                            {"quote", {{"type", "string"}, {"maxLength", 240}}}}}}}};
+        spec["properties"]["checks"] = OrderedJson(checks);
+        spec["properties"]["reason"]["maxLength"] = 120;
+        spec["properties"]["status"] = OrderedJson{{"enum", {"grade", "not_minor", "insufficient", "review"}}};
+        spec["properties"]["evidenceQuote"] = OrderedJson{{"type", "string"}, {"maxLength", 240}};
+        spec["required"] = OrderedJson{"clauseId", "confidence", "reason", "checks", "status", "evidenceQuote"};
+    }
     const auto instruction = compact ? system
                                      : std::string("只输出符合以下JSON Schema的完整JSON对象：") +
                                            schemaText.at(static_cast<size_t>(stage)) + "\n\n" + system;
@@ -302,15 +322,19 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             {"response_format",
              {{"type", "json_schema"},
               {"json_schema", {{"name", names[static_cast<int>(stage)]}, {"strict", true}, {"schema", spec}}}}},
-            {"max_tokens", compact ? (stage == Stage::Transcribe ? 1536 : 640) : config.maxTokens},
+            {"max_tokens", compact ? (stage == Stage::Extract ? 1024 : stage == Stage::Transcribe ? 1536 : 2048)
+                                   : config.maxTokens},
             {"chat_template_kwargs", {{"enable_thinking", false}}}};
         if (modelId == "kimi-k2.5" || modelId == "kimi-k2.6")
             payload["thinking"] = {{"type", "disabled"}};
         payload["temperature"] = 0;
         auto data = payload.dump();
+        ++calls[static_cast<size_t>(stage)];
+        const auto started = Clock::now();
         auto response = modelRequest(config, deadline, cancelled, std::chrono::seconds(3), [&](httplib::Client& client) {
             return client.Post("/v1/chat/completions", data, "application/json");
         });
+        inferenceMs += std::chrono::duration<double, std::milli>(Clock::now() - started).count();
         if (!response || response->status >= 500 || response->status == 404 || response->status == 429)
             unavailable();
         if (response->status != 200) {
@@ -333,6 +357,13 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             throw Error(502, "UPSTREAM_REJECTED", "模型拒绝了本次请求，请核对上下文长度和模型配置。");
         }
         auto body = Json::parse(response->body, nullptr, false);
+        if (body.contains("usage") && body["usage"].is_object()) {
+            const auto& usage = body["usage"];
+            if (usage.contains("prompt_tokens") && usage["prompt_tokens"].is_number_unsigned())
+                promptTokens += usage["prompt_tokens"].get<size_t>();
+            if (usage.contains("completion_tokens") && usage["completion_tokens"].is_number_unsigned())
+                completionTokens += usage["completion_tokens"].get<size_t>();
+        }
         if (body.contains("choices") && body["choices"].is_array() && !body["choices"].empty()) {
             const auto& choice = body["choices"][0];
             if (choice.is_object() && choice.value("finish_reason", Json(nullptr)) == "length")
