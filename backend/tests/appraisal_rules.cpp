@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
         std::vector<Source> sources{{"description", normalize("本次外伤后检查发现颅内感染形成脓腔。")}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);
-        auto checks = Json::array({{{"index", size_t(0)}, {"status", "satisfied"}, {"quote", "颅内感染形成脓腔"},
+        auto checks = Json::array({{{"status", "satisfied"}, {"quote", "颅内感染形成脓腔"},
                                    {"conditionId", "5.1.2.j:0"}, {"passageId", material.passages.front().id()},
                                    {"factIds", Json::array()}, {"rationale", "模型判定该描述支持条件"},
                                    {"unknownReason", "none"}}});

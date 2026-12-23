@@ -17,6 +17,41 @@ constexpr char referencePrompt[] =
 constexpr char imagePrompt[] =
     "逐张转录图片中的可读报告原文。不要诊断或补字。pages逐页返回imageIndex、text和issues。";
 
+Json compactLogic(const Json& node, const std::string& clauseText) {
+    if (node.contains("children")) {
+        Json children = Json::array();
+        for (const auto& child : node.at("children"))
+            children.push_back(compactLogic(child, clauseText));
+        return {{"op", node.at("op")}, {"children", children}};
+    }
+    Json result = {{"conditionId", node.at("conditionId")}};
+    if (node.at("text") != clauseText)
+        result["text"] = node.at("text");
+    if (node.at("state") != "not_extracted")
+        result["state"] = node.at("state");
+    if (node.at("locked") == true)
+        result["locked"] = true;
+    if (!node.at("factIds").empty())
+        result["factIds"] = node.at("factIds");
+    return result;
+}
+
+Json compactClause(const Json& candidate) {
+    Json result = {{"clauseId", candidate.at("clauseId")}, {"grade", candidate.at("grade")},
+                   {"text", candidate.at("text")},
+                   {"logic", compactLogic(candidate.at("logic"), candidate.at("text").get<std::string>())}};
+    if (candidate.value("reviewOnly", false))
+        result["reviewOnly"] = true;
+    return result;
+}
+
+Json compactClauses(const Json& candidates) {
+    Json result = Json::array();
+    for (const auto& candidate : candidates)
+        result.push_back(compactClause(candidate));
+    return result;
+}
+
 std::vector<Source> transcribe(const Input& input, const Model& model, std::string& recognized, Strings& warnings) {
     std::vector<Source> sources;
     if (!input.description.empty())
@@ -228,7 +263,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
         std::vector<Json> batches;
         std::function<void(const Json&)> partition = [&](const Json& items) {
-            if (!evidenceDriven || items.size() <= 1 || model.tokenCount(items.dump()) <= 5000) {
+            if (!evidenceDriven || items.size() <= 1 || model.tokenCount(compactClauses(items).dump()) <= 8500) {
                 batches.push_back(items);
                 return;
             }
@@ -261,7 +296,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 return order.size();
             return size_t(std::find(order.begin(), order.end(), grade.get<std::string>()) - order.begin());
         };
-        for (const auto& candidates : batches) {
+        for (size_t batchIndex = 0; batchIndex < batches.size();) {
+            const auto candidates = batches[batchIndex];
             decision = baseDecision;
             Strings allowed, grades;
             for (const auto& candidate : candidates)
@@ -299,7 +335,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     facts.push_back(item);
                 }
             OrderedJson context = {{"assessmentType", input.type}, {"facts", facts},
-                                   {"clauses", candidates}, {"treatmentStatus", input.treatment}};
+                                   {"clauses", evidenceDriven ? compactClauses(candidates) : candidates},
+                                   {"treatmentStatus", input.treatment}};
             if (evidenceDriven) {
                 context["conflicts"] = OrderedJson(evidence.conflicts);
                 // Retrieve original passages independently of extracted facts.
@@ -327,7 +364,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
             if (evidenceDriven) {
-                while (model.tokenCount(context.dump()) > 10000) {
+                while (model.tokenCount(context.dump()) > 11500) {
                     auto shrink = [](OrderedJson& values) {
                         const size_t count = std::max<size_t>(1, values.size() / 4);
                         for (size_t i = 0; i < count && !values.empty(); ++i)
@@ -341,9 +378,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         throw Error(502, "CONTEXT_TOO_LONG", "单条条例超过判级输入预算，请人工复核。");
                 }
             }
-            auto answer = model.complete(Stage::Reference,
+            Json answer;
+            try {
+                answer = model.complete(Stage::Reference,
                 std::string(evidenceDriven ?
                     "每项检查填写条款给出的conditionId、引用原文的passageId、factIds和quote。"
+                    "条件无text时使用条例text，无state时表示尚未提取。只填写选中条款必要条件。"
                     "没有对应事实编号时factIds填[]。rationale说明医学语义及事件关系为何支持或反对条件。"
                     "unknownReason区分未提取、语义待确认、缺少材料和冲突，已解决填none。"
                     "reviewOnly条例仅供人工复核。冲突事实不可当作确定事实。引用存在不能证明条件成立。"
@@ -351,7 +391,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     "同一损伤的备选等级不得重复列入。没有独立结论时填[]。" : "") +
                 "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
                 "同义医学表达可作为证据，须核对部位、侧别、性质、数量、时间及本次事件。"
-                "logic中的all表示全部满足，any表示任一满足。checks填写对应condition的index和status及quote。"
+                "logic中的all表示全部满足，any表示任一满足。checks填写条件编号和status及quote。"
                 "只填写判级所需的条件，any可引用满足的分支。伤情等级由重至轻为重伤一级、重伤二级、"
                 "轻伤一级、轻伤二级、轻微伤。伤残一级最重，十级最轻。等级顺序仅用于已满足条款的比较。"
                 "status填写satisfied、contradicted或unknown。未知条件不得视为满足。"
@@ -362,7 +402,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 "仅伤情所有候选均有相关反证且没有未知条件时可填not_minor，"
                 "逐条在checks中给出足以排除各条例的条件编号和原文依据。"
                 "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。",
-                context.dump(), allowed, grades, true);
+                    context.dump(), allowed, grades, true);
+            } catch (const Error& error) {
+                if (!evidenceDriven || (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
+                                        error.code != "MODEL_CONTEXT_EXCEEDED") || candidates.size() <= 1)
+                    throw;
+                Json left = Json::array(), right = Json::array();
+                for (size_t i = 0; i < candidates.size(); ++i)
+                    (i < candidates.size() / 2 ? left : right).push_back(candidates[i]);
+                batches[batchIndex] = std::move(left);
+                batches.insert(batches.begin() + batchIndex + 1, std::move(right));
+                continue;
+            }
             if (evidenceDriven && answer.at("status") == "review" && answer.at("clauseId").is_string()) {
                 const auto requested = answer.at("clauseId").get<std::string>();
                 auto found = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
@@ -370,7 +421,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 });
                 if (found != candidates.end()) {
                     auto reviewContext = context;
-                    reviewContext["clauses"] = OrderedJson::array({OrderedJson(*found)});
+                    reviewContext["clauses"] = OrderedJson::array({OrderedJson(compactClause(*found))});
                     answer = model.complete(Stage::Review,
                         "独立核对该条例的必要条件、冲突与事件归属。仅使用给出的原文句段。"
                         "逐项填写conditionId、passageId、factIds、quote、rationale、unknownReason。"
@@ -510,6 +561,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     bestDecision = decision;
                 }
             }
+            ++batchIndex;
         }
         if (evidenceDriven) {
             decision = std::move(bestDecision);

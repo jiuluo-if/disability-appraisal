@@ -340,14 +340,15 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
         if (evidenceDriven) {
             spec["properties"]["checks"]["maxItems"] = 256;
             auto& check = spec["properties"]["checks"]["items"];
+            check["properties"].erase("index");
             check["properties"]["conditionId"] = OrderedJson(str(80));
             check["properties"]["passageId"] = OrderedJson(str(100));
             check["properties"]["factIds"] = OrderedJson(array(str(24), 12));
-            check["properties"]["rationale"] = OrderedJson(str(240));
+            check["properties"]["rationale"] = OrderedJson(str(100));
             check["properties"]["unknownReason"] = OrderedJson(enumeration(
                 {"none", "not_extracted", "semantic_pending", "missing_material", "conflict"}));
-            for (const char* key : {"conditionId", "passageId", "factIds", "rationale", "unknownReason"})
-                check["required"].push_back(key);
+            check["required"] = OrderedJson{"conditionId", "status", "quote", "passageId", "factIds",
+                                            "rationale", "unknownReason"};
         }
         spec["properties"]["reason"]["maxLength"] = 120;
         spec["properties"]["status"] = OrderedJson{{"enum", {"grade", "not_minor", "insufficient", "review"}}};
@@ -378,7 +379,8 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             {"response_format",
              {{"type", "json_schema"},
               {"json_schema", {{"name", names[static_cast<int>(stage)]}, {"strict", true}, {"schema", spec}}}}},
-            {"max_tokens", evidenceDriven && (stage == Stage::Reference || stage == Stage::Review) ? 2048 :
+            {"max_tokens", evidenceDriven && stage == Stage::Extract ? 4096 :
+                           evidenceDriven && (stage == Stage::Reference || stage == Stage::Review) ? 3072 :
                            compact ? (stage == Stage::Extract ? 1024 : stage == Stage::Transcribe ? 1536 : 2048)
                                    : config.maxTokens},
             {"chat_template_kwargs", {{"enable_thinking", false}}}};

@@ -1,5 +1,6 @@
 #include "appraisal.hpp"
 #include <algorithm>
+#include <charconv>
 
 namespace appraisal {
 namespace {
@@ -823,8 +824,25 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         return decision;
     std::map<size_t, Json> indexed;
     for (const auto& check : checks) {
-        if (!check.is_object() || !check.contains("index") || !check["index"].is_number_unsigned() ||
-            !indexed.emplace(check["index"].get<size_t>(), check).second)
+        if (!check.is_object())
+            return decision;
+        size_t index = 0;
+        if (evidenceDriven) {
+            if (!check.contains("conditionId") || !check.at("conditionId").is_string())
+                return decision;
+            const auto key = check.at("conditionId").get<std::string>();
+            const auto prefix = id + ":";
+            if (key.rfind(prefix, 0) != 0)
+                return decision;
+            auto parsed = std::from_chars(key.data() + prefix.size(), key.data() + key.size(), index);
+            if (parsed.ec != std::errc{} || parsed.ptr != key.data() + key.size())
+                return decision;
+        } else {
+            if (!check.contains("index") || !check.at("index").is_number_unsigned())
+                return decision;
+            index = check.at("index").get<size_t>();
+        }
+        if (!indexed.emplace(index, check).second)
             return decision;
     }
     const auto ages = eventAges(evidence);
