@@ -1258,7 +1258,7 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
     if (length16(quote) < 2 || length16(quote) > 240 || !material.reviewReason.empty())
         return {};
     for (const auto& p : material.passages) {
-        if (p.source != "description" || !material.inScope(p) || p.priorHistoryStart >= 0 ||
+        if (!material.inScope(p) || p.priorHistoryStart >= 0 ||
             (!material.selectedEvent.empty() && p.event != material.selectedEvent))
             continue;
         const auto pos = p.text.find(quote);

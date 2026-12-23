@@ -65,7 +65,8 @@ struct Catalog {
         double averageLength = 0;
     };
     std::array<FieldIndex, 2> fields;
-    std::vector<size_t> search(const std::string& text, size_t limit, const std::vector<Fact>& facts = {}) const;
+    std::vector<size_t> search(const std::string& text, size_t limit, const std::vector<Fact>& facts = {},
+                               bool includeRuleMatches = true) const;
     std::string hints(const std::vector<size_t>& candidates) const;
 };
 const Catalog& catalog(const std::string& type);
@@ -154,8 +155,9 @@ std::optional<bool> checkClause(const Catalog& standard, const std::string& id, 
 Json checkClauses(const Catalog& standard, const Strings& ids, const Material& material, const Evidence& evidence);
 Json modelCandidates(const Catalog& standard, const Material& material, const Evidence& evidence,
                      const std::string& text, Strings& ids);
+Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids);
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
-                            const std::string& id, const Json& checks);
+                            const std::string& id, const Json& checks, bool evidenceDriven = false);
 
 struct Config {
     std::string host, upstream, textModel, visionModel;

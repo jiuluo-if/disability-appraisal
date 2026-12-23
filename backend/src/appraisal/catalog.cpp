@@ -167,7 +167,8 @@ Catalog::Catalog(const std::string& type)
         field.averageLength /= clauses.size();
 }
 
-std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const std::vector<Fact>& facts) const {
+std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const std::vector<Fact>& facts,
+                                    bool includeRuleMatches) const {
     const auto& clauses = document.at("clauses");
     const auto n = clauses.size();
     std::vector<double> scores(n);
@@ -204,6 +205,8 @@ std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const
     std::stable_sort(ranked.begin(), ranked.end(),
                      [&](size_t a, size_t b) { return scores[a] * quality[a] > scores[b] * quality[b]; });
     ranked.resize(std::min(ranked.size(), limit));
+    if (!includeRuleMatches)
+        return ranked;
     std::set<size_t> selected(ranked.begin(), ranked.end());
     std::set<std::string> supplemental;
     if (document["standard"]["type"] == "injury") {

@@ -94,10 +94,12 @@ Json snapshot(const Input& input, const Model& model, const Evidence& evidence) 
 Json assess(const Input& input, const Catalog& standard, const Model& model, const std::string& requestId) {
     std::string recognized;
     Strings warnings, nextSteps;
+    const char* workflow = std::getenv("APPRAISAL_WORKFLOW");
+    const bool evidenceDriven = workflow && std::string(workflow) == "EVIDENCE";
     auto sources = transcribe(input, model, recognized, warnings);
     // Historical injury modes are available only when explicitly requested for comparison.
     const char* historicalMode = std::getenv("INJURY_ASSESSMENT_MODE");
-    if (historicalMode && std::string(historicalMode) != "R9" && std::string(historicalMode) != "legacy") {
+    if (!evidenceDriven && historicalMode && std::string(historicalMode) != "R9" && std::string(historicalMode) != "legacy") {
         if (auto routed = assessT7b(input, model, requestId, recognized, sources)) {
             for (const auto& warning : warnings) (*routed)["warnings"].push_back(warning);
             return *routed;
@@ -106,14 +108,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     Material material(sources, input.date);
     Json extracted = Json::array();
     const std::string sourceText = input.description + "\n" + recognized;
-    if (model.config.chunkChars == 0) {
+    const int extractionChunk = model.config.chunkChars ? model.config.chunkChars : (evidenceDriven ? 3000 : 0);
+    const bool splitSources = extractionChunk && (model.config.chunkChars || length16(sourceText) > extractionChunk);
+    if (!splitSources) {
         std::string prompt = std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
         nlohmann::ordered_json body = {{"description", input.description}, {"recognizedText", recognized}};
         if (!input.date.empty()) {
             prompt += "\n\n" + std::string(contract::selectedDatePrompt);
             body["assessmentContext"] = {{"selectedInjuryDate", input.date}};
         }
-        prompt +=
+        if (!evidenceDriven) prompt +=
             "\n\n输出版本：" + std::string(contract::factPromptVersion) +
             "\n\n候选条款核验所需事实清单（字段名: 可接受取值短语，| 分隔）：\n" +
             standard.hints(standard.search(sourceText, 40)) +
@@ -122,23 +126,34 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         extracted.push_back({{"sourceId", "all"}, {"output", std::move(batch)}});
     } else {
         for (const auto& source : sources) {
-            auto parts = chunks(source.text, model.config.chunkChars);
+            auto parts = chunks(source.text, extractionChunk);
             for (size_t i = 0; i < parts.size();) {
                 const auto& chunk = parts[i];
                 if (trimInput(chunk).empty()) {
                     ++i;
                     continue;
                 }
-                auto hints = firstChars(standard.hints(standard.search(chunk, 40)), 240);
+                auto hints = evidenceDriven ? std::string{} : firstChars(standard.hints(standard.search(chunk, 40)), 240);
                 auto prompt =
                     std::string(factPrompt) + "\nsource=" + (source.id == "description" ? "description" : "image");
+                if (evidenceDriven && !model.config.chunkChars)
+                    prompt = std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
                 if (!hints.empty())
                     prompt += "\n可能涉及的字段：\n" + hints;
                 try {
-                    auto batch = model.complete(Stage::Extract, prompt, chunk);
+                    auto batch = evidenceDriven && !model.config.chunkChars
+                                     ? model.complete(Stage::Extract, prompt,
+                                           OrderedJson{{"description", chunk}, {"recognizedText", ""}}.dump())
+                                     : model.complete(Stage::Extract, prompt, chunk);
                     extracted.push_back({{"sourceId", source.id}, {"output", std::move(batch)}});
                     ++i;
                 } catch (const Error& e) {
+                    if (evidenceDriven && e.code == "OUTPUT_TRUNCATED" && length16(chunk) > 512) {
+                        auto smaller = chunks(chunk, (length16(chunk) + 1) / 2);
+                        parts.erase(parts.begin() + i);
+                        parts.insert(parts.begin() + i, smaller.begin(), smaller.end());
+                        continue;
+                    }
                     if (e.code == "OUTPUT_TRUNCATED") {
                         appendUnique(warnings, "部分材料的模型提取输出被截断，已继续核验原文，请核对遗漏。");
                         ++i;
@@ -173,7 +188,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     if (decision.status != "needs_review" &&
         (input.type != "disability" || input.treatment == "stable")) {
         Strings allowed, grades;
-        auto candidates = modelCandidates(standard, material, evidence, sourceText, allowed);
+        auto candidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allowed)
+                                         : modelCandidates(standard, material, evidence, sourceText, allowed);
         for (const auto& c : candidates)
             appendUnique(grades, c.at("grade").get<std::string>());
         Strings passages;
@@ -199,7 +215,34 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 facts.push_back({{"id", f.id}, {"evidence", f.evidence}});
         OrderedJson context = {{"assessmentType", input.type}, {"facts", facts},
                                {"clauses", candidates}, {"treatmentStatus", input.treatment}};
-        if (length16(scoped) <= 4000)
+        if (evidenceDriven) {
+            // Retrieve original passages independently of extracted facts.
+            std::set<std::string> selectedIds(allowed.begin(), allowed.end());
+            std::vector<std::pair<int, size_t>> ranked;
+            for (size_t i = 0; i < material.passages.size(); ++i) {
+                const auto& p = material.passages[i];
+                if (!material.inScope(p))
+                    continue;
+                int score = 0;
+                for (auto hit : standard.search(p.text, 12, {}, false))
+                    score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? 1 : 0;
+                ranked.emplace_back(score, i);
+            }
+            std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+                return a.first > b.first;
+            });
+            context["sourcePassages"] = OrderedJson::array();
+            int budget = 6000;
+            for (const auto& [score, i] : ranked) {
+                (void)score;
+                const auto& p = material.passages[i];
+                const int size = length16(p.text);
+                if (size > budget)
+                    continue;
+                context["sourcePassages"].push_back({{"sourceId", p.source}, {"text", p.text}});
+                budget -= size;
+            }
+        } else if (length16(scoped) <= 4000)
             context["source"] = scoped;
         auto answer = model.complete(Stage::Reference,
             "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
@@ -208,7 +251,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             "只填写判级所需的条件，any可引用满足的分支。伤情等级由重至轻为重伤一级、重伤二级、"
             "轻伤一级、轻伤二级、轻微伤。伤残一级最重，十级最轻。等级顺序仅用于已满足条款的比较。"
             "status填写satisfied、contradicted或unknown。未知条件不得视为满足。"
-            "locked为true时遵循程序给出的明确状态。每个满足的未知条件必须逐字引用source或facts中的quote。"
+            "locked为true时遵循程序给出的明确状态。not_extracted表示尚未提取，semantic_pending表示语义待核，"
+            "material_missing表示缺少材料。请查阅sourcePassages和facts，不能凭空补充。"
+            "每个满足的未知条件必须逐字引用原文中的quote。"
             "没有可确认条款时clauseId填null，checks填[]，status填insufficient或review。"
             "仅伤情有客观排除证据时可填not_minor，并逐字填写evidenceQuote。"
             "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。",
@@ -218,7 +263,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         bool accepted = false;
         if (answer.at("status") == "grade" && selected.is_string() &&
             std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end()) {
-            auto confirmed = confirmModelClause(standard, material, evidence, selected.get<std::string>(), answer.at("checks"));
+            auto confirmed = confirmModelClause(standard, material, evidence, selected.get<std::string>(), answer.at("checks"), evidenceDriven);
             if (confirmed.status == "preliminary") {
                 decision = std::move(confirmed);
                 accepted = true;
@@ -249,7 +294,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         }
         decision.diagnostics = std::move(initialDiagnostics);
         decision.diagnostics["modelClauseId"] = selected;
-        decision.diagnostics["modelGrade"] = decision.grade;
+        decision.diagnostics["modelGrade"] = nullptr;
+        if (selected.is_string())
+            for (const auto& candidate : candidates)
+                if (candidate.at("clauseId") == selected)
+                    decision.diagnostics["modelGrade"] = candidate.at("grade");
+        if (evidenceDriven) {
+            decision.diagnostics["workflow"] = "EVIDENCE";
+            decision.diagnostics["candidateClauseIds"] = allowed;
+            decision.diagnostics["retainedClauseIds"] = allowed;
+            decision.diagnostics["modelAccepted"] = accepted;
+        }
         decision.diagnostics["modelStatus"] = answer.at("status");
         decision.diagnostics["modelChecks"] = answer.at("checks");
     }

@@ -18,6 +18,23 @@ __pycache__/
 /backend/src/appraisal/license_controller.*
 /web/client/LicenseActivation.jsx
 /start.cmd
+
+# 本地推理、授权壳及部署产物不纳入核心判定代码交付
+/web/deploy/
+/web/scripts/
+/web/**/.htaccess
+/web/HANDOFF_ZHOUYONG.md
+/backend/**/license_*
+*.crt
+*.p12
+*.pfx
+*.secret
+# 病例、权重、推理日志和实验结果保留本地
+/backend/docs/model-size-eval/*
+!/backend/docs/model-size-eval/run_eval.py
+!/backend/docs/model-size-eval/run_t7b_eval.py
+!/backend/docs/model-size-eval/summarize.py
+*.jsonl
 /backend/docs/*
 !/backend/docs/model-size-eval/
 /backend/docs/model-size-eval/*

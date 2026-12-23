@@ -128,6 +128,8 @@ def pipeline_metrics(rows):
     times = [r["elapsedSeconds"] for r in rows if not r.get("errorCode")]
     complete = [group for group in cases.values() if len(group) == group[0].get("repeatCount", 3)]
     model_checked = [r for r in graded if r.get("retainedHit") == 1 and r.get("modelInvoked")]
+    rejected = [r for r in graded if r.get("correctModelRejected") is not None]
+    evidence = [r["factEvidenceRecall"] for r in rows if r.get("factEvidenceRecall") is not None]
     return {
         "runs": len(rows), "cases": len(cases), "correct": sum(r["exactMatch"] for r in rows),
         "candidateHits": [sum(r["candidateHit"] for r in candidates), len(candidates)],
@@ -140,6 +142,11 @@ def pipeline_metrics(rows):
         "repeatConsistent": sum(len({(r.get("actualStatus"), r.get("actualGrade"), r.get("errorCode"))
                                      for r in group}) == 1 for group in complete),
         "modelGradeWhenRetained": [sum(r["modelGrade"] == r["expectedGrade"] for r in model_checked), len(model_checked)],
+        "correctModelRejected": [sum(r["correctModelRejected"] for r in rejected), len(rejected)],
+        "factEvidenceRecall": statistics.mean(evidence) if evidence else None,
+        "gradedMaterialInsufficient": sum(r.get("expectedStatus") == "insufficient" and bool(r.get("actualGrade"))
+                                          for r in rows),
+        "modelCalls": sum(sum(u.get("calls", [])) for u in usage),
         "medianSeconds": round(statistics.median(times), 2) if times else None,
         "p95Seconds": round(percentile(times, .95), 2) if times else None,
         "promptTokens": sum(u.get("promptTokens", 0) for u in usage),

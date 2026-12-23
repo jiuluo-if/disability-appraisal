@@ -107,7 +107,7 @@ def main():
     parser.add_argument("--output", type=Path, default=HERE / "results.jsonl")
     parser.add_argument("--timeout", type=int, default=360, help="Per-case HTTP timeout in seconds")
     parser.add_argument("--limit", type=int, help="Optional first-N pilot; omit for the full 300 cases")
-    parser.add_argument("--repeat", type=int, default=3, help="Independent runs per case")
+    parser.add_argument("--repeat", type=int, default=1, help="Independent runs per case")
     parser.add_argument("--pipeline", default="current", help="服务端实际启用的流程标识")
     parser.add_argument("--expected-model", help="要求 API 返回的模型标识与此值一致")
     parser.add_argument("--partition", choices=("all", "development", "holdout"), default="all")
@@ -182,6 +182,13 @@ def main():
                 exact_match = actual_grade == expected["grade"] if grade_only else (
                     actual_grade == expected["grade"] and (actual_status == expected["status"] or
                     expected["status"] == "insufficient" and actual_status == "needs_review"))
+                diagnostics = (result or {}).get("retrievalDiagnostics") or {}
+                proposed = diagnostics.get("modelGrade")
+                accepted = diagnostics.get("modelAccepted")
+                evidence_quotes = case.get("referenceEvidence")
+                fact_text = "\n".join(f.get("evidence", "") for f in (result or {}).get("facts", []))
+                evidence_recall = (sum(q in fact_text for q in evidence_quotes) / len(evidence_quotes)
+                                   if isinstance(evidence_quotes, list) and evidence_quotes else None)
                 row = {
                     "modelId": args.model_id,
                     "caseId": case["caseId"],
@@ -214,6 +221,10 @@ def main():
                     "executionMetrics": (result or {}).get("executionMetrics"),
                     "modelClauseId": ((result or {}).get("retrievalDiagnostics") or {}).get("modelClauseId"),
                     "modelGrade": ((result or {}).get("retrievalDiagnostics") or {}).get("modelGrade"),
+                    "modelAccepted": accepted,
+                    "correctModelRejected": (int(proposed == expected["grade"] and not accepted)
+                                             if proposed is not None and accepted is not None else None),
+                    "factEvidenceRecall": evidence_recall,
                     "modelInvoked": "modelGrade" in ((result or {}).get("retrievalDiagnostics") or {}),
                     "elapsedSeconds": round(elapsed, 3),
                 }

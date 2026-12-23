@@ -1,4 +1,5 @@
 #include "appraisal.hpp"
+#include <algorithm>
 #include <iostream>
 
 int main(int argc, char** argv) {
@@ -59,6 +60,32 @@ int main(int argc, char** argv) {
             ++failures;
         }
     };
+    // A source-grounded medical paraphrase may have no shared clinical bigram.
+    const auto paraphrase = [&]() {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次外伤后检查发现颅内感染形成脓腔。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto checks = Json::array({{{"index", size_t(0)}, {"status", "satisfied"}, {"quote", "颅内感染形成脓腔"}}});
+        return confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status == "preliminary";
+    };
+    if (!paraphrase()) {
+        std::cerr << "Source-grounded semantic paraphrase rejected\n";
+        ++failures;
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次外伤后检查明确外伤性脑脓肿。另见左眼球钝挫伤。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        Strings ids;
+        auto candidates = evidenceCandidates(standard, material, evidence, ids);
+        if (candidates.empty() || std::find(ids.begin(), ids.end(), "5.1.2.j") == ids.end() ||
+            std::find(ids.begin(), ids.end(), "5.2.5.e") == ids.end()) {
+            std::cerr << "Independent clause retrieval failed\n";
+            ++failures;
+        }
+    }
     semantic("本次外伤后检查明确创伤性脑脓肿。", true);
     semantic("本次检查未见创伤性脑脓肿。", false);
     check("injury", "既往外伤性脑脓肿，本次外伤后检查正常。", "5.1.2.j", false);
