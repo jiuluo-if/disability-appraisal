@@ -1,0 +1,431 @@
+#include "appraisal.hpp"
+#include <algorithm>
+#include <unicode/locid.h>
+#include <unicode/unistr.h>
+
+namespace appraisal {
+namespace {
+bool boundary(UChar c) { return c == u'。' || c == u';' || c == u',' || c == u'\n'; }
+
+bool retrospective(const std::string& text) {
+    return !matches(
+                text,
+                R"(既往(?:史)?|既有|历史(?:病历|手术|病史|资料)|陈旧|原有|此前|曾(?:经|于|在|行|接受|做过|做|切除|修补|施行))",
+                1)
+                .empty();
+}
+
+bool currentInjury(const std::string& text) {
+    for (
+        const auto& cue : matches(
+            text,
+            R"((?:本次|此次|当前)(?:交通)?(?:事故|外伤|受伤|损伤)(?:后|中)?|(?:车祸|交通事故|外伤|砍伤|殴打)后|(?:头(?:面|颈)?部|身体)(?:受击|遭受?打击|被击打|被击中)(?:后)?)")) {
+        const auto after = slice16(text, cue.end, cue.end + 40);
+        if (hasAny(after, {"受伤", "骨折", "破裂", "损伤", "挫伤", "创口", "穿透创", "贯通伤", "出血", "脱位", "撕裂",
+                           "断裂", "昏迷", "神志障碍", "意识障碍"}) &&
+            !hasAny(after, {"未见", "未发现", "排除", "否认"}))
+            return true;
+    }
+    return false;
+}
+
+bool oneUndatedInjury(const Material& material) {
+    int count = 0, impacts = 0;
+    static constexpr char pattern[] =
+        R"(因(?:车祸|交通事故|机动车事故|车辆事故)(?:后)?(?:导致|造成)?(?:受伤|致伤|外伤|摔伤|撞伤)|(?:本次|此次|当前)(?:交通)?(?:事故|外伤|受伤|损伤)|(?:车祸|交通事故|外伤|刺伤|刀伤|刀刺伤|砍伤|击伤|摔伤|坠落伤|撞伤|压伤|烧伤|烫伤)后|(?:机动车|汽车|车辆|摩托车)(?:相撞|碰撞)后|(?:步行|行走)时?被.{0,12}(?:电动自行车|自行车|机动车|汽车|车辆|摩托车)(?:撞倒|撞击|撞伤)|被(?:汽车|车辆|机动车|摩托车)?撞(?:击)?(?:后(?:倒地|受伤)?|倒地?|伤)|(?:枪击(?:头(?:面)?部|头颈部)?|枪伤|枪弹伤)后|(?:外伤|受伤)致.{0,24}(?:损伤|骨折|创伤)|(?:头(?:面|颈)?部|身体)受伤后|(?:头(?:面|颈)?部|身体)(?:受|遭).{0,10}(?:打伤|击伤|砸伤|击打|殴打)|(?:他人|人)用.{1,12}(?:打伤|击伤|砸伤)(?:头(?:面)?部|面部|面颊|脸颊|口角)|被(?:他人|人)?(?:用|以)?.{1,12}(?:打伤|击伤|砸伤)头(?:面)?部)";
+    for (const auto& p : material.passages) {
+        if (!p.current || p.source != "description")
+            continue;
+        for (const auto& cue : matches(p.text, pattern)) {
+            const auto prefix = slice16(p.text, std::max(0, cue.start - 64), cue.start);
+            const auto local = prefix.substr(prefix.find_last_of(',') + 1);
+            if (!retrospective(local) &&
+                matches(local, R"((?:未|没有|否认|拟|计划|建议|考虑|可能|若).{0,16}$)", 1).empty())
+                ++count;
+        }
+        count += matches(p.text, R"((?:头(?:面|颈)?部|身体)(?:受击|遭受?打击|被击打|被击中)(?:后)?)").size();
+        if (count > 1)
+            return false;
+        impacts +=
+            matches(
+                p.text,
+                R"((?:头(?:面|颈)?部|身体|面部|躯干|[额顶颞枕肩胸背腹腰臂腿手足]部).{0,12}被.{1,12}击中|被.{1,12}击中(?:头(?:面|颈)?部|身体|面部|躯干|[额顶颞枕肩胸背腹腰臂腿手足]部))")
+                .size();
+    }
+    return count ? count == 1 : impacts == 1;
+}
+} // namespace
+
+Match quotedClause(const std::string& source, const Match& quote) {
+    auto s = icu::UnicodeString::fromUTF8(source);
+    int left = quote.start, right = quote.end;
+    while (left > 0 && !boundary(s[left - 1]))
+        --left;
+    while (right < s.length() && !boundary(s[right]))
+        ++right;
+    if (right - left > 1000) {
+        int spare = 1000 - std::min(quote.end - quote.start, 1000);
+        left = std::clamp(quote.start - spare / 2, left, right - 1000);
+        right = left + 1000;
+    }
+    const auto raw = slice16(source, left, right);
+    const auto text = trimInput(raw);
+    left += length16(raw.substr(0, raw.find(text)));
+    return {{text}, left, left + length16(text)};
+}
+
+// The JS normalizers that supply a phrase without a position resolve its first occurrence.
+Match firstQuotedClause(const std::string& source, const std::string& phrase) {
+    auto pos = source.find(phrase);
+    if (pos == std::string::npos || phrase.empty())
+        return {{phrase}, -1, -1};
+    int start = length16(source.substr(0, pos));
+    return quotedClause(source, {{phrase}, start, start + length16(phrase)});
+}
+
+namespace {
+icu::UnicodeString citationText(const std::string& text) {
+    auto normalized = icu::UnicodeString::fromUTF8(normalize(text));
+    normalized.findAndReplace(icu::UnicodeString(u" "), icu::UnicodeString());
+    return normalized.toLower(icu::Locale::getRoot());
+}
+
+bool citedInEveryOccurrence(const icu::UnicodeString& source, const icu::UnicodeString& quote,
+                            const std::string& marker) {
+    if (quote.isEmpty())
+        return false;
+    auto sentenceStart = [&](int pos) {
+        while (pos > 0 && source[pos - 1] != u'。' && source[pos - 1] != u'!' && source[pos - 1] != u'?' &&
+               source[pos - 1] != u';' && source[pos - 1] != u'\n')
+            --pos;
+        return pos;
+    };
+    auto marked = [&](int start, int end) {
+        std::string text;
+        source.tempSubStringBetween(start, end).toUTF8String(text);
+        return !matches(text, marker, 1).empty();
+    };
+    int at = source.indexOf(quote);
+    if (at < 0)
+        return false;
+    while (at >= 0) {
+        const int start = sentenceStart(at);
+        if (!marked(start, at) &&
+            !(start > 0 && source[start - 1] == u'\n' && marked(sentenceStart(start - 1), start - 1)))
+            return false;
+        at = source.indexOf(quote, at + quote.length());
+    }
+    return true;
+}
+
+Json quotePositions(const Source& source, const std::string& quote) {
+    Json positions = Json::array();
+    const auto value = icu::UnicodeString::fromUTF8(quote);
+    const auto text = icu::UnicodeString::fromUTF8(source.text);
+    if (value.isEmpty())
+        return positions;
+    for (int pos = text.indexOf(value); pos >= 0 && positions.size() <= 200;
+         pos = text.indexOf(value, pos + value.length()))
+        positions.push_back({{"normalizedStart", pos}, {"normalizedEnd", pos + value.length()}});
+    return positions;
+}
+void appendReference(Json& list, const Json& ref) {
+    if (std::find(list.begin(), list.end(), ref) == list.end())
+        list.push_back(ref);
+}
+} // namespace
+
+std::optional<Evidence> filterQuotedEvidence(const Evidence& extracted, const std::vector<Source>& sources) {
+    static const std::pair<std::string, std::string> markers[] = {
+        {R"(标准原文|标准条文|条文原文|条款原文|(?:引用|摘录|照录)了?(?:标准|条文|条款)|(?:引用|摘录|照录)了?《[^》]{1,64}(?:标准|分级)[^》]*》|《[^》]{1,64}(?:标准|分级)[^》]*》第[^。!?;]{0,16}(?:条|款|项|附录|表):?)",
+         "引用的标准或条款原文不是受检者的检查事实，已移除；请补充病例本身的诊疗或检查记录。"},
+        {R"((?:原|既往|既有|此前|之前|上次|前次)的?(?:鉴定|评定)(?:意见|结论|结果)|(?:伤情|伤残)鉴定结论|鉴定结论|鉴定意见(?:记载|认为|认定|结论|为|:))",
+         "原鉴定意见或结论不能替代受检者的原始检查事实，已移除；请补充相关诊疗、影像或查体记录。"}};
+    std::map<std::string, std::string> texts;
+    for (const auto& source : sources) {
+        auto& text = texts[source.id == "description" ? "description" : "image"];
+        if (!text.empty())
+            text += '\n';
+        text += source.text;
+    }
+    std::set<std::string> removed;
+    Strings warnings;
+    for (const auto& [kind, text] : texts) {
+        if (!hasAny(text, {"原文", "条文", "条款", "标准", "分级", "鉴定", "评定"}))
+            continue;
+        const auto normalized = citationText(text);
+        for (const auto& [marker, warning] : markers) {
+            if (matches(text, marker, 1).empty())
+                continue;
+            for (const auto& fact : extracted.facts)
+                if ((kind == "description") == (fact.source == "description") &&
+                    citedInEveryOccurrence(normalized, citationText(fact.evidence), marker)) {
+                    removed.insert(fact.id);
+                    appendUnique(warnings, warning);
+                }
+        }
+    }
+    if (removed.empty())
+        return std::nullopt;
+    auto filtered = extracted;
+    auto& facts = filtered.facts;
+    facts.erase(std::remove_if(facts.begin(), facts.end(), [&](const Fact& f) { return removed.count(f.id); }),
+                facts.end());
+    for (auto& warning : warnings)
+        appendUnique(filtered.warnings, warning);
+    return filtered;
+}
+
+void resolveSourceReferences(Evidence& evidence, const std::vector<Source>& sources) {
+    std::map<std::string, const Source*> bySource;
+    for (const auto& source : sources)
+        bySource.emplace(source.id, &source);
+    std::map<std::string, const Fact*> byId;
+    for (auto& f : evidence.facts) {
+        byId.emplace(f.id, &f);
+        if (f.measurementAt >= 0 || f.field.rfind("scoped_", 0) == 0)
+            continue;
+        Json resolved = Json::array();
+        for (auto r : f.refs) {
+            const auto& source = *bySource.at(r.at("sourceId").get<std::string>());
+            auto positions = quotePositions(source, r.at("evidence"));
+            if (positions.empty()) {
+                appendUnique(f.unpositionedQuotes, r["evidence"].get<std::string>());
+                appendUnique(evidence.warnings, "部分事实来源无法对应到原始页面，已移除无效来源链接。");
+                continue;
+            }
+            r.erase("positions");
+            r.erase("normalizedStart");
+            r.erase("normalizedEnd");
+            if (positions.size() == 1)
+                r.update(positions[0]);
+            else {
+                if (positions.size() > 200) {
+                    positions.erase(positions.end() - 1);
+                    r["positionsComplete"] = false;
+                    f.eligible = false;
+                }
+                r["positions"] = std::move(positions);
+            }
+            appendReference(resolved, r);
+        }
+        f.refs = std::move(resolved);
+    }
+    for (auto& f : evidence.facts)
+        for (const auto& id : f.parents)
+            if (auto parent = byId.find(id); parent != byId.end())
+                for (const auto& ref : parent->second->refs)
+                    appendReference(f.refs, ref);
+}
+
+// Canonical model findings can repeat a parser finding with a longer, overlapping quotation.
+void mergeClinicalFindings(Evidence& evidence) {
+    std::vector<Fact> merged;
+    std::map<std::string, std::string> aliases;
+    for (auto& f : evidence.facts) {
+        auto prior = merged.end();
+        if (f.field == "clinical_finding" && f.source == "description" && f.eligible)
+            prior = std::find_if(merged.begin(), merged.end(), [&](const Fact& item) {
+                return item.field == f.field && item.value == f.value && item.source == f.source &&
+                       item.event == f.event && item.eligible &&
+                       (contains(f.evidence, item.evidence) || contains(item.evidence, f.evidence));
+            });
+        if (prior == merged.end()) {
+            merged.push_back(std::move(f));
+            continue;
+        }
+        aliases.emplace(f.id, prior->id);
+        if (f.certainty == "observed" ||
+            (prior->certainty != "observed" && f.evidence.size() > prior->evidence.size())) {
+            prior->evidence = f.evidence;
+            prior->certainty = f.certainty;
+        }
+        for (const auto& ref : f.refs)
+            appendReference(prior->refs, ref);
+        for (const auto& id : f.sourceFactIds)
+            appendUnique(prior->sourceFactIds, id);
+    }
+    evidence.facts = std::move(merged);
+    auto replace = [&](Strings ids) {
+        Strings result;
+        for (const auto& id : ids)
+            appendUnique(result, aliases.count(id) ? aliases.at(id) : id);
+        return result;
+    };
+    for (auto& f : evidence.facts)
+        f.parents = replace(f.parents);
+    for (auto& a : evidence.audit)
+        a["normalizedFactIds"] = replace(a["normalizedFactIds"].get<Strings>());
+    for (auto& c : evidence.conflicts)
+        c["factIds"] = replace(c["factIds"].get<Strings>());
+}
+
+namespace {
+// A rib ordinal identifies a different bone on each side. The number of bones and the
+// number of fracture sites are independent measurements in the original assessment.
+void combineRibCounts(Evidence& evidence) {
+    std::map<std::tuple<std::string, std::string, std::string>, std::vector<const Fact*>> groups;
+    for (const auto& f : evidence.facts)
+        if (f.field == "fractured_rib_numbers" && f.eventFromExtraction && f.eligible)
+            groups[{f.source, f.event, f.certainty}].push_back(&f);
+    std::map<std::string, std::string> removed;
+    for (const auto& [key, ordinals] : groups) {
+        if (ordinals.size() < 2)
+            continue;
+        std::set<int> left, right, unsided;
+        Strings ids;
+        for (auto* f : ordinals) {
+            const auto side = std::find_if(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& candidate) {
+                return candidate.field == "laterality" && candidate.source == f->source &&
+                       candidate.event == f->event && candidate.certainty == f->certainty &&
+                       candidate.evidence == f->evidence;
+            });
+            for (int n : f->value) {
+                if (side == evidence.facts.end())
+                    unsided.insert(n);
+                else {
+                    if (side->value == "left" || side->value == "bilateral")
+                        left.insert(n);
+                    if (side->value == "right" || side->value == "bilateral")
+                        right.insert(n);
+                }
+            }
+            ids.push_back(f->id);
+        }
+        for (int n : left)
+            unsided.erase(n);
+        for (int n : right)
+            unsided.erase(n);
+        const auto value = left.size() + right.size() + unsided.size();
+        Fact* total = nullptr;
+        for (auto& f : evidence.facts) {
+            if (f.field != "fractured_rib_count" || f.parents.size() != 1 ||
+                std::find(ids.begin(), ids.end(), f.parents[0]) == ids.end())
+                continue;
+            if (total) {
+                removed.emplace(f.id, total->id);
+                for (const auto& id : f.sourceFactIds)
+                    appendUnique(total->sourceFactIds, id);
+            } else
+                total = &f;
+        }
+        if (!total)
+            continue;
+        total->value = value;
+        total->number = value;
+        total->parents = ids;
+        total->refs = ordinals[0]->refs;
+        total->evidence = ordinals[0]->evidence;
+    }
+    if (removed.empty())
+        return;
+    for (auto& entry : evidence.audit)
+        for (auto& id : entry["normalizedFactIds"])
+            if (auto found = removed.find(id.get<std::string>()); found != removed.end())
+                id = found->second;
+    for (auto& conflict : evidence.conflicts)
+        for (auto& id : conflict["factIds"])
+            if (auto found = removed.find(id.get<std::string>()); found != removed.end())
+                id = found->second;
+    evidence.facts.erase(std::remove_if(evidence.facts.begin(), evidence.facts.end(),
+                                        [&](const Fact& f) { return removed.count(f.id); }),
+                         evidence.facts.end());
+}
+} // namespace
+
+void linkSourceEvents(Evidence& evidence, const Material& material, const Source& source) {
+    if (source.id != "description" || evidence.facts.empty())
+        return;
+    int unknown = 0;
+    // Dated evidence is normalized by field family before unresolved event IDs are allocated.
+    std::vector<Fact*> ordered;
+    for (auto& f : evidence.facts)
+        ordered.push_back(&f);
+    auto family = [](const Fact& f) {
+        if (f.field.rfind("scoped_", 0) == 0)
+            return 0;
+        if (f.field == "injury_type" || f.field == "laterality" || f.field == "anatomical_site" ||
+            f.field.rfind("fractur", 0) == 0 || f.field == "prior_injury")
+            return 1;
+        return f.origin == FactOrigin::Model ? 3 : 2;
+    };
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [&](const Fact* a, const Fact* b) { return family(*a) < family(*b); });
+    for (auto* item : ordered) {
+        auto& f = *item;
+        if (f.source != source.id || f.field == "injury_date" || material.eventStarts.empty())
+            continue;
+        std::set<std::string> events;
+        auto assign = [&](const Json& at) {
+            if (!at.contains("normalizedStart"))
+                return;
+            auto next = material.eventStarts.upper_bound(at.at("normalizedStart").get<int>());
+            if (next != material.eventStarts.begin() &&
+                (next == material.eventStarts.end() || at.at("normalizedEnd").get<int>() <= next->first))
+                events.insert(std::prev(next)->second);
+            else if (f.field.rfind("scoped_", 0) == 0)
+                events.insert("");
+        };
+        if (f.field.rfind("scoped_", 0) == 0) {
+            for (const auto& ref : f.refs) {
+                if (ref.contains("positions"))
+                    for (const auto& pos : ref["positions"])
+                        assign(pos);
+                else
+                    assign(ref);
+            }
+        } else {
+            for (const auto& pos : quotePositions(source, f.evidence))
+                assign(pos);
+        }
+        f.event = events.size() == 1 && !events.begin()->empty() ? *events.begin() : "U" + std::to_string(++unknown);
+    }
+    if (material.eventStarts.size() > 1)
+        return;
+    bool single = material.eventStarts.size() == 1 || oneUndatedInjury(material);
+    bool anchored = false;
+    std::set<std::string> ids;
+    for (const auto& f : evidence.facts) {
+        if (f.source != source.id || !f.eligible || retrospective(f.evidence) || f.field == "prior_injury")
+            continue;
+        if (!f.event.empty() && f.event[0] != 'U')
+            ids.insert(f.event);
+        if (f.field == "diagnosis" || f.field == "imaging_finding" || f.field == "clinical_finding" ||
+            f.field == "injury_type" || f.field == "anatomical_site")
+            anchored |= currentInjury(f.evidence);
+    }
+    if ((!single && !anchored) || ids.size() > 1)
+        return;
+    const bool explicitRib =
+        single &&
+        !matches(
+             source.text,
+             R"((?:本次|此次|当前|同一次)(?:事故|外伤|受伤|损伤)|(?:受|遭|被(?:他人)?)(?:殴打|拳打|击打|击伤|砍伤|击)后|(?:头(?:面|颈)?部|身体)(?:受击|遭受?打击|被击打|被击中))",
+             1)
+             .empty() &&
+        std::none_of(evidence.facts.begin(), evidence.facts.end(),
+                     [](const Fact& f) { return f.field == "prior_injury" && f.certainty == "reported"; });
+    std::set<std::string> anchors;
+    for (const auto& f : evidence.facts)
+        if (f.source == source.id && f.origin == FactOrigin::Model && f.eventFromExtraction &&
+            (f.field == "age_at_injury_years" || f.field == "injury_date"))
+            anchors.insert(f.event);
+    const auto id = ids.empty() ? std::string("E1") : *ids.begin();
+    for (auto& f : evidence.facts)
+        if (f.source == source.id && (f.eligible || (f.field.rfind("scoped_", 0) == 0 && single)) &&
+            f.field != "prior_injury" && !retrospective(f.evidence) && (f.event.empty() || f.event[0] == 'U') &&
+            (f.field.rfind("scoped_", 0) != 0 || (single && material.eventStarts.empty()))) {
+            f.event = id;
+            if (single && anchors.size() == 1 &&
+                (f.field == "wound_length_cm" || f.field == "aggregate_wound_length_cm" ||
+                 f.field.rfind("skin_", 0) == 0 || f.field.rfind("scalp_", 0) == 0))
+                f.eventFromExtraction = true;
+            if (explicitRib && f.origin == FactOrigin::Parser &&
+                (f.field == "injury_type" || f.field == "anatomical_site" || f.field == "laterality" ||
+                 f.field == "fractured_rib_numbers" || f.field == "fractured_rib_count" ||
+                 f.field == "fracture_site_count"))
+                f.eventFromExtraction = true;
+        }
+    combineRibCounts(evidence);
+}
+} // namespace appraisal

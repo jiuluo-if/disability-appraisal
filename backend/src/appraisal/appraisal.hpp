@@ -1,0 +1,177 @@
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace appraisal {
+using Json = nlohmann::json;
+using OrderedJson = nlohmann::ordered_json;
+using Strings = std::vector<std::string>;
+using Clock = std::chrono::steady_clock;
+
+struct Error : std::runtime_error {
+    Error(int status, std::string code, const std::string& message)
+        : std::runtime_error(message), status(status), code(std::move(code)) {}
+    int status;
+    std::string code;
+};
+
+std::string sha256(const std::string& data);
+std::string timestamp(std::time_t when, const char* format);
+std::time_t utc_mktime(std::tm* value);
+std::string trimInput(const std::string& text);
+std::string normalize(const std::string& text);
+int length16(const std::string& text);
+Strings chunks(const std::string& text, int limit);
+std::string slice16(const std::string& text, int start, int end);
+std::string firstChars(const std::string& text, int limit);
+bool contains(const std::string& text, const std::string& term);
+bool hasAny(const std::string& text, std::initializer_list<const char*> words);
+void appendUnique(Strings& list, const std::string& value);
+std::string join(const Strings& parts, const std::string& separator);
+struct Match {
+    Strings group;
+    int start, end;
+}; // offsets in UTF-16
+std::vector<Match> matches(const std::string& text, const std::string& pattern, int limit = 0);
+
+Match quotedClause(const std::string& source, const Match& quote);
+Match firstQuotedClause(const std::string& source, const std::string& phrase);
+
+struct Input {
+    std::string type, description, date, treatment;
+    Json images;
+    bool force;
+};
+Input parseInput(Json request);
+
+struct Fact;
+struct Catalog {
+    explicit Catalog(const std::string& type);
+    // Keep the original order for serialized prompts and the rule-set fingerprint.
+    OrderedJson sourceDocument;
+    Json document;
+    struct FieldIndex {
+        std::map<std::string, std::vector<std::pair<size_t, unsigned>>> postings;
+        std::vector<size_t> lengths;
+        double averageLength = 0;
+    };
+    std::array<FieldIndex, 2> fields;
+    std::vector<size_t> search(const std::string& text, size_t limit, const std::vector<Fact>& facts = {}) const;
+    std::string hints(const std::vector<size_t>& candidates) const;
+};
+const Catalog& catalog(const std::string& type);
+const std::string& rulesVersion();
+std::set<std::string> logicFields(const Json& node);
+
+struct Source {
+    std::string id, text;
+};
+struct Passage {
+    std::string source, text, event;
+    int start;
+    bool current;
+    int priorHistoryStart = -1;
+};
+struct Material {
+    std::vector<Passage> passages;
+    std::map<std::string, std::string> datedEvents;
+    std::set<std::string> unresolvedLimbSources;
+    std::map<int, std::string> eventStarts;
+    std::string selectedEvent, reviewReason;
+    Material(const std::vector<Source>& sources, const std::string& date);
+    bool inScope(const Passage& passage) const;
+};
+enum class FactOrigin { Parser, Model, Audit };
+struct Fact {
+    std::string id, field, evidence, source, event, certainty;
+    Json value, refs;
+    bool eligible;
+    // Only values independently read from the material enter numeric predicates.
+    std::optional<double> number;
+    std::string unit, side;
+    Strings parents, sourceFactIds;
+    std::string assertedCertainty;
+    int measurementAt = -1;
+    std::string aggregateRegion;
+    Json regionEvidence;
+    FactOrigin origin = FactOrigin::Parser;
+    bool eventFromExtraction = false;
+    Strings unpositionedQuotes;
+    Json json() const;
+};
+struct Evidence {
+    std::vector<Fact> facts;
+    Json audit = Json::array(), conflicts = Json::array();
+    Strings missing, reviewReasons, warnings;
+    bool factLimitExceeded = false;
+};
+void resolveSourceReferences(Evidence& evidence, const std::vector<Source>& sources);
+std::optional<Evidence> filterQuotedEvidence(const Evidence& extracted, const std::vector<Source>& sources);
+void mergeClinicalFindings(Evidence& evidence);
+void linkSourceEvents(Evidence& evidence, const Material& material, const Source& source);
+struct WoundReading {
+    int position, start;
+    double value;
+    std::string evidence;
+};
+std::vector<WoundReading> woundReadings(const std::string& text);
+struct WoundTotal {
+    std::string evidence, event, region;
+    Strings parents;
+    double value;
+    int start;
+};
+std::vector<WoundTotal> woundTotals(const Source& source, const std::vector<Fact>& facts);
+bool woundMatchesPredicate(const Fact& fact, const Json& groups);
+bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts);
+OrderedJson extractedFact(const Fact& fact);
+std::string factsDigest(const Evidence& evidence);
+void finalizeEvidence(Evidence& evidence);
+Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact);
+
+struct Decision {
+    Json refs = Json::array();
+    Json grade = nullptr;
+    std::string status = "insufficient";
+    Strings pending, reviewClauses, missing, warnings;
+};
+Decision evaluate(const Catalog& standard, const Material& material, const Evidence& evidence, const Input& input,
+                  const Json& review = nullptr);
+std::optional<bool> checkClause(const Catalog& standard, const std::string& id, const Material& material,
+                                const Evidence& evidence);
+Json checkClauses(const Catalog& standard, const Strings& ids, const Material& material, const Evidence& evidence);
+
+struct Config {
+    std::string host, upstream, textModel, visionModel;
+    int port, timeoutMs, chunkChars, maxTokens;
+    static Config load();
+};
+struct ModelInfo {
+    std::string text, vision;
+    std::optional<bool> visionAvailable;
+};
+void checkDeadline(Clock::time_point deadline);
+ModelInfo discover(const Config& config, const std::function<bool()>& cancelled,
+                   Clock::time_point deadline = Clock::time_point::max());
+enum class Stage { Transcribe, Extract, Review, Reference };
+struct Model {
+    const Config& config;
+    ModelInfo info;
+    Clock::time_point deadline;
+    std::function<bool()> cancelled;
+    Json complete(Stage stage, const std::string& system, const OrderedJson& user) const;
+};
+Json assess(const Input& input, const Catalog& standard, const Model& model, const std::string& requestId);
+std::optional<Json> assessT7b(const Input& input, const Model& model, const std::string& requestId,
+                              const std::string& recognized, const std::vector<Source>& sources);
+Json envelope(const Json& result);
+} // namespace appraisal

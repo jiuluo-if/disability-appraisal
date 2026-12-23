@@ -1,0 +1,6 @@
+#pragma once
+namespace appraisal::embedded {
+inline constexpr char injury[] = R"catalog(@injury@)catalog";
+inline constexpr char disability[] = R"catalog(@disability@)catalog";
+inline constexpr char rules[] = R"catalog(@rules@)catalog";
+}

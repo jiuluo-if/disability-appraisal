@@ -1,0 +1,269 @@
+#include "appraisal.hpp"
+#include "catalog_data.hpp"
+#include <algorithm>
+#include <cmath>
+#include <unicode/brkiter.h>
+#include <memory>
+#include <unicode/unistr.h>
+
+namespace appraisal {
+namespace {
+Strings tokens(const std::string& text) {
+    thread_local std::unique_ptr<icu::BreakIterator> words = [] {
+        UErrorCode status = U_ZERO_ERROR;
+        auto result = icu::BreakIterator::createWordInstance(icu::Locale("zh_CN"), status);
+        if (U_FAILURE(status))
+            throw std::runtime_error(u_errorName(status));
+        return std::unique_ptr<icu::BreakIterator>(result);
+    }();
+    auto unicode = icu::UnicodeString::fromUTF8(normalize(text));
+    words->setText(unicode);
+    Strings result;
+    for (int start = words->first(), end = words->next(); end != icu::BreakIterator::DONE;
+         start = end, end = words->next()) {
+        if (words->getRuleStatus() < UBRK_WORD_NONE_LIMIT)
+            continue;
+        std::string term;
+        icu::UnicodeString(unicode, start, end - start).toLower().toUTF8String(term);
+        result.push_back(std::move(term));
+    }
+    return result;
+}
+
+using Hints = std::vector<std::pair<std::string, Strings>>;
+void collectHints(const Json& node, Hints& hints, size_t& count) {
+    if (node.contains("factMatch")) {
+        const auto& match = node.at("factMatch");
+        Strings fields{match.at("field").get<std::string>()};
+        for (const auto& field : match.value("fields", Strings{}))
+            appendUnique(fields, field);
+        for (const auto& field : fields) {
+            for (const char* key : {"values", "valueIncludes", "evidenceAliases"}) {
+                if (!match.contains(key))
+                    continue;
+                for (const auto& v : match[key]) {
+                    if (count == 80)
+                        return;
+                    if (!v.is_string() || v.get_ref<const std::string&>().empty())
+                        continue;
+                    auto it = std::find_if(hints.begin(), hints.end(),
+                                           [&](const auto& entry) { return entry.first == field; });
+                    if (it == hints.end())
+                        it = hints.emplace(hints.end(), field, Strings{});
+                    auto& phrases = it->second;
+                    if (std::find(phrases.begin(), phrases.end(), v.get_ref<const std::string&>()) == phrases.end()) {
+                        phrases.push_back(v);
+                        ++count;
+                    }
+                }
+            }
+        }
+    }
+    if (node.contains("children"))
+        for (const auto& child : node["children"])
+            collectHints(child, hints, count);
+}
+
+bool fieldMatches(const Json& node, const Fact& fact) {
+    if (node.at("field") == fact.field)
+        return true;
+    const auto other = node.find("fields");
+    if (other != node.end())
+        return std::find(other->begin(), other->end(), fact.field) != other->end();
+    if (node.at("field") == "aggregate_wound_length_cm" && fact.field == "wound_length_cm" &&
+        node.contains("evidenceGroups"))
+        for (const auto& group : node.at("evidenceGroups"))
+            if (std::find(group.begin(), group.end(), Json("头皮")) != group.end())
+                return true;
+    if (node.at("field") != "clinical_finding")
+        return false;
+    static const std::set<std::string> clinical = {"diagnosis", "imaging_finding",       "symptom",
+                                                   "treatment", "functional_impairment", "injury_type"};
+    return clinical.count(fact.field);
+}
+
+bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
+    for (const auto* key : {"factMatch", "confirmedBy", "predicate"}) {
+        if (!node.contains(key))
+            continue;
+        const auto& spec = node.at(key);
+        for (const Fact& fact : facts) {
+            if (!fieldMatches(spec, fact))
+                continue;
+            if (spec.contains("operator"))
+                return true;
+            for (const auto* list : {"values", "valueIncludes", "evidenceAliases"}) {
+                if (!spec.contains(list))
+                    continue;
+                for (const auto& term : spec.at(list)) {
+                    auto matchesValue = [&](const Json& value) {
+                        return term == value ||
+                               (std::string_view(list) == "valueIncludes" && term.is_string() && value.is_string() &&
+                                contains(normalize(value.get_ref<const std::string&>()), normalize(term)));
+                    };
+                    if (std::string_view(list) != "evidenceAliases" &&
+                        (fact.value.is_array() ? std::any_of(fact.value.begin(), fact.value.end(), matchesValue)
+                                               : matchesValue(fact.value)))
+                        return true;
+                    if (term.is_string() && std::string_view(list) == "evidenceAliases" &&
+                        contains(fact.evidence, normalize(term)))
+                        return true;
+                }
+            }
+        }
+    }
+    return node.contains("children") && std::any_of(node["children"].begin(), node["children"].end(),
+                                                    [&](const Json& child) { return matchesFacts(child, facts); });
+}
+} // namespace
+
+std::set<std::string> logicFields(const Json& node) {
+    std::set<std::string> result;
+    for (const auto* key : {"factMatch", "predicate", "confirmedBy"}) {
+        if (!node.contains(key))
+            continue;
+        const auto& spec = node.at(key);
+        result.insert(spec.at("field").get<std::string>());
+        for (const auto& field : spec.value("fields", Strings{}))
+            result.insert(field);
+        if (spec.at("field") == "clinical_finding" && !spec.contains("fields"))
+            result.insert(
+                {"diagnosis", "imaging_finding", "symptom", "treatment", "functional_impairment", "injury_type"});
+        if (spec.at("field") == "aggregate_wound_length_cm" && spec.contains("evidenceGroups")) {
+            for (const auto& group : spec.at("evidenceGroups"))
+                if (std::find(group.begin(), group.end(), Json("头皮")) != group.end())
+                    result.insert("wound_length_cm");
+        }
+    }
+    if (node.contains("children"))
+        for (const auto& child : node.at("children")) {
+            auto fields = logicFields(child);
+            result.insert(fields.begin(), fields.end());
+        }
+    return result;
+}
+
+Catalog::Catalog(const std::string& type)
+    : sourceDocument(OrderedJson::parse(type == "injury" ? embedded::injury : embedded::disability)) {
+    const auto metadata = OrderedJson::parse(embedded::rules).at("clauses").at(type);
+    for (auto& clause : sourceDocument.at("clauses"))
+        clause["conditionLogic"] = metadata.at(clause.at("id").get<std::string>());
+    document = sourceDocument;
+    const auto& clauses = document.at("clauses");
+    for (size_t i = 0; i < clauses.size(); ++i) {
+        const auto& clause = clauses[i];
+        for (size_t f = 0; f < fields.size(); ++f) {
+            std::map<std::string, unsigned> counts;
+            for (const auto& term : tokens(clause[f == 0 ? "text" : "category"]))
+                ++counts[term];
+            auto& field = fields[f];
+            for (const auto& [term, count] : counts)
+                field.postings[term].emplace_back(i, count);
+            field.lengths.push_back(counts.size());
+            field.averageLength += counts.size();
+        }
+    }
+    for (auto& field : fields)
+        field.averageLength /= clauses.size();
+}
+
+std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const std::vector<Fact>& facts) const {
+    const auto& clauses = document.at("clauses");
+    const auto n = clauses.size();
+    std::vector<double> scores(n);
+    std::vector<size_t> quality(n), ranked;
+    std::map<std::string, size_t> frequency;
+    auto query = tokens(text);
+    for (const auto& term : query)
+        ++frequency[term];
+    for (const auto& term : query) {
+        const size_t repetitions = frequency[term];
+        if (!repetitions)
+            continue;
+        frequency[term] = 0;
+        std::set<size_t> matched;
+        for (size_t f = 0; f < fields.size(); ++f) {
+            const auto& field = fields[f];
+            auto postings = field.postings.find(term);
+            if (postings == field.postings.end())
+                continue;
+            auto documents = postings->second.size();
+            const double idf = std::log1p((n - documents + 0.5) / (documents + 0.5));
+            for (const auto& [i, tf] : postings->second) {
+                if (!scores[i])
+                    ranked.push_back(i);
+                const double length = field.lengths[i] / field.averageLength;
+                const double score = idf * (0.5 + tf * 2.2 / (tf + 1.2 * (0.3 + 0.7 * length)));
+                scores[i] += score * repetitions * (f == 0 ? 2 : 1);
+                matched.insert(i);
+            }
+        }
+        for (auto i : matched)
+            ++quality[i];
+    }
+    std::stable_sort(ranked.begin(), ranked.end(),
+                     [&](size_t a, size_t b) { return scores[a] * quality[a] > scores[b] * quality[b]; });
+    ranked.resize(std::min(ranked.size(), limit));
+    std::set<size_t> selected(ranked.begin(), ranked.end());
+    std::set<std::string> supplemental;
+    if (document["standard"]["type"] == "injury") {
+        const std::pair<const char*, const char*> patterns[] = {
+            {"5.2.2.d",
+             R"((?:一侧|左|右)(?:侧)?眼(?:球)?(?:已|已经)摘除|(?:一侧|左|右)(?:侧)?眼球缺失|一侧眼球萎缩|(?:行|实施|接受)(?:了)?(?:一侧|单侧|左|右)(?:侧)?眼球摘除术)"},
+            {"5.6.2.b", R"(心包(?:膜)?[^,。！？;\n]{0,24}?(?:破裂|破口|裂口|裂伤|撕裂|裂开|破损|刺破|穿孔))"},
+            {"5.7.2.b",
+             R"((?:十二指肠|乙状结肠|小肠|大肠|结肠|直肠|胃壁|胃|胆囊|胆总管|胆管|胆道|肠)[^,。！？;\n]{0,24}?(?:全层[^,。！？;\n]{0,8}(?:破裂|裂口|裂伤|破口|撕裂)|(?:破裂|裂口|裂伤|破口|撕裂)[^,。！？;\n]{0,8}全层))"}};
+        for (const auto& [id, pattern] : patterns)
+            if (!matches(text, pattern, 1).empty())
+                supplemental.insert(id);
+        if (!matches(text, R"((?:失血性|低血容量性|创伤性)休克|(?:诊断|确诊|病历记载|出现|发生).{0,10}休克)", 1)
+                 .empty())
+            supplemental.insert({"5.12.2.d", "5.12.4.f"});
+        const std::string face =
+            "(?:面部|脸部|颜面|额部|眉弓|眉部|眼睑|上睑|下睑|面颊|颧部|鼻部|鼻翼|口唇|唇部|下颌)";
+        const std::string wound = "(?:创口|伤口|裂口|裂创|裂伤|瘢痕)";
+        if (!matches(text, face + "[^。;\n]{0,36}" + wound + "|" + wound + "[^。;\n]{0,36}" + face, 1).empty())
+            supplemental.insert({"5.2.3.a", "5.2.4.a"});
+        if (!matches(text, R"((?:额部|面部|颜面|眼周|眼睑).{0,20}针尖.{0,6}出血点)", 1).empty() &&
+            !matches(text, R"(颈部.{0,20}(?:条纹环绕|掐痕|勒痕|皮肤淤紫|出血点))", 1).empty())
+            supplemental.insert({"5.5.4.h", "5.12.4.g"});
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const auto& rule = clauses[i]["conditionLogic"];
+        if (supplemental.count(clauses[i]["id"]) ||
+            (!facts.empty() && rule["annotation"] == "explicit" && matchesFacts(rule["logic"], facts)))
+            selected.insert(i);
+    }
+    return {selected.begin(), selected.end()};
+}
+
+std::string Catalog::hints(const std::vector<size_t>& candidates) const {
+    Hints hints;
+    size_t count = 0;
+    for (size_t i = 0; i < std::min<size_t>(15, candidates.size()); ++i)
+        collectHints(document.at("clauses")[candidates[i]]["conditionLogic"]["logic"], hints, count);
+    Strings lines;
+    for (const auto& [field, phrases] : hints)
+        lines.push_back(field + ": " + join(phrases, "|"));
+    return join(lines, "\n");
+}
+
+const Catalog& catalog(const std::string& type) {
+    if (type == "injury") {
+        static const Catalog injury(type);
+        return injury;
+    }
+    if (type == "disability") {
+        static const Catalog disability(type);
+        return disability;
+    }
+    throw Error(404, "STANDARD_NOT_FOUND", "未找到该评估类型的标准。");
+}
+const std::string& rulesVersion() {
+    // The published version hashes the enriched catalogs in their source property order.
+    static const auto version = sha256(
+        OrderedJson{{"injury", catalog("injury").sourceDocument}, {"disability", catalog("disability").sourceDocument}}
+            .dump());
+    return version;
+}
+} // namespace appraisal

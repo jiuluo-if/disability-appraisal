@@ -1,0 +1,818 @@
+#include "appraisal.hpp"
+#include <algorithm>
+
+namespace appraisal {
+namespace {
+struct Check {
+    std::optional<bool> met;
+    std::vector<const Fact*> proof;
+};
+
+bool hasField(const Json& spec, const Fact& fact) {
+    if (spec.at("field") == fact.field)
+        return true;
+    const auto it = spec.find("fields");
+    return it != spec.end() && std::find(it->begin(), it->end(), fact.field) != it->end();
+}
+
+bool anyPhrase(const Json& spec, const char* key, const std::string& evidence) {
+    if (!spec.contains(key))
+        return false;
+    for (const auto& value : spec[key]) {
+        if (value.is_string() && contains(evidence, normalize(value.get_ref<const std::string&>())))
+            return true;
+    }
+    return false;
+}
+
+bool historicalFinding(const std::string& evidence, const std::string& finding) {
+    if (finding.empty() || !hasAny(evidence, {"既往", "既有", "历史", "陈旧", "原有", "此前", "术前", "曾"}))
+        return false;
+    auto pos = evidence.find(finding);
+    if (pos == std::string::npos)
+        return false;
+    auto before = evidence.substr(0, pos + finding.size());
+    const auto cues = matches(
+        before,
+        R"(既往(?:史)?|既有|历史(?:病历|手术|病史|资料)|陈旧|原有|此前|术前|曾(?:经|于|在|行|接受|做过|做|切除|修补|施行)|(?:本次|此次|当前)(?:交通)?(?:事故|外伤|受伤|损伤)|[。;\n])");
+    return !cues.empty() && !hasAny(cues.back().group[0], {"本次", "此次", "当前", "。", ";", "\n"});
+}
+
+bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) {
+    if (fact.field.rfind("scoped_", 0) == 0 || fact.field == "measurement" || fact.field == "prior_injury")
+        return false;
+    if (historicalFinding(fact.evidence, finding))
+        return false;
+    // A verified factual quote can state a condition verbatim even when its main field is a measurement.
+    for (const char* key : {"values", "valueIncludes"}) {
+        auto terms = spec.find(key);
+        if (terms == spec.end())
+            continue;
+        for (const auto& term : *terms) {
+            if (!term.is_string())
+                continue;
+            auto pos = fact.evidence.find(normalize(term.get_ref<const std::string&>()));
+            if (pos == std::string::npos)
+                continue;
+            if (matches(
+                    fact.evidence.substr(0, pos),
+                    R"((?:未见|未发现|未提示|未查见|未检查出|未提及|未记载|未出现|没有|不存在|否认|排除|无)[^,。!?;、\n]{0,18}$)",
+                    1)
+                    .empty())
+                return true;
+        }
+    }
+    if (!hasField(spec, fact) && spec.at("field") != "clinical_finding")
+        return false;
+    const auto values = spec.find("values");
+    if (values != spec.end() && std::find(values->begin(), values->end(), fact.value) != values->end()) {
+        if (!fact.value.is_string())
+            return true;
+        if (fact.value == "rib_fracture")
+            return contains(fact.evidence, "肋骨") && contains(fact.evidence, "骨折");
+        if (fact.certainty == "derived" && fact.value == "外伤性鼓膜穿孔6周不能自行愈合")
+            return true;
+        auto value = fact.value.get<std::string>();
+        const int size = length16(value);
+        return anyPhrase(spec, "evidenceAliases", fact.evidence) ||
+               (size >= 2 && contains(fact.evidence, slice16(value, size - 2, size)) &&
+                !hasAny(fact.evidence, {"未见", "未发现", "没有", "否认", "排除"}));
+    }
+    return fact.value.is_string() && anyPhrase(spec, "valueIncludes", fact.value.get_ref<const std::string&>()) &&
+           anyPhrase(spec, "evidenceAliases", fact.evidence);
+}
+
+bool compare(double actual, const std::string& op, double target) {
+    if (op == "gte")
+        return actual >= target;
+    if (op == "gt")
+        return actual > target;
+    if (op == "lte")
+        return actual <= target;
+    if (op == "lt")
+        return actual < target;
+    return op == "eq" && actual == target;
+}
+
+struct EventAges {
+    std::optional<int> injury, assessment;
+};
+struct Context {
+    const Evidence& evidence;
+    const Material& material;
+    const std::map<std::string, EventAges>& ages;
+};
+
+bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<Fact>& facts) {
+    const auto field = predicate.at("field").get<std::string>();
+    bool scalp = false;
+    if (field == "aggregate_wound_length_cm" && predicate.contains("evidenceGroups"))
+        for (const auto& group : predicate.at("evidenceGroups"))
+            scalp |= std::find(group.begin(), group.end(), "头皮") != group.end();
+    const bool singleWound = fact.field == "wound_length_cm" && (field == "wound_length_cm" || scalp);
+    if (!fact.number || (fact.unit != predicate.value("unit", "") && !(singleWound && fact.unit == "cross_region")))
+        return false;
+    if (singleWound)
+        return woundMatchesPredicate(fact, predicate.value("evidenceGroups", Json::array()));
+    if (fact.aggregateRegion == "scalp" && !scalpParentsSupportTotal(fact, facts))
+        return false;
+    if (predicate.value("sides", "") == "both" && fact.side != "双")
+        return false;
+    if (fact.field != field && fact.field != "measurement")
+        return false;
+    if (field == "orbital_enophthalmos_cm" && fact.field != field)
+        return false;
+    if (fact.field == "measurement" && !predicate.contains("evidenceGroups")) {
+        static const std::map<std::string, Strings> markers = {
+            {"skin_avulsion_area_cm2", {"皮肤撕脱", "撕脱伤"}},
+            {"skin_defect_area_cm2", {"皮肤缺损"}},
+            {"skin_abrasion_area_cm2", {"皮肤擦伤", "擦伤面积"}},
+            {"skin_contusion_area_cm2", {"皮肤挫伤", "挫伤面积"}},
+            {"scalp_abrasion_area_cm2", {"头皮擦伤"}},
+            {"gcs_score", {"GCS", "格拉斯哥"}},
+            {"wound_length_cm", {"创口", "瘢痕", "伤口", "疤痕", "裂伤"}}};
+        auto it = markers.find(field);
+        if (it == markers.end() || std::none_of(it->second.begin(), it->second.end(),
+                                                [&](const auto& marker) { return contains(fact.evidence, marker); }))
+            return false;
+        if (field == "gcs_score" && (*fact.number < 3 || *fact.number > 15))
+            return false;
+    }
+    if (predicate.contains("evidenceGroups")) {
+        // Region-specific wound lengths must name a concrete location in the measured quote.
+        if (field == "wound_length_cm" && predicate["evidenceGroups"][0][0] == "肢体" &&
+            !hasAny(fact.evidence, {"上肢", "上臂", "前臂", "肘", "腕", "手", "肩", "下肢", "髋", "大腿", "股", "膝",
+                                    "小腿", "踝", "足", "趾"}))
+            return false;
+        for (const auto& group : predicate["evidenceGroups"])
+            if (std::none_of(group.begin(), group.end(), [&](const Json& term) {
+                    return contains(fact.evidence, normalize(term.get<std::string>()));
+                }))
+                return false;
+    }
+    if (fact.field == "measurement") {
+        bool aggregate = hasAny(fact.evidence, {"累计", "合计", "总计", "总长", "总面积", "共长"});
+        if (field.rfind("aggregate_", 0) == 0 && !aggregate) {
+            // A single measured scalp wound is also a lower bound for the total length.
+            if (field != "aggregate_wound_length_cm" || !contains(fact.evidence, "头皮"))
+                return false;
+        }
+        if (field.rfind("aggregate_", 0) != 0 && aggregate)
+            return false;
+        if (field == "facial_scar_width_cm" && !hasAny(fact.evidence, {"宽", "宽度"}))
+            return false;
+        if ((field.find("length") != std::string::npos || field == "wound_length_cm") &&
+            !hasAny(fact.evidence, {"长", "长度"}))
+            return false;
+    }
+    return true;
+}
+
+std::optional<double> threshold(const Json& node, const EventAges& age) {
+    double target = node["predicate"]["value"];
+    if (!node.contains("ageAdjustment"))
+        return target;
+    if (!age.injury)
+        return node["ageAdjustment"] == "injury_standard_6_18" ? std::optional<double>(target) : std::nullopt;
+    auto factor = [](int age, bool injury) {
+        if (age <= 6)
+            return 0.5;
+        if (age <= 10 && injury)
+            return 0.6;
+        return age <= 14 ? 0.8 : 1.0;
+    };
+    const bool injury = node["ageAdjustment"] == "injury_standard_6_18";
+    auto scale = factor(*age.injury, injury);
+    if (!injury && (!age.assessment || factor(*age.assessment, false) != scale))
+        return {};
+    // For a child the width of a facial scar must still meet the unscaled width.
+    if (node["predicate"]["field"] != "facial_scar_width_cm")
+        target *= scale;
+    return target;
+}
+
+bool limbCounterexample(const std::string& report, const Fact& fact) {
+    if (hasAny(report, {"与本次无关", "仍未证实", "诊断已排除", "畸形愈合", "骨折不愈合", "骺板断裂", "假关节",
+                        "慢性骨髓炎", "关节面是否受累", "粉碎", "撕脱", "胫腓骨", "尺桡骨", "桡尺骨"}))
+        return true;
+    if (!matches(report, R"((?<!未)(?<!不)(?<!未见)(?:累及|延伸至|波及|涉及)[^,]{0,5}关节面)", 1).empty())
+        return true;
+    if (contains(report, "另见") &&
+        !matches(report,
+                 R"((?<![左右侧])((?:左侧?|右侧?)?(?:肱骨|桡骨|尺骨|股骨|胫骨|腓骨)[^,]{0,12}?骨折)[^,]*,另见\s*\1)",
+                 1)
+             .empty())
+        return true;
+    bool left = contains(report, "左"), right = contains(report, "右");
+    if ((left && !right && contains(fact.side, "右")) || (right && !left && contains(fact.side, "左")))
+        return false;
+    if (!matches(
+             report,
+             R"((?:^|,)(?:后续|随后|再次)(?:复查|检查)(?:可见|发现)[^,]{0,20}(?:肱骨|桡骨|尺骨|股骨|胫骨|腓骨)[^,]{0,12}骨折)",
+             1)
+             .empty()) {
+        for (const auto* bone : {"肱骨", "桡骨", "尺骨", "股骨", "胫骨", "腓骨"})
+            if (contains(fact.side, bone) && contains(report, bone))
+                return true;
+    }
+    if (contains(fact.side, "股骨") && hasAny(report, {"髋", "股骨头"}) && contains(report, "置换"))
+        return true;
+    if (matches(report, R"((?:未见|排除|否认)(?:明显|新的)?骨折)", 1).empty())
+        return false;
+    if (hasAny(report, {"头部", "颅脑", "肋骨", "胸部", "腰椎"}))
+        return false;
+    const std::pair<const char*, const char*> exams[] = {
+        {"上臂", "肱骨"}, {"前臂", "桡骨尺骨"}, {"大腿", "股骨"}, {"小腿", "胫骨腓骨"}};
+    for (const auto& [location, bones] : exams)
+        if (contains(report, location)) {
+            for (auto bone : {"肱骨", "桡骨", "尺骨", "股骨", "胫骨", "腓骨"})
+                if (contains(bones, bone) && contains(fact.side, bone))
+                    return true;
+            return false;
+        }
+    return true;
+}
+
+bool counterexample(const Context& ctx, const Fact& fact) {
+    // A model can omit a later negative examination. Retain its full source context.
+    for (const auto& p : ctx.material.passages) {
+        if (!ctx.material.inScope(p) || p.source != fact.source ||
+            (!p.event.empty() && !fact.event.empty() && p.event != fact.event))
+            continue;
+        if (fact.field == "scoped_limb_bone_fracture" && limbCounterexample(p.text, fact))
+            return true;
+        if (p.text == fact.evidence || !contains(p.text, fact.evidence))
+            continue;
+        auto pos = p.text.find(fact.evidence);
+        while (pos != std::string::npos) {
+            auto comma = pos ? p.text.rfind(',', pos - 1) : std::string::npos;
+            auto end = p.text.find(',', pos + fact.evidence.size());
+            size_t start = comma == std::string::npos ? 0 : comma + 1;
+            auto local = p.text.substr(start, end == std::string::npos ? end : end - start);
+            if (hasAny(local, {"未见", "否认", "未发现", "排除", "未证实", "可疑", "待核", "已纠正"}))
+                return true;
+            pos = p.text.find(fact.evidence, pos + fact.evidence.size());
+        }
+    }
+    return false;
+}
+
+bool explicitNegation(const Json& spec, const std::string& quote) {
+    for (const auto& segment : matches(quote, "[^,。！？;、\\n]+")) {
+        for (const char* key : {"values", "valueIncludes", "evidenceAliases"}) {
+            if (!spec.contains(key))
+                continue;
+            for (const auto& term : spec.at(key)) {
+                if (!term.is_string() || term.get_ref<const std::string&>().empty())
+                    continue;
+                auto at = segment.group[0].find(normalize(term));
+                if (at != std::string::npos &&
+                    !matches(segment.group[0].substr(0, at),
+                             R"((?:未见|未发现|未提示|未查见|未检查出|未提及|未记载|没有|不存在|否认|排除|无).{0,18}$)",
+                             1)
+                         .empty())
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+Check leaf(const Json& node, const Context& ctx) {
+    Check yes, no;
+    const std::string field = node.contains("predicate") ? node["predicate"]["field"].get<std::string>() : "";
+    const bool sided = field == "scoped_limb_bone_fracture" || field == "scoped_abdominal_bleeding_surgery";
+    bool anyMeasurement =
+        (field == "wound_length_cm" || field == "aggregate_wound_length_cm" || field == "dental_loss_count") &&
+        node["predicate"]["operator"] == "gte";
+    std::vector<const Fact*> readings;
+    std::map<std::string, double> exact;
+    std::set<std::string> excludedSides;
+    bool ambiguous = false;
+    bool measured = node.contains("predicate");
+    std::map<std::string, std::vector<const Fact*>> unknownAgeReadings;
+    for (const auto& f : ctx.evidence.facts) {
+        if (f.source != "description")
+            continue;
+        if (!measured && !f.eligible && !hasField(node.at("factMatch"), f))
+            continue;
+        if (measured ? !fitsMeasurement(node["predicate"], f, ctx.evidence.facts)
+                     : !matchWords(node["factMatch"], f, node.value("sourceText", std::string{})))
+            continue;
+        const auto foundAge = ctx.ages.find(f.event);
+        const auto age = foundAge == ctx.ages.end() ? EventAges{} : foundAge->second;
+        auto target = measured ? threshold(node, age) : std::optional<double>{};
+        if (measured && !target)
+            continue;
+        if (f.eligible && (f.side == "total" || field == "scoped_pleural_lung_collapse_percent")) {
+            auto saved = exact.emplace(f.side, *f.number);
+            if (!saved.second && saved.first->second != *f.number)
+                ambiguous = true;
+        }
+        if (!f.eligible) {
+            if (sided && f.certainty == "excluded")
+                excludedSides.insert(f.side);
+            else if (f.certainty == "excluded" && !measured && explicitNegation(node["factMatch"], f.evidence)) {
+                no.met = false;
+                no.proof.push_back(&f);
+            } else if (f.number)
+                ambiguous = true;
+            continue;
+        }
+        if (counterexample(ctx, f)) {
+            ambiguous = true;
+            continue;
+        }
+        if (measured && node.value("ageAdjustment", "") == "injury_standard_6_18" && !age.injury &&
+            node["predicate"]["operator"] == "gte" && f.field == field)
+            unknownAgeReadings[f.event].push_back(&f);
+        if (anyMeasurement)
+            readings.push_back(&f);
+        if (!measured || compare(*f.number, node["predicate"]["operator"], *target)) {
+            yes.met = true;
+            yes.proof.push_back(&f);
+        } else if (f.field.rfind("scoped_", 0) != 0 && !(node.contains("ageAdjustment") && !age.injury)) {
+            // A list of named sites is a lower bound, not an exhaustive negative finding.
+            no.met = false;
+            no.proof.push_back(&f);
+        }
+    }
+    if (sided) {
+        for (auto* f : yes.proof)
+            for (const auto& side : excludedSides)
+                if (contains(f->side, side) || contains(side, f->side))
+                    ambiguous = true;
+        if (field == "scoped_abdominal_bleeding_surgery" && excludedSides.size() == 2 && !yes.met) {
+            no.met = false;
+            for (const auto& f : ctx.evidence.facts)
+                if (f.field == field && f.certainty == "excluded")
+                    no.proof.push_back(&f);
+        }
+    }
+    if (anyMeasurement && yes.met && !ambiguous) {
+        yes.proof = std::move(readings);
+        return yes;
+    }
+    // Below half of the adult threshold a complete surface measurement excludes the
+    // condition even if the material does not establish the age at injury.
+    if (!yes.met && !ambiguous && unknownAgeReadings.size() == 1) {
+        const auto& group = unknownAgeReadings.begin()->second;
+        const auto& f = *group.front();
+        bool complete = field.rfind("burn_area_", 0) == 0 || field == "facial_skin_abnormality_area_cm2" ||
+                        field == "surface_scar_area_cm2";
+        if (group.size() == 1) {
+            if (field == "aggregate_wound_length_cm")
+                complete = f.aggregateRegion == "scalp" &&
+                           hasAny(f.evidence, {"两处", "多处", "分别", "总长", "累计", "合计", "共计"});
+            else if (field == "contusion_tbsa_percent" || field == "aggregate_surface_scar_area_cm2" ||
+                     field.rfind("scalp_", 0) == 0 || field.rfind("skin_", 0) == 0)
+                complete = hasAny(f.evidence, {"累计", "总面积", "合计", "共计"});
+        }
+        if (complete && std::all_of(group.begin(), group.end(), [&](const Fact* item) {
+                return *item->number < node["predicate"]["value"].get<double>() * .5;
+            })) {
+            no.met = false;
+            no.proof = anyMeasurement ? readings : group;
+        }
+    }
+    if (ambiguous || (yes.met && no.met))
+        return {};
+    if (yes.met && field == "scoped_limb_bone_fracture") {
+        for (const auto& f : yes.proof)
+            if (f->side != yes.proof.front()->side || f->number != yes.proof.front()->number)
+                return {};
+    }
+    return yes.met ? yes : no;
+}
+
+bool sameOrigin(const std::vector<Check>& checks, bool sharedFact) {
+    if (checks.empty())
+        return false;
+    for (auto* first : checks.front().proof) {
+        bool common = std::all_of(checks.begin() + 1, checks.end(), [&](const Check& c) {
+            return std::any_of(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
+                return (!first->event.empty() && first->event == f->event) ||
+                       (first->event == f->event && first->source == f->source && first->evidence == f->evidence) ||
+                       (sharedFact && first == f);
+            });
+        });
+        if (common)
+            return true;
+    }
+    return false;
+}
+
+Check tree(const Json& node, const Context& ctx) {
+    auto op = node.at("op").get<std::string>();
+    if (op == "condition")
+        return leaf(node, ctx);
+    if (op == "not") {
+        if (node.contains("confirmedBy")) {
+            auto confirmed = leaf({{"factMatch", node["confirmedBy"]}}, ctx);
+            if (confirmed.met == true)
+                return confirmed;
+        }
+        auto result = tree(node.at("children").at(0), ctx);
+        if (result.met)
+            result.met = !*result.met;
+        return result;
+    }
+    bool all = op == "all";
+    std::vector<Check> children;
+    for (const auto& child : node.at("children"))
+        children.push_back(tree(child, ctx));
+    bool decisive = std::any_of(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
+    bool complete = std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; });
+    Check result;
+    if (decisive)
+        result.met = !all;
+    else if (complete && (!all || sameOrigin(children, node.value("allowSharedFact", false))))
+        result.met = all;
+    for (const auto& child : children) {
+        if (decisive && child.met != result.met)
+            continue;
+        result.proof.insert(result.proof.end(), child.proof.begin(), child.proof.end());
+    }
+    return result;
+}
+
+Json condition(const Json& node, const Check& check) {
+    Strings ids, quotes;
+    for (auto* f : check.proof) {
+        appendUnique(ids, f->id);
+        for (const auto& part : matches(f->evidence, "[^；]+"))
+            appendUnique(quotes, trimInput(part.group[0]));
+    }
+    return {{"condition", node.value("conditionText", node.value("sourceText", "条款条件"))},
+            {"met", check.met ? Json(*check.met) : Json(nullptr)},
+            {"evidence", firstChars(join(quotes, "；"), 1000)},
+            {"factIds", ids}};
+}
+
+std::optional<int> verifiedAge(const Evidence& evidence, const std::string& event, const std::string& field,
+                               const std::string& when) {
+    const Fact* anchor = nullptr;
+    for (const auto& f : evidence.facts) {
+        if (f.field != field || f.source != "description" || f.event != event)
+            continue;
+        if (!f.eligible || !f.value.is_number() || (anchor && (f.value != anchor->value)))
+            return {};
+        const auto m = matches(f.evidence, when + R"(时(?:年龄)?\s*(?:为|是|:)?\s*([0-9]{1,3})\s*(?:周岁|岁))", 1);
+        if (m.empty() || f.value != std::stoi(m[0].group[1]) || f.value.get<double>() > 130)
+            return {};
+        anchor = &f;
+    }
+    return anchor ? std::optional<int>(anchor->value.get<int>()) : std::nullopt;
+}
+// Recheck the disputed facts against the same official conditions as the main decision.
+bool conflictAffectsGrade(const Context& ctx, const Json& clauses, const Strings& grades) {
+    auto highest = [&](const Evidence& evidence, int bound) {
+        Context alternative{evidence, ctx.material, ctx.ages};
+        for (const auto& clause : clauses) {
+            const auto& annotation = clause.at("conditionLogic");
+            if (annotation.at("annotation") != "explicit")
+                continue;
+            int rank =
+                int(std::find(grades.begin(), grades.end(), clause.at("grade").get<std::string>()) - grades.begin());
+            if (rank < bound && tree(annotation.at("logic"), alternative).met == true)
+                bound = rank;
+        }
+        return bound;
+    };
+    for (const auto& conflict : ctx.evidence.conflicts) {
+        auto ids = conflict.at("factIds").get<std::set<std::string>>();
+        if (ids.empty())
+            return true;
+        for (size_t previous = 0; previous != ids.size();) {
+            previous = ids.size();
+            for (const auto& f : ctx.evidence.facts)
+                if (std::any_of(f.parents.begin(), f.parents.end(),
+                                [&](const std::string& id) { return ids.count(id); }))
+                    ids.insert(f.id);
+        }
+        Evidence independent;
+        std::vector<Fact> disputed;
+        for (auto f : ctx.evidence.facts) {
+            if (!ids.count(f.id)) {
+                independent.facts.push_back(std::move(f));
+                continue;
+            }
+            if (f.source == "description") {
+                f.certainty = "reported";
+                f.eligible = true;
+            }
+            disputed.push_back(std::move(f));
+        }
+        int rank = highest(independent, int(grades.size()));
+        auto count = independent.facts.size();
+        independent.facts.insert(independent.facts.end(), disputed.begin(), disputed.end());
+        if (highest(independent, rank) < rank)
+            return true;
+        independent.facts.resize(count);
+        for (const auto& f : disputed) {
+            independent.facts.push_back(f);
+            if (highest(independent, rank) < rank)
+                return true;
+            independent.facts.pop_back();
+        }
+    }
+    return false;
+}
+} // namespace
+
+Json checkClauses(const Catalog& standard, const Strings& ids, const Material& material, const Evidence& evidence) {
+    std::map<std::string, EventAges> ages;
+    for (const auto& f : evidence.facts) {
+        if (!f.event.empty() && f.event.front() != 'U' &&
+            (f.field == "age_at_injury_years" || f.field == "age_at_assessment_years") && !ages.count(f.event))
+            ages[f.event] = {
+                verifiedAge(evidence, f.event, "age_at_injury_years", "(?:受伤|事故|损伤)"),
+                verifiedAge(evidence, f.event, "age_at_assessment_years", "(?:评残|伤残评定|残疾评定|鉴定|评估)")};
+    }
+    Context ctx{evidence, material, ages};
+    std::set<std::string> requested(ids.begin(), ids.end());
+    Json result = Json::object();
+    for (const auto& clause : standard.document.at("clauses")) {
+        auto id = clause.at("id").get<std::string>();
+        if (!requested.count(id) || clause.at("conditionLogic").at("annotation") != "explicit")
+            continue;
+        auto met = tree(clause.at("conditionLogic").at("logic"), ctx).met;
+        result[id] = met ? Json(*met) : Json(nullptr);
+    }
+    return result;
+}
+
+std::optional<bool> checkClause(const Catalog& standard, const std::string& id, const Material& material,
+                                const Evidence& evidence) {
+    auto checks = checkClauses(standard, {id}, material, evidence);
+    if (!checks.contains(id) || checks.at(id).is_null())
+        return std::nullopt;
+    return checks.at(id).get<bool>();
+}
+
+Decision evaluate(const Catalog& standard, const Material& material, const Evidence& evidence, const Input& input,
+                  const Json& review) {
+    if (!material.selectedEvent.empty()) {
+        auto outside = [&](const Fact& f) { return !f.event.empty() && f.event != material.selectedEvent; };
+        if (std::any_of(evidence.facts.begin(), evidence.facts.end(), outside)) {
+            Evidence scoped = evidence;
+            scoped.facts.erase(std::remove_if(scoped.facts.begin(), scoped.facts.end(), outside), scoped.facts.end());
+            std::set<std::string> ids;
+            for (const auto& f : scoped.facts)
+                ids.insert(f.id);
+            auto& conflicts = scoped.conflicts;
+            conflicts.erase(std::remove_if(conflicts.begin(), conflicts.end(),
+                                           [&](const Json& c) {
+                                               return std::any_of(
+                                                   c["factIds"].begin(), c["factIds"].end(),
+                                                   [&](const Json& id) { return !ids.count(id.get<std::string>()); });
+                                           }),
+                            conflicts.end());
+            return evaluate(standard, material, scoped, input, review);
+        }
+    }
+    Decision d;
+    d.missing = evidence.missing;
+    if (!evidence.reviewReasons.empty()) {
+        d.warnings = evidence.reviewReasons;
+        d.status = "needs_review";
+        appendUnique(d.warnings, "关键事实存在矛盾或待核实内容，当前结果不用于等级判断。");
+        d.missing = {evidence.conflicts.empty() ? "核实关键事实的原始资料。" : "核对冲突事实所涉及的原始资料。"};
+        return d;
+    }
+    std::map<std::string, EventAges> ages;
+    for (const auto& f : evidence.facts) {
+        if (!f.event.empty() && f.event.front() != 'U' &&
+            (f.field == "age_at_injury_years" || f.field == "age_at_assessment_years") && !ages.count(f.event))
+            ages[f.event] = {
+                verifiedAge(evidence, f.event, "age_at_injury_years", "(?:受伤|事故|损伤)"),
+                verifiedAge(evidence, f.event, "age_at_assessment_years", "(?:评残|伤残评定|残疾评定|鉴定|评估)")};
+    }
+    Context ctx{evidence, material, ages};
+    const auto& clauses = standard.document.at("clauses");
+    std::string scopedText;
+    std::string lastSource;
+    for (const auto& p : material.passages) {
+        if (!material.selectedEvent.empty() && !p.event.empty() && p.event != material.selectedEvent)
+            continue;
+        if (p.source != "description" && p.source != lastSource)
+            scopedText += "【图片" + p.source.substr(6) + "】\n";
+        scopedText += p.text + "\n";
+        lastSource = p.source;
+    }
+    auto ranked = standard.search(scopedText, 40, evidence.facts);
+    std::set<size_t> candidates(ranked.begin(), ranked.end());
+    const Strings grades = input.type == "injury"
+                               ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
+                               : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残",
+                                         "六级伤残", "七级伤残", "八级伤残", "九级伤残", "十级伤残"};
+    if (!evidence.conflicts.empty() && conflictAffectsGrade(ctx, clauses, grades)) {
+        d.status = "needs_review";
+        d.warnings.emplace_back("关键事实存在矛盾或待核实内容，当前结果不用于等级判断。");
+        d.missing = {"核对冲突事实所涉及的原始资料。"};
+        return d;
+    }
+    auto rank = [&](size_t i) {
+        return std::find(grades.begin(), grades.end(), clauses[i]["grade"].get<std::string>());
+    };
+    std::optional<size_t> best;
+    std::map<std::string, Check> ribResults;
+    const bool ribAssessment =
+        input.type == "injury" && std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& f) {
+            return f.eligible && f.field == "injury_type" && f.value == "rib_fracture";
+        });
+    std::vector<size_t> partial;
+    std::vector<size_t> semantic;
+    std::set<std::string> availableFields;
+    // The JS review stage uses the public fact list, including negative and uncertain observations.
+    for (const auto& fact : evidence.facts)
+        availableFields.insert(fact.field);
+    std::set<std::string> reviewed;
+    if (review.is_object())
+        for (const auto& item : review.at("references")) {
+            auto hasQuote = [&](const Json& condition) {
+                auto quote = condition.value("evidence", std::string());
+                auto ids = condition.value("factIds", Strings{});
+                return !quote.empty() &&
+                       std::any_of(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
+                           return f.eligible && std::find(ids.begin(), ids.end(), f.id) != ids.end() &&
+                                  contains(f.evidence, quote);
+                       });
+            };
+            bool linked = item.contains("conditions")
+                              ? std::any_of(item["conditions"].begin(), item["conditions"].end(), hasQuote)
+                              : hasQuote(item);
+            if (linked)
+                reviewed.insert(item.at("clauseId"));
+        }
+    // Evaluate every official clause. Retrieval limits the prompt, never the rule engine.
+    for (size_t i = 0; i < clauses.size(); ++i) {
+        const auto& clause = clauses[i];
+        const auto& annotation = clause.at("conditionLogic");
+        const auto& root = annotation.at("logic");
+        const bool explicitRule = annotation["annotation"] == "explicit";
+        auto result = explicitRule ? tree(root, ctx) : Check{};
+        bool reviewable = false;
+        if (explicitRule && result.met != false && candidates.count(i) && !availableFields.empty()) {
+            auto fields = logicFields(root);
+            reviewable =
+                std::any_of(fields.begin(), fields.end(), [&](const auto& f) { return availableFields.count(f); });
+            if (review.is_null() && reviewable)
+                semantic.push_back(i);
+        }
+        const bool ribClause = explicitRule && contains(clause["text"].get_ref<const std::string&>(), "肋骨骨折");
+        if (ribClause)
+            ribResults.emplace(clause["id"].get<std::string>(), result);
+        if (result.met != true && result.proof.empty() && !(ribAssessment && ribClause) &&
+            !(candidates.count(i) && !explicitRule))
+            continue;
+        Json conditions = Json::array();
+        bool anyMet = false;
+        if (explicitRule && root["op"] == "all") {
+            for (const auto& child : root.at("children")) {
+                auto evaluated = tree(child, ctx);
+                anyMet |= evaluated.met == true;
+                conditions.push_back(condition(child, evaluated));
+            }
+        } else
+            conditions.push_back(condition(root, result));
+        std::string id = clause.at("id");
+        if (!result.met && anyMet && reviewable)
+            partial.push_back(i);
+        if (result.met == true && (!best || rank(i) < rank(*best)))
+            best = i;
+        auto relation = result.met == true ? "supports" : result.met == false ? "differential" : "incomplete";
+        auto reasoning = result.met == true    ? "经来源核验的材料事实满足本地明确标注的条款逻辑条件。"
+                         : result.met == false ? "引文未达到该条件。"
+                         : reviewed.count(id)  ? "已复核所引事实，必要条件仍未齐全。"
+                                               : "仍需核实条款的必要条件。";
+        d.refs.push_back({{"id", id},
+                          {"grade", clause["grade"]},
+                          {"text", clause["text"]},
+                          {"category", clause["category"]},
+                          {"sourceUrl", standard.document["standard"]["sourceUrl"]},
+                          {"conditions", conditions},
+                          {"relation", relation},
+                          {"reasoning", reasoning},
+                          {"evidence", condition(root, result)["evidence"]}});
+    }
+    if (best) {
+        d.grade = clauses[*best]["grade"];
+        d.status = "preliminary";
+    }
+    for (auto i : partial) {
+        if (best && rank(i) >= rank(*best))
+            continue;
+        d.pending.push_back(clauses[i]["id"]);
+    }
+    bool ribHigher =
+        best && contains(clauses[*best]["text"].get_ref<const std::string&>(), "肋骨骨折") &&
+        std::any_of(d.pending.begin(), d.pending.end(), [&](const std::string& id) { return ribResults.count(id); });
+    if (ribHigher && review.is_null()) {
+        // A separately supported injury at this grade survives the provisional rib comparison.
+        const auto grade = clauses[*best]["grade"];
+        ribHigher = std::none_of(d.refs.begin(), d.refs.end(), [&](const Json& ref) {
+            return ref["relation"] == "supports" && ref["grade"] == grade &&
+                   !ribResults.count(ref["id"].get<std::string>());
+        });
+    }
+    if ((!d.pending.empty() && !review.is_null()) || ribHigher ||
+        (input.type == "disability" && input.treatment != "stable")) {
+        d.grade = nullptr;
+        d.status = "insufficient";
+    }
+    d.reviewClauses = d.pending;
+    for (auto i : semantic) {
+        if (d.grade.is_null() || !best || rank(i) < rank(*best))
+            appendUnique(d.reviewClauses, clauses[i]["id"]);
+    }
+    if (!best && review.is_object() && review.value("status", "") == "not_applicable" &&
+        hasAny(scopedText, {"工伤", "劳动能力鉴定", "保险合同", "保险条款"})) {
+        d.grade = nullptr;
+        d.status = "not_applicable";
+        d.pending.clear();
+        d.warnings.emplace_back("材料明确要求工伤或劳动能力鉴定，请选择对应标准。");
+    }
+    {
+        Json retained = Json::array();
+        for (auto& ref : d.refs) {
+            auto ribCheck = ribResults.find(ref["id"].get<std::string>());
+            bool unresolvedRib = ribAssessment && d.status == "insufficient" && ribCheck != ribResults.end();
+            if (unresolvedRib) {
+                bool higher = std::any_of(clauses.begin(), clauses.end(), [&](const Json& other) {
+                    auto result = ribResults.find(other["id"].get<std::string>());
+                    return result != ribResults.end() && !result->second.met &&
+                           std::find(grades.begin(), grades.end(), other["grade"].get<std::string>()) <
+                               std::find(grades.begin(), grades.end(), ref["grade"].get<std::string>());
+                });
+                ref["relation"] = ribCheck->second.met == true ? (higher ? "differential" : "supports") : "incomplete";
+            } else if (best && ref["relation"] == "supports" &&
+                       (input.type == "disability" || ref["grade"] == clauses[*best]["grade"])) {
+                if (!review.is_null() && !d.pending.empty())
+                    ref["relation"] = "differential";
+            } else if ((review.is_null() || !best ||
+                        std::find(d.pending.begin(), d.pending.end(), ref["id"]) == d.pending.end()) &&
+                       !reviewed.count(ref["id"].get<std::string>())) {
+                continue;
+            }
+            const bool rib = ribAssessment && contains(ref["text"].get_ref<const std::string&>(), "肋骨骨折");
+            const bool pending = std::find(d.pending.begin(), d.pending.end(), ref["id"]) != d.pending.end();
+            if (rib) {
+                ref["reasoning"] = ref["relation"] == "supports" ? "可回查事实与本地条文条件相符。"
+                                   : ref["relation"] == "differential"
+                                       ? "较重条款所需条件尚未确认，本条仅作对照。"
+                                       : "材料原文尚不能完整支持本条条件，需补充或核对。";
+                if (ref["relation"] == "incomplete" && ribCheck != ribResults.end() && !ribCheck->second.met &&
+                    !evidence.facts.empty())
+                    ref["evidence"] = evidence.facts.front().evidence;
+            } else if (ref["relation"] == "differential" && best && ref["grade"] == clauses[*best]["grade"]) {
+                ref["reasoning"] = "该条款条件有来源支持，但有可能影响等级比较的较高条款尚未核实。";
+            } else if (ref["relation"] == "incomplete" && pending) {
+                ref["reasoning"] = "该较高等级候选条款仍有必要条件未核实，不用于当前定级。";
+                Strings groups;
+                for (const auto& cond : ref["conditions"]) {
+                    auto quote = cond["evidence"].get<std::string>();
+                    if (!quote.empty())
+                        groups.push_back(quote);
+                }
+                ref["evidence"] = firstChars(join(groups, "；"), 1000);
+            }
+            retained.push_back(std::move(ref));
+        }
+        d.refs = std::move(retained);
+    }
+    std::sort(d.refs.begin(), d.refs.end(), [](const Json& a, const Json& b) {
+        return a["id"].get_ref<const std::string&>() < b["id"].get_ref<const std::string&>();
+    });
+    if (d.status == "preliminary")
+        d.missing.clear();
+    if (d.status == "insufficient") {
+        auto hasReliable = [&](const std::string& field, const Json& value = nullptr) {
+            return std::any_of(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
+                return f.eligible && f.field == field && (value.is_null() || value == f.value);
+            });
+        };
+        bool ribThreshold = false, otherSupported = false;
+        for (const auto& r : d.refs) {
+            const auto& text = r["text"].get_ref<const std::string&>();
+            if (contains(text, "肋骨骨折") && contains(text, "处以上"))
+                ribThreshold = true;
+            else if (r["relation"] == "differential" && !contains(text, "肋骨骨折"))
+                otherSupported = true;
+        }
+        if (ribThreshold && hasReliable("injury_type", "rib_fracture") && !hasReliable("fracture_site_count"))
+            appendUnique(d.missing, "骨折处数未在原文中明确记载，需核实");
+        if (!evidence.facts.empty() && std::all_of(evidence.facts.begin(), evidence.facts.end(),
+                                                   [](const Fact& f) { return f.certainty == "excluded"; }))
+            d.missing.clear();
+        if (d.missing.empty())
+            d.missing.emplace_back("补充与适用条款相关的客观材料。");
+        if (!d.pending.empty() && otherSupported)
+            appendUnique(d.warnings, "较高等级候选条款仍有必要条件未核实，暂不输出较低等级。");
+        if (review.is_object() && review.value("status", "") == "preliminary" &&
+            !review.value("grade", Json(nullptr)).is_null())
+            appendUnique(d.warnings, "当前材料或条款依据不足，未保留模型给出的等级。");
+    }
+    return d;
+}
+} // namespace appraisal
