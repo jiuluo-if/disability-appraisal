@@ -667,8 +667,60 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             auto citationsValid = [&](const Json& checks) {
                 return std::all_of(checks.begin(), checks.end(), citationValid);
             };
+            Json citationRepairs = Json::array();
             auto unresolvedChecks = [&](const std::string& id, const Json& checks) {
-                return evidenceDriven ? selectUnresolvedChecks(candidates, id, checks, material, evidence) : checks;
+                if (!evidenceDriven)
+                    return checks;
+                auto bound = checks;
+                for (auto& check : bound) {
+                    if (check.value("status", "") == "unknown")
+                        continue;
+                    const auto quote = normalize(check.value("quote", std::string{}));
+                    if (quote.empty())
+                        continue;
+                    auto passage = check.value("passageId", std::string{});
+                    auto matchesQuote = [&](const Passage& p) {
+                        return passageIds.count(p.id()) && material.inScope(p) && contains(p.text, quote);
+                    };
+                    const auto original = std::find_if(material.passages.begin(), material.passages.end(),
+                        [&](const Passage& p) { return p.id() == passage && matchesQuote(p); });
+                    bool rebound = false;
+                    if (original == material.passages.end()) {
+                        const Passage* unique = nullptr;
+                        size_t count = 0;
+                        for (const auto& p : material.passages)
+                            if (matchesQuote(p)) {
+                                unique = &p;
+                                ++count;
+                            }
+                        if (count != 1)
+                            continue;
+                        passage = unique->id();
+                        check["passageId"] = passage;
+                        rebound = true;
+                    }
+                    size_t removed = 0;
+                    if (check.contains("factIds") && check.at("factIds").is_array()) {
+                        auto& ids = check["factIds"];
+                        for (auto it = ids.begin(); it != ids.end();) {
+                            const bool linked = it->is_string() && factIds.count(it->get<std::string>()) &&
+                                std::any_of(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
+                                    return f.id == *it && std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+                                        return ref.value("passageId", std::string{}) == passage;
+                                    });
+                                });
+                            if (!linked) {
+                                it = ids.erase(it);
+                                ++removed;
+                            } else
+                                ++it;
+                        }
+                    }
+                    if (rebound || removed)
+                        citationRepairs.push_back({{"conditionId", check.value("conditionId", std::string{})},
+                                                   {"passageRebound", rebound}, {"removedFactIds", removed}});
+                }
+                return selectUnresolvedChecks(candidates, id, bound, material, evidence);
             };
             auto exclusionCitationsValid = [&](const Json& checks) {
                 std::set<std::string> verified;
@@ -767,6 +819,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                         {"status", answer.at("status")}, {"accepted", accepted},
                                         {"checks", answer.at("checks")}, {"excluded", excluded},
                                         {"initialProposal", initialProposal}, {"reviewProposal", reviewProposal},
+                                        {"citationRepairs", citationRepairs},
                                         {"validation", {{"citationsInInput", citationsInInput},
                                                         {"gradingCitationsInInput", gradingCitationsInInput},
                                                         {"conditionValidation", conditionValidation},
