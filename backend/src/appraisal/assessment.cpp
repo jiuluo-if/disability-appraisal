@@ -412,15 +412,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json answer;
             try {
                 answer = model.complete(Stage::Reference,
-                std::string(evidenceDriven ?
-                    "每项检查填写条款给出的conditionId、引用原文的passageId、factIds和quote。"
-                    "条件无text时使用条例text，无state时表示尚未提取。只填写选中条款必要条件。"
-                    "没有对应事实编号时factIds填[]。rationale说明医学语义及事件关系为何支持或反对条件。"
-                    "injuryId关联同一损伤的检查、治疗及后果。不同损伤不可拼成因果或遗留条件，缺少关联时保留未知。"
-                    "unknownReason区分未提取、语义待确认、缺少材料和冲突，已解决填none。"
-                    "reviewOnly条例仅供人工复核。冲突事实不可当作确定事实。引用存在不能证明条件成立。"
-                    "标准要求分别评定的独立损伤可填additionalSelections并说明separationBasis，"
-                    "同一损伤的备选等级不得重复列入。没有独立结论时填[]。" : "") +
+                evidenceDriven ?
+                    "综合比较候选条例，选择本次损伤证据支持的最高适用等级。先核对部位、侧别、事件、因果及条件关系。"
+                    "all要求全部成立，any要求任一成立。伤情由重到轻为重伤一级、重伤二级、轻伤一级、轻伤二级、轻微伤。"
+                    "伤残一级最重，十级最轻。确认条例时status填grade。"
+                    "state为satisfied或contradicted的条件已由程序核验，直接复用，checks无需重复。"
+                    "只对选中条例尚未解决的医学条件填写checks，包含conditionId、passageId、factIds、quote、rationale、unknownReason。"
+                    "quote逐字引用对应原文，factIds可为空。数值和时间阈值须有客观证据，locked条件不得推断。"
+                    "不同injuryId的事实不得拼接成同一损伤的因果或遗留后果。证据不足保留unknown。"
+                    "reviewOnly仅供复核。无法确认条例时clauseId填null，status填insufficient或review。"
+                    "仅伤情且相关候选均有明确反证时可填not_minor，并列出必要排除条件及原文。"
+                    "选中条例填grade。独立损伤可填additionalSelections并说明separationBasis，否则填[]。"
+                    "reason简述依据，evidenceQuote无内容时填空字符串。" :
                 "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
                 "同义医学表达可作为证据，须核对部位、侧别、性质、数量、时间及本次事件。"
                 "logic中的all表示全部满足，any表示任一满足。checks填写条件编号和status及quote。"
