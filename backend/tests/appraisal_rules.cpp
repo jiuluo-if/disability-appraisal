@@ -167,6 +167,32 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次事故后接受治疗。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact fact{};
+        fact.id = "F1";
+        fact.field = "clinical_finding";
+        fact.value = "外伤性脑脓肿";
+        fact.evidence = "神经系统感染灶";
+        fact.source = "description";
+        fact.event = "E1";
+        fact.certainty = "reported";
+        fact.eligible = true;
+        evidence.facts.push_back(fact);
+        const auto directMatches = standard.search("本次事故后", 20, {fact});
+        Strings ids;
+        const auto candidates = evidenceCandidates(standard, material, evidence, ids);
+        if (std::find(ids.begin(), ids.end(), "5.1.2.j") == ids.end()) {
+            std::cerr << "Structured clinical facts must retrieve matching conditions without lexical overlap: ";
+            for (const auto i : directMatches)
+                std::cerr << standard.document.at("clauses")[i].at("id").get<std::string>() << ',';
+            std::cerr << '\n';
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("本次外伤后检查明确外伤性脑脓肿。另见左眼球钝挫伤。")}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);

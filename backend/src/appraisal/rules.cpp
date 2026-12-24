@@ -687,10 +687,11 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     ids.clear();
     Json result = Json::array();
     std::map<size_t, double> scores;
-    auto addQuery = [&](const std::string& text, size_t limit, double weight) {
+    auto addQuery = [&](const std::string& text, size_t limit, double weight,
+                        const std::vector<Fact>& facts = std::vector<Fact>{}) {
         if (text.empty())
             return;
-        const auto hits = standard.search(text, limit, {}, false);
+        const auto hits = standard.search(text, limit, facts, facts.empty());
         for (size_t rank = 0; rank < hits.size(); ++rank)
             scores[hits[rank]] += weight / (1.0 + rank);
     };
@@ -706,12 +707,11 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     for (const auto& fact : evidence.facts)
         if (fact.eligible) {
             facts += fact.evidence + "\n";
-            if (fact.value.is_string())
-                facts += fact.value.get<std::string>() + "\n";
+            addQuery(fact.value.is_string() ? fact.value.get<std::string>() : fact.evidence, 20, 2.5, {fact});
             for (const auto& linkConcept : fact.concepts)
                 if (linkConcept.contains("related") && linkConcept["related"].is_string())
                     addQuery(linkConcept["related"].get<std::string>(), 12,
-                             linkConcept.value("relation", "") == "synonym" ? 1.5 : 0.7);
+                             linkConcept.value("relation", "") == "synonym" ? 1.5 : 0.7, {fact});
         }
     addQuery(facts, 40, 2.0);
     std::vector<std::pair<size_t, double>> ranked(scores.begin(), scores.end());
