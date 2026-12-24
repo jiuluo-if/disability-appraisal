@@ -1433,6 +1433,25 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         decision.diagnostics["conditionValidation"] = std::move(trace);
     if ((!indexed.empty() && indexed.rbegin()->first >= index) || met.met != true)
         return decision;
+    if (evidenceDriven && !evidence.conflicts.empty()) {
+        std::set<std::string> proofIds;
+        for (const auto* fact : met.proof)
+            proofIds.insert(fact->id);
+        for (size_t previous = 0; previous != proofIds.size();) {
+            previous = proofIds.size();
+            for (const auto& fact : evidence.facts)
+                if (proofIds.count(fact.id))
+                    proofIds.insert(fact.parents.begin(), fact.parents.end());
+        }
+        for (const auto& conflict : evidence.conflicts)
+            if (conflict.contains("factIds"))
+                for (const auto& disputed : conflict.at("factIds"))
+                    if (disputed.is_string() && proofIds.count(disputed.get<std::string>())) {
+                        decision.diagnostics["conditionValidation"].push_back(
+                            {{"conditionId", id}, {"reason", "conflicting_evidence"}});
+                        return decision;
+                    }
+    }
     decision.grade = found->at("grade");
     decision.status = "preliminary";
     decision.refs.push_back({{"id", id}, {"grade", found->at("grade")}, {"text", found->at("text")},

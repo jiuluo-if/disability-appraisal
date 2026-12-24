@@ -38,6 +38,24 @@ int main(int argc, char** argv) {
     int failures = 0;
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("左侧肋骨骨折。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto initial = confirmModelClause(standard, material, evidence, "5.6.5.a", Json::array(), true);
+        if (initial.status != "preliminary" || initial.refs.empty()) {
+            std::cerr << "Conflict test requires a verified initial condition\n";
+            ++failures;
+        } else {
+            const auto id = initial.refs.front().at("conditions").front().at("factIds").front();
+            evidence.conflicts.push_back({{"factIds", Json::array({id, "F-disputed"})}, {"reason", "原文冲突"}});
+            if (confirmModelClause(standard, material, evidence, "5.6.5.a", Json::array(), true).status == "preliminary") {
+                std::cerr << "A disputed supporting fact cannot establish a grade\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                  {"左侧第2前肋骨折", false}, {"腰椎骨折", true}}) {
             std::vector<Source> sources{{"description", normalize(quote)}};
