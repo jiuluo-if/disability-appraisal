@@ -11,6 +11,21 @@ int main(int argc, char** argv) {
         std::vector<Source> sources{{"description", normalize(request.at("description").get<std::string>())}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);
+        Json replay = Json::array();
+        if (request.contains("proposals") && request.at("proposals").is_array()) {
+            for (const auto& proposal : request.at("proposals")) {
+                auto trial = evidence;
+                auto checks = proposal.at("checks");
+                // The original extraction is unavailable in this offline path.
+                // Rebind quotations to source passages without trusting old fact IDs.
+                for (auto& check : checks)
+                    check["factIds"] = Json::array();
+                auto result = confirmModelClause(standard, material, trial,
+                    proposal.at("clauseId").get<std::string>(), checks, true);
+                replay.push_back({{"clauseId", proposal.at("clauseId")}, {"status", result.status},
+                                  {"grade", result.grade}, {"validation", result.diagnostics}});
+            }
+        }
         auto ids = request.at("clauses").get<Strings>();
         auto checks = checkClauses(standard, ids, material, evidence);
         Strings candidates;
@@ -28,7 +43,7 @@ int main(int argc, char** argv) {
         Json facts = Json::array();
         for (const auto& fact : evidence.facts)
             facts.push_back(fact.json());
-        std::cout << Json{{"checks", checks}, {"facts", facts}, {"candidateCount", candidates.size()},
+        std::cout << Json{{"checks", checks}, {"facts", facts}, {"replay", replay}, {"candidateCount", candidates.size()},
                           {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks},
                           {"evidenceCandidateIds", evidenceIds}, {"evidenceCandidateBytes", evidenceOptions.dump().size()},
                           {"deferredCandidateIds", deferredIds},
@@ -36,6 +51,24 @@ int main(int argc, char** argv) {
         return 0;
     }
     int failures = 0;
+    {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"肋骨骨折共四处", true}, {"肋骨骨折共一处", false}, {"肋骨骨折约四处", false}}) {
+            std::vector<Source> sources{{"description", normalize(quote)}};
+            Material material(sources, "");
+            Evidence evidence;
+            Json checks = Json::array();
+            for (const auto* id : {"5.6.4.b:0", "5.6.4.b:1"})
+                checks.push_back({{"status", "satisfied"}, {"quote", quote}, {"conditionId", id},
+                    {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                    {"rationale", "骨折及处数"}, {"unknownReason", "none"}});
+            if ((confirmModelClause(standard, material, evidence, "5.6.4.b", checks, true).status == "preliminary") != expected) {
+                std::cerr << "Explicit fracture counts must be verified before grading\n";
+                ++failures;
+            }
+        }
+    }
     {
         const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("左侧肋骨骨折。")}};

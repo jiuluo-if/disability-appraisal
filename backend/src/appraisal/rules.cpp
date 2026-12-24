@@ -521,6 +521,14 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                 if (!first->injuryEntity.empty() && !f->injuryEntity.empty() &&
                     first->injuryEntity != f->injuryEntity)
                     return false;
+                const auto targetedCount = [](const Fact* fact) {
+                    return fact->origin == FactOrigin::Model && fact->field == "fracture_site_count";
+                };
+                if (first != f && (targetedCount(first) || targetedCount(f)) &&
+                    (first->injuryEntity.empty() || f->injuryEntity.empty()) &&
+                    (first->source != f->source ||
+                     !(contains(first->evidence, f->evidence) || contains(f->evidence, first->evidence))))
+                    return false;
                 if (linkedInjury && first != f) {
                     const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
                     const bool sameStatement = first->source == f->source && first->evidence == f->evidence;
@@ -884,6 +892,14 @@ std::optional<double> quotedMeasurement(const Json& node, const std::string& quo
     if (!node.contains("predicate"))
         return {};
     const auto& predicate = node.at("predicate");
+    if (predicate.at("field") == "fracture_site_count" && predicate.at("unit") == "处") {
+        if (!contains(quote, "骨折") || hasAny(quote, {"约", "左右", "可能", "疑似", "未见", "不超过", "不足", "以上", "以下", "。", "；", ";"}))
+            return {};
+        const auto counts = matches(quote, R"((?:共计|合计|累计|总计|共)\s*([0-9一二两三四五六七八九十]+)\s*处)");
+        if (counts.size() != 1 || passage.text.find(quote) == std::string::npos)
+            return {};
+        return quantityValue(counts.front().group[1]);
+    }
     if (!predicate.contains("evidenceGroups")) {
         // Without explicit indicator groups, require the clause's own
         // measurement descriptor in the quotation before assigning its field.
