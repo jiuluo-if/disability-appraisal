@@ -52,6 +52,22 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("既往左膝骨折。此次右膝挫伤。")}};
+        Material material(sources, "");
+        Json output = {{"facts", Json::array({{{"id", "F1"}, {"field", "diagnosis"},
+            {"value", "左膝骨折"}, {"certainty", "reported"}, {"source", "description"},
+            {"evidence", "右膝挫伤。"}}})}, {"missingMaterials", Json::array()},
+            {"conflicts", Json::array()}, {"requiresReview", false}};
+        auto evidence = verify(material, sources, Json::array({{{"sourceId", "description"}, {"output", output}}}), true);
+        if (std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& f) {
+                return f.eligible && f.field == "diagnosis" && f.value == "左膝骨折";
+            })) {
+            std::cerr << "An extracted diagnosis cannot borrow a different passage's quotation\n";
+            ++failures;
+        }
+    }
+    {
         Evidence evidence;
         Fact diagnosis{};
         diagnosis.id = "F1"; diagnosis.event = "E1"; diagnosis.injuryEntity = "I1";

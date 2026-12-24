@@ -1513,9 +1513,7 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                                                                              "functional_impairment",
                                                                              "injury_date"};
                         auto name = clinicalFields.count(field) ? field : std::string("clinical_finding");
-                        auto cite = quote == fullQuote
-                                        ? quotedClause(sourceText, {{quote}, quoteAt, quoteAt + length16(quote)})
-                                        : firstQuotedClause(sourceText, fullQuote);
+                        auto cite = quotedClause(sourceText, {{quote}, quoteAt, quoteAt + length16(quote)});
                         if (field == "dental_loss_count") {
                             if (quotedDentalCount(cite.group[0], raw["value"])) {
                                 auto before = out.facts.size();
@@ -1556,9 +1554,7 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                         auto value = raw["value"].get<std::string>();
                         if ((field == "diagnosis" || field == "imaging_finding") &&
                             !contains(cite.group[0], normalize(value))) {
-                            if (field == "diagnosis" && contains(sourceText, normalize(value)))
-                                cite = firstQuotedClause(sourceText, normalize(value));
-                            else if (!supportsDiagnosis(normalize(value), cite.group[0])) {
+                            if (!supportsDiagnosis(normalize(value), cite.group[0])) {
                                 invalidEvidence = true;
                                 reason = "canonicalization_rejected";
                                 if (!fallbackSource)
