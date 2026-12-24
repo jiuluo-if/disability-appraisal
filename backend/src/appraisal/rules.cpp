@@ -717,6 +717,30 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
     if ((contains(condition, "左") && contains(quote, "右") && !contains(quote, "左")) ||
         (contains(condition, "右") && contains(quote, "左") && !contains(quote, "右")))
         return false;
+    if ((contains(condition, "左") && !contains(condition, "右") &&
+         (!contains(quote, "左") || contains(quote, "右"))) ||
+        (contains(condition, "右") && !contains(condition, "左") &&
+         (!contains(quote, "右") || contains(quote, "左"))))
+        return false;
+    // A quotation about a different injury type cannot establish this leaf.
+    // These checks cover explicit terms only; other medical semantics remain
+    // the model's responsibility.
+    static const std::vector<Strings> injuryTypes = {
+        {"骨折", "骨裂"}, {"脱位", "脱臼"}, {"穿孔", "穿破"}, {"挫伤"}, {"擦伤", "擦创"},
+        {"刺伤", "刺创"}, {"砍伤", "砍创"}, {"断裂"}};
+    bool mentionsType = false, quoteMentionsType = false, matchingType = false;
+    for (const auto& group : injuryTypes) {
+        auto mentions = [&](const std::string& text) {
+            return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(text, term); });
+        };
+        if (mentions(condition)) {
+            mentionsType = true;
+            matchingType |= mentions(quote);
+        }
+        quoteMentionsType |= mentions(quote);
+    }
+    if (mentionsType && quoteMentionsType && !matchingType)
+        return false;
     return true;
 }
 

@@ -295,6 +295,23 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"颅骨骨折", true}, {"颅骨挫伤", false}}) {
+            std::vector<Source> sources{{"description", normalize(quote + "。")}};
+            Material material(sources, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
+                {"conditionId", "5.1.4.d:0"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "核对损伤性质"}, {"unknownReason", "none"}}});
+            const bool accepted = confirmModelClause(standard, material, evidence, "5.1.4.d", checks, true).status == "preliminary";
+            if (accepted != expected) {
+                std::cerr << "A different injury type cannot establish the condition\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         for (const auto& [text, quote, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
                  {"左眼眶内壁骨折致眼球内陷0.6cm。", "左眼眶内壁骨折致眼球内陷0.6cm", true},
                  {"左眼眶内壁骨折致眼球内陷0.3cm。", "左眼眶内壁骨折致眼球内陷0.3cm", false},
