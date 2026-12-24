@@ -166,6 +166,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven = false);
 bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks);
+Json exclusionScope(const Json& candidates, const Json& checks);
 
 struct Config {
     std::string host, upstream, textModel, visionModel;

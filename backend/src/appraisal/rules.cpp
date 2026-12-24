@@ -964,6 +964,48 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     return result;
 }
 
+Json exclusionScope(const Json& candidates, const Json& checks) {
+    Json scoped = Json::array();
+    if (!checks.is_array() || checks.empty())
+        return scoped;
+    std::map<std::string, size_t> owners;
+    std::function<bool(const Json&)> proven = [&](const Json& node) {
+        if (node.contains("children")) {
+            const auto& children = node.at("children");
+            auto test = [&](const Json& child) { return proven(child); };
+            return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), test)
+                                          : !children.empty() && std::all_of(children.begin(), children.end(), test);
+        }
+        return node.value("locked", false) && node.value("state", "") == "satisfied" &&
+               node.contains("factIds") && !node.at("factIds").empty();
+    };
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        const auto& logic = candidates[i].at("logic");
+        if (proven(logic))
+            return scoped;
+        std::function<void(const Json&)> index = [&](const Json& node) {
+            if (node.contains("children"))
+                for (const auto& child : node.at("children"))
+                    index(child);
+            else if (node.contains("conditionId"))
+                owners.emplace(node.at("conditionId").get<std::string>(), i);
+        };
+        index(logic);
+    }
+    std::set<size_t> selected;
+    for (const auto& check : checks) {
+        if (!check.contains("conditionId") || !check.at("conditionId").is_string())
+            return Json::array();
+        const auto owner = owners.find(check.at("conditionId").get<std::string>());
+        if (owner == owners.end())
+            return Json::array();
+        selected.insert(owner->second);
+    }
+    for (auto i : selected)
+        scoped.push_back(candidates[i]);
+    return scoped;
+}
+
 bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks) {
     if (candidates.empty() || !checks.is_array())
         return false;

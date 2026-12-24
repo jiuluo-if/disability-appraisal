@@ -256,6 +256,25 @@ int main(int argc, char** argv) {
         }
     }
     {
+        Json candidates = Json::array({
+            {{"clauseId", "A"}, {"logic", {{"conditionId", "A:0"}, {"state", "semantic_pending"}}}},
+            {{"clauseId", "B"}, {"logic", {{"conditionId", "B:0"}, {"state", "semantic_pending"}}}}
+        });
+        Json checks = Json::array({{{"conditionId", "A:0"}, {"status", "contradicted"}}});
+        auto scoped = exclusionScope(candidates, checks);
+        if (scoped.size() != 1 || scoped[0].at("clauseId") != "A") {
+            std::cerr << "Unrelated clauses must not require exclusion checks\n";
+            ++failures;
+        }
+        candidates[1]["logic"]["state"] = "satisfied";
+        candidates[1]["logic"]["locked"] = true;
+        candidates[1]["logic"]["factIds"] = Json::array({"F1"});
+        if (!exclusionScope(candidates, checks).empty()) {
+            std::cerr << "A proven candidate must block a negative conclusion\n";
+            ++failures;
+        }
+    }
+    {
         std::vector<Source> sources{{"description", normalize("本次右膝活动正常。")}};
         Material material(sources, "");
         Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {

@@ -29,7 +29,7 @@ Json compactLogic(const Json& node, const std::string& clauseText) {
     Json result = Json::object();
     // Only unresolved leaves need a model response identifier. The validator
     // retains the complete tree and the proof identifiers for resolved leaves.
-    if (!resolved)
+    if (!resolved || node.at("state") == "contradicted")
         result["conditionId"] = node.at("conditionId");
     if (node.at("text") != clauseText)
         result["text"] = node.at("text");
@@ -316,8 +316,40 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json independent;
         };
         std::vector<ValidatedProposal> proposals;
-        bool allExcluded = !batches.empty();
+        Json exclusionCandidates = Json::array();
+        Json exclusionChecks = Json::array();
         Strings exclusionQuotes;
+        auto appendExclusionEvidence = [&](const Json& scope, const Json& checks) {
+            bool usedVerified = false;
+            std::function<void(const Json&, const std::string&)> collect = [&](const Json& node, const std::string& id) {
+                if (node.contains("children")) {
+                    for (const auto& child : node.at("children"))
+                        collect(child, id);
+                } else if (node.value("conditionId", "") == id && node.value("locked", false) &&
+                           node.value("state", "") == "contradicted" && node.contains("factIds")) {
+                    usedVerified = true;
+                    for (const auto& fid : node.at("factIds"))
+                        for (const auto& fact : evidence.facts)
+                            if (fact.id == fid)
+                                appendUnique(exclusionQuotes, fact.evidence);
+                }
+            };
+            for (const auto& check : checks) {
+                usedVerified = false;
+                if (check.contains("conditionId") && check.at("conditionId").is_string()) {
+                    const auto id = check.at("conditionId").get<std::string>();
+                    for (const auto& candidate : scope)
+                        collect(candidate.at("logic"), id);
+                }
+                const auto quote = check.value("quote", std::string{});
+                const auto passageId = check.value("passageId", std::string{});
+                if (!usedVerified && check.value("status", "") == "contradicted" && !quote.empty() &&
+                    std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                        return p.id() == passageId && material.inScope(p) && contains(p.text, normalize(quote));
+                    }))
+                    appendUnique(exclusionQuotes, quote);
+            }
+        };
         Json inputBatches = Json::array();
         Json separateConclusions = Json::array();
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
@@ -475,7 +507,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     "不同injuryId的事实不得拼接成同一损伤的因果或遗留后果。证据不足保留unknown。"
                     "reviewOnly仅供复核。无法确认条例时clauseId填null，status填insufficient或review。"
                     "otherCategories中若存在可能适用的损伤类别，填review并将clauseId置null以展开检索。"
-                    "仅伤情且相关候选均有明确反证时可填not_minor，并列出必要排除条件及原文。"
+                    "仅伤情且真实损伤均无适用轻微伤以上条款时可填not_minor。"
+                    "只对医学上合理适用的条例列出足以排除的必要条件，不必逐条排除无关条例。"
+                    "已contradicted且有事实编号的条件只填conditionId和status，其余引用字段留空。"
                     "选中条例填grade。独立损伤可填additionalSelections并说明separationBasis，否则填[]。"
                     "reason简述依据，evidenceQuote无内容时填空字符串。" :
                 "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
@@ -560,6 +594,24 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         result.push_back(check);
                 return result;
             };
+            auto exclusionCitationsValid = [&](const Json& checks) {
+                std::set<std::string> verified;
+                std::function<void(const Json&)> collect = [&](const Json& node) {
+                    if (node.contains("children"))
+                        for (const auto& child : node.at("children"))
+                            collect(child);
+                    if (node.contains("conditionId") && node.value("locked", false) &&
+                        node.value("state", "") == "contradicted" && !node.at("factIds").empty())
+                        verified.insert(node.at("conditionId").get<std::string>());
+                };
+                for (const auto& candidate : candidates)
+                    collect(candidate.at("logic"));
+                Json needed = Json::array();
+                for (const auto& check : checks)
+                    if (!verified.count(check.at("conditionId").get<std::string>()))
+                        needed.push_back(check);
+                return citationsValid(needed);
+            };
             const bool citationsInInput = citationsValid(answer.at("checks"));
             auto initialDiagnostics = decision.diagnostics;
             bool accepted = false;
@@ -621,12 +673,19 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics["modelStatus"] = answer.at("status");
             decision.diagnostics["modelChecks"] = answer.at("checks");
             if (evidenceDriven) {
-                const bool excluded = citationsInInput && input.type == "injury" && answer.at("status") == "not_minor" &&
-                    selected.is_null() && confirmExclusions(material, candidates, answer.at("checks"));
-                allExcluded &= excluded;
-                if (excluded)
-                    for (const auto& check : answer.at("checks"))
-                        appendUnique(exclusionQuotes, check.value("quote", std::string{}));
+                Json scopedExclusions = answer.at("status") == "not_minor"
+                    ? exclusionScope(candidates, answer.at("checks")) : Json::array();
+                const bool excluded = input.type == "injury" && answer.at("status") == "not_minor" &&
+                    exclusionCitationsValid(answer.at("checks")) &&
+                    selected.is_null() && !scopedExclusions.empty() && confirmExclusions(material, scopedExclusions, answer.at("checks"));
+                if (excluded) {
+                    for (const auto& candidate : scopedExclusions)
+                        exclusionCandidates.push_back(candidate);
+                    for (const auto& check : answer.at("checks")) {
+                        exclusionChecks.push_back(check);
+                    }
+                    appendExclusionEvidence(scopedExclusions, answer.at("checks"));
+                }
                 inputBatches.push_back({{"clauseIds", allowed}, {"modelClauseId", selected},
                                         {"status", answer.at("status")}, {"accepted", accepted},
                                         {"checks", answer.at("checks")}, {"excluded", excluded},
@@ -743,7 +802,75 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision = std::move(bestDecision);
             if (haveAccepted && decision.status == "preliminary")
                 evidence = std::move(bestEvidence);
-            if (!haveAccepted && allExcluded && input.type == "injury") {
+            Json exclusionComparison = nullptr;
+            bool globallyExcluded = !haveAccepted && input.type == "injury" && !exclusionCandidates.empty();
+            if (globallyExcluded) {
+                Json allCandidates = Json::array();
+                OrderedJson summaries = OrderedJson::array();
+                for (const auto& batch : batches)
+                    for (const auto& candidate : batch) {
+                        allCandidates.push_back(candidate);
+                        summaries.push_back({{"clauseId", candidate.at("clauseId")}, {"grade", candidate.at("grade")},
+                                             {"text", candidate.at("text")}});
+                    }
+                OrderedJson passages = OrderedJson::array();
+                for (const auto& p : material.passages)
+                    if (material.inScope(p))
+                        passages.push_back({{"passageId", p.id()}, {"sourceId", p.source}, {"text", p.text}});
+                OrderedJson scoped = OrderedJson::array();
+                OrderedJson facts = OrderedJson::array();
+                for (const auto& fact : evidence.facts) {
+                    if (!fact.eligible && fact.certainty != "excluded" && fact.certainty != "uncertain" &&
+                        fact.certainty != "conflicted")
+                        continue;
+                    OrderedJson refs = OrderedJson::array();
+                    for (const auto& ref : fact.refs)
+                        if (ref.contains("passageId"))
+                            refs.push_back(OrderedJson(ref.at("passageId")));
+                    auto dimensions = fact.dimensions();
+                    dimensions.erase("provenance");
+                    facts.push_back({{"id", fact.id}, {"field", fact.field}, {"injuryId", fact.injuryEntity},
+                                     {"passageIds", refs}, {"dimensions", OrderedJson(dimensions)}});
+                }
+                Strings ids, grades;
+                for (const auto& candidate : exclusionCandidates) {
+                    ids.push_back(candidate.at("clauseId").get<std::string>());
+                    scoped.push_back(OrderedJson(compactClause(candidate)));
+                }
+                OrderedJson context = {{"assessmentType", input.type}, {"allCandidates", summaries},
+                                       {"exclusionCandidates", scoped}, {"sourcePassages", passages}, {"facts", facts},
+                                       {"priorChecks", OrderedJson(exclusionChecks)}};
+                globallyExcluded = false;
+                if (model.tokenCount(context.dump()) <= 11500) {
+                    try {
+                        exclusionComparison = model.complete(Stage::Reference,
+                        "全局复核是否不构成轻微伤。根据全部原文和候选条例判断真实损伤及医学适用范围。"
+                        "仅在所有合理适用的条例均有明确排除依据时填not_minor，clauseId填null。"
+                        "checks仅列exclusionCandidates中足以排除相关条例的条件及逐字原文。"
+                        "已contradicted且有事实编号的条件仅填conditionId和status，引用字段留空。"
+                        "若其他候选仍可能适用、证据不足或冲突，填insufficient或review。"
+                        "无关条例无需逐条排除。additionalSelections填[]。", context.dump(), ids, grades, true);
+                    } catch (const Error& error) {
+                        if (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
+                            error.code != "MODEL_CONTEXT_EXCEEDED")
+                            throw;
+                    }
+                    if (exclusionComparison.is_object() && exclusionComparison.at("status") == "not_minor" &&
+                        exclusionComparison.at("clauseId").is_null()) {
+                        const auto& checks = exclusionComparison.at("checks");
+                        auto scope = exclusionScope(allCandidates, checks);
+                        std::set<std::string> permitted(ids.begin(), ids.end());
+                        globallyExcluded = !scope.empty() && std::all_of(scope.begin(), scope.end(), [&](const Json& c) {
+                            return permitted.count(c.at("clauseId").get<std::string>()) != 0;
+                        }) && confirmExclusions(material, scope, checks);
+                        if (globallyExcluded) {
+                            exclusionQuotes.clear();
+                            appendExclusionEvidence(scope, checks);
+                        }
+                    }
+                }
+            }
+            if (globallyExcluded) {
                 decision.status = "not_minor";
                 decision.grade = nullptr;
                 decision.missing.clear();
@@ -752,6 +879,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics.update(stages);
             decision.diagnostics["inputBatches"] = std::move(inputBatches);
             decision.diagnostics["globalComparison"] = std::move(comparison);
+            decision.diagnostics["exclusionComparison"] = std::move(exclusionComparison);
             decision.diagnostics["validatedProposals"] = std::move(validatedProposals);
             decision.diagnostics["categoryExpansion"] = categoryExpansion;
             decision.diagnostics["modelInputClauseIds"] = allAllowed;
