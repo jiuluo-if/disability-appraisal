@@ -17,14 +17,17 @@ constexpr char imagePrompt[] =
 const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
     return reviewBatch ? "集中复核reviewRequests中的候选，优先解决validation指出的未成立条件。"
                     "依据原文核对医学语义和数值，选择全部必要条件成立的最高适用等级。"
+                    "relation标明direct、synonym、subtype、causal或contradiction，未知时填unknown。"
                     "已核实条件无需重复引用。其他已成立的候选放入additionalSelections并说明关系，"
                     "供程序全局比较。无法确认时填insufficient。" : evidenceDriven ?
                     "综合比较候选条例，选择本次损伤证据支持的最高适用等级。先核对部位、侧别、事件、因果及条件关系。"
                     "all要求全部成立，any要求任一成立。伤情由重到轻为重伤一级、重伤二级、轻伤一级、轻伤二级、轻微伤。"
                     "伤残一级最重，十级最轻。确认条例时status填grade。"
                     "state为satisfied或contradicted的条件已由程序核验，直接复用，checks无需重复。"
-                    "只对选中条例尚未解决的医学条件填写checks，包含conditionId、passageId、factIds、quote、rationale、unknownReason。"
-                    "facts的passageIds指向sourcePassages中的原文，quote逐字引用对应原文，factIds可为空。"
+                    "只对选中条例尚未解决的医学条件填写checks，包含conditionId、passageId、factIds、quote、rationale、relation。"
+                    "relation说明原文与条件的关系。direct直接记载，synonym同义，subtype医学下位类型，"
+                    "causal明确因果，contradiction明确矛盾，unknown未知，missing缺材料，conflict冲突。"
+                    "rationale简述医学对应依据。facts的passageIds指向原文，quote逐字引用，factIds可为空。"
                     "measurementPending表示数值待核，请定位包含部位、指标和实测值的连续原文，"
                     "在checks中给出quote及passageId，程序核算阈值。数值和时间阈值不得推断。"
                     "不同injuryId的事实不得拼接成同一损伤的因果或遗留后果。证据不足保留unknown。"
@@ -141,7 +144,8 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
         for (const auto& fid : check.at("factIds"))
             if (!fid.is_string() || !linkedFactForPassage(evidence, fid.get<std::string>(), passage, quote))
                 return false;
-        return !check.value("rationale", std::string{}).empty() && check.value("unknownReason", "") == "none";
+        return !check.value("rationale", std::string{}).empty() && !hasAny(check.value("relation", std::string{}), {"unknown", "missing", "conflict"}) &&
+               !check.value("relation", std::string{}).empty();
     };
     Json result = Json::array();
     std::map<std::string, size_t> positions;
@@ -430,15 +434,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         partitionForModel(allCandidates);
         bool categoryExpansion = false;
         bool requestExpansion = false;
-        auto expandCategories = [&] {
-            for (const auto& candidate : deferredCandidates)
+        const Strings gradeOrder = input.type == "injury"
+            ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
+            : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残", "六级伤残",
+                      "七级伤残", "八级伤残", "九级伤残", "十级伤残"};
+        auto gradeRank = [&](const std::string& grade) {
+            return std::find(gradeOrder.begin(), gradeOrder.end(), grade) - gradeOrder.begin();
+        };
+        auto expandCategories = [&](const Json& items) {
+            for (const auto& candidate : items)
                 appendUnique(allAllowed, candidate.at("clauseId").get<std::string>());
-            partitionForModel(deferredCandidates);
-            deferredCandidates = Json::array();
+            partitionForModel(items);
             categoryExpansion = true;
         };
-        if (batches.empty() && !deferredCandidates.empty())
-            expandCategories();
+        if (batches.empty() && !deferredCandidates.empty()) {
+            expandCategories(deferredCandidates);
+            deferredCandidates = Json::array();
+        }
         Decision baseDecision = decision;
         if (evidenceDriven) {
             baseDecision.grade = nullptr;
@@ -970,9 +982,24 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             }
             ++batchIndex;
-            if (evidenceDriven && !reviewBatch && batchIndex == batches.size() &&
-                (proposals.empty() || requestExpansion || !pendingReview.empty()) && !deferredCandidates.empty()) {
-                expandCategories();
+            if (evidenceDriven && !reviewBatch && batchIndex == batches.size() && !deferredCandidates.empty()) {
+                // A lower-grade proposal cannot settle the case while a more
+                // severe deferred clause still has a plausible retrieval hit.
+                auto bestRank = gradeOrder.size();
+                for (const auto& proposal : proposals)
+                    if (proposal.decision.grade.is_string())
+                        bestRank = std::min(bestRank, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
+                Json expand = Json::array(), remaining = Json::array();
+                for (const auto& candidate : deferredCandidates) {
+                    const auto rank = gradeRank(candidate.at("grade").get<std::string>());
+                    if (proposals.empty() || requestExpansion || !pendingReview.empty() || size_t(rank) < bestRank)
+                        expand.push_back(candidate);
+                    else
+                        remaining.push_back(candidate);
+                }
+                deferredCandidates = std::move(remaining);
+                if (!expand.empty())
+                    expandCategories(expand);
             }
             if (evidenceDriven && batchIndex == batches.size() && reviewStart == std::numeric_limits<size_t>::max() &&
                 !pendingReview.empty()) {
@@ -1076,12 +1103,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         }
                         return entity;
                     };
-                    const Strings order = input.type == "injury"
-                        ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
-                        : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残", "六级伤残",
-                                  "七级伤残", "八级伤残", "九级伤残", "十级伤残"};
                     auto rank = [&](const ValidatedProposal& p) {
-                        return std::find(order.begin(), order.end(), p.decision.grade.get<std::string>()) - order.begin();
+                        return gradeRank(p.decision.grade.get<std::string>());
                     };
                     const auto entity = singleEntity(*found);
                     if (!entity.empty())
@@ -1153,6 +1176,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         "全局复核是否不构成轻微伤。根据全部原文和候选条例判断真实损伤及医学适用范围。"
                         "仅在所有合理适用的条例均有明确排除依据时填not_minor，clauseId填null。"
                         "checks仅列exclusionCandidates中足以排除相关条例的条件及逐字原文。"
+                        "明确反证的relation填contradiction，未知条件填unknown。"
                         "已contradicted且有事实编号的条件仅填conditionId和status，引用字段留空。"
                         "若其他候选仍可能适用、证据不足或冲突，填insufficient或review。"
                         "无关条例无需逐条排除。additionalSelections填[]。", context.dump(), ids, grades, true);

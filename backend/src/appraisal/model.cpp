@@ -353,10 +353,10 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             check["properties"]["passageId"] = OrderedJson(str(100));
             check["properties"]["factIds"] = OrderedJson(array(str(24), 12));
             check["properties"]["rationale"] = OrderedJson(str(100));
-            check["properties"]["unknownReason"] = OrderedJson(enumeration(
-                {"none", "not_extracted", "semantic_pending", "missing_material", "conflict"}));
+            check["properties"]["relation"] = OrderedJson(enumeration(
+                {"direct", "synonym", "subtype", "causal", "contradiction", "unknown", "missing", "conflict"}));
             check["required"] = OrderedJson{"conditionId", "status", "quote", "passageId", "factIds",
-                                            "rationale", "unknownReason"};
+                                            "rationale", "relation"};
         }
         spec["properties"]["reason"]["maxLength"] = 120;
         spec["properties"]["status"] = OrderedJson{{"enum", {"grade", "not_minor", "insufficient", "review"}}};

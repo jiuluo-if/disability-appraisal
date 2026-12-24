@@ -52,6 +52,39 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        const auto& standard = catalog("disability");
+        std::vector<Source> sources{{"description", normalize("左眼睑严重畸形。左眼盲目3级。右眼盲目3级。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        for (size_t i = 0; i < material.passages.size(); ++i) {
+            Fact f{};
+            f.id = "F" + std::to_string(i + 1); f.field = "clinical_finding";
+            f.evidence = material.passages[i].text; f.value = f.evidence; f.source = "description";
+            f.event = "E1"; f.eligible = true; f.certainty = "reported";
+            f.injuryEntity = "I" + std::to_string(i + 1);
+            f.refs = Json::array({{{"passageId", material.passages[i].id()}}});
+            evidence.facts.push_back(f);
+        }
+        auto check = [&](size_t eye) {
+            Json checks = Json::array();
+            for (const auto& [condition, passage] : std::vector<std::pair<std::string, size_t>>{
+                     {"5.7.2.8:0", 0}, {"5.7.2.8:3", eye}})
+                checks.push_back({{"conditionId", condition}, {"status", "satisfied"},
+                    {"passageId", material.passages[passage].id()}, {"quote", material.passages[passage].text},
+                    {"factIds", Json::array({evidence.facts[passage].id})}, {"rationale", "核对同眼"},
+                    {"relation", "synonym"}});
+            auto trial = evidence;
+            auto decision = confirmModelClause(standard, material, trial, "5.7.2.8", checks, true);
+            if (eye == 1 && decision.status != "preliminary")
+                std::cerr << decision.diagnostics.dump() << '\n';
+            return decision.status == "preliminary";
+        };
+        if (!check(1) || check(2)) {
+            std::cerr << "Explicit same-organ relations must retain laterality\n";
+            ++failures;
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("既往左膝骨折。此次右膝挫伤。")}};
         Material material(sources, "");
@@ -77,6 +110,10 @@ int main(int argc, char** argv) {
         examination.id = "F2"; examination.evidence = "左膝骨折后活动受限";
         examination.refs = Json::array({{{"passageId", "image-1@0"}}});
         evidence.facts = {diagnosis, examination};
+        if (linkedFactForPassage(evidence, "F1", "description@0", "右眼挫伤")) {
+            std::cerr << "A shared passage cannot support an unrelated quotation\n";
+            ++failures;
+        }
         if (!linkedFactForPassage(evidence, "F1", "image-1@0", "左膝骨折后活动受限")) {
             std::cerr << "A linked injury may reference another report\n";
             ++failures;
@@ -128,7 +165,7 @@ int main(int argc, char** argv) {
             for (const auto* id : {"5.6.4.b:0", "5.6.4.b:1"})
                 checks.push_back({{"status", "satisfied"}, {"quote", quote}, {"conditionId", id},
                     {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
-                    {"rationale", "骨折及处数"}, {"unknownReason", "none"}});
+                    {"rationale", "骨折及处数"}, {"relation", "synonym"}});
             if ((confirmModelClause(standard, material, evidence, "5.6.4.b", checks, true).status == "preliminary") != expected) {
                 std::cerr << "Explicit fracture counts must be verified before grading\n";
                 ++failures;
@@ -162,7 +199,7 @@ int main(int argc, char** argv) {
             Evidence evidence;
             Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
                 {"conditionId", "5.9.4.d:0"}, {"passageId", material.passages.front().id()},
-                {"factIds", Json::array()}, {"rationale", "核对骨折部位"}, {"unknownReason", "none"}}});
+                {"factIds", Json::array()}, {"rationale", "核对骨折部位"}, {"relation", "synonym"}}});
             if ((confirmModelClause(standard, material, evidence, "5.9.4.d", checks, true).status == "preliminary") != expected) {
                 std::cerr << "Fracture evidence must establish the required anatomical site\n";
                 ++failures;
@@ -219,7 +256,7 @@ int main(int argc, char** argv) {
             Evidence evidence;
             Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
                 {"conditionId", "5.9.3.e:1"}, {"passageId", material.passages.front().id()},
-                {"factIds", Json::array()}, {"rationale", "骨折处数"}, {"unknownReason", "none"}}});
+                {"factIds", Json::array()}, {"rationale", "骨折处数"}, {"relation", "synonym"}}});
             const bool accepted = confirmModelClause(standard, material, evidence, "5.9.3.e", checks, true).status == "preliminary";
             if (accepted != expected) {
                 std::cerr << "Explicit count threshold must be checked against the quotation\n";
@@ -259,6 +296,16 @@ int main(int argc, char** argv) {
     check("injury", "本次外伤后检查未见外伤性脑脓肿。", "5.1.2.j", false);
     check("injury", "本次外伤后疑似外伤性脑脓肿。", "5.1.2.j", false);
     check("injury", "本次检查无外伤性脑脓肿。", "5.1.2.j", false);
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次病历未记载外伤性脑脓肿。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        if (checkClause(standard, "5.1.2.j", material, evidence).has_value()) {
+            std::cerr << "Missing documentation must remain unknown, not a clinical exclusion\n";
+            ++failures;
+        }
+    }
     check("injury", "本次检查左眼球钝挫伤。", "5.2.5.e", true);
     check("injury", "本次检查左下睑下方至左唇角见瘢痕，长6.8cm。", "5.2.3.a", true);
     check("injury", "本次检查腹部见长13.7cm的手术创口。", "5.11.3.b", false);
@@ -285,7 +332,7 @@ int main(int argc, char** argv) {
         auto checks = Json::array({{{"status", "satisfied"}, {"quote", "颅内感染形成脓腔"},
                                    {"conditionId", "5.1.2.j:0"}, {"passageId", material.passages.front().id()},
                                    {"factIds", Json::array()}, {"rationale", "模型判定该描述支持条件"},
-                                   {"unknownReason", "none"}}});
+                                   {"relation", "synonym"}}});
         const bool accepted = confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status == "preliminary";
         checks[0]["passageId"] = "description@999";
         const bool rejected = confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status != "preliminary";
@@ -302,7 +349,7 @@ int main(int argc, char** argv) {
         auto evidence = verify(material, sources, Json::array(), true, &standard);
         auto checks = Json::array({{{"status", "satisfied"}, {"quote", "左耳鼓膜穿孔"},
             {"conditionId", "5.3.5.a:0"}, {"passageId", material.passages.front().id()},
-            {"factIds", Json::array()}, {"rationale", "外伤后发现"}, {"unknownReason", "none"}}});
+            {"factIds", Json::array()}, {"rationale", "外伤后发现"}, {"relation", "synonym"}}});
         if (confirmModelClause(standard, material, evidence, "5.3.5.a", checks, true).status == "preliminary") {
             std::cerr << "Temporal sequence must not establish traumatic causation\n";
             ++failures;
@@ -316,7 +363,7 @@ int main(int argc, char** argv) {
             auto evidence = verify(material, sources, Json::array(), true, &standard);
             auto checks = Json::array({{{"status", "satisfied"}, {"quote", material.passages.front().text},
                 {"conditionId", "5.3.4.c:0"}, {"passageId", material.passages.front().id()},
-                {"factIds", Json::array()}, {"rationale", "单耳听力阈值"}, {"unknownReason", "none"}}});
+                {"factIds", Json::array()}, {"rationale", "单耳听力阈值"}, {"relation", "synonym"}}});
             return confirmModelClause(standard, material, evidence, "5.3.4.c", checks, true).status == "preliminary";
         };
         if (!hearingThreshold("左耳听力阈值45dBHL。") || hearingThreshold("左耳听力阈值35dBHL。") ||
@@ -448,7 +495,7 @@ int main(int argc, char** argv) {
         auto evidence = verify(material, sources, Json::array(), true, &standard);
         auto checks = Json::array({{{"status", "satisfied"}, {"quote", "右膝软组织挫伤"},
             {"conditionId", "5.2.5.e:0"}, {"passageId", material.passages.front().id()},
-            {"factIds", Json::array()}, {"rationale", "支持条款"}, {"unknownReason", "none"}}});
+            {"factIds", Json::array()}, {"rationale", "支持条款"}, {"relation", "synonym"}}});
         if (confirmModelClause(standard, material, evidence, "5.2.5.e", checks, true).status == "preliminary") {
             std::cerr << "An authentic quote from a different anatomical region must not satisfy the condition\n";
             ++failures;
@@ -463,7 +510,7 @@ int main(int argc, char** argv) {
                 {{"op", "condition"}, {"conditionId", "C:1"}, {"locked", false}}
             })}}}}});
         Json checks = Json::array({{{"conditionId", "C:0"}, {"status", "contradicted"},
-            {"unknownReason", "none"}, {"rationale", "对应部位检查正常"}, {"quote", "右膝活动正常"},
+            {"relation", "contradiction"}, {"rationale", "对应部位检查正常"}, {"quote", "右膝活动正常"},
             {"passageId", material.passages.front().id()}}});
         if (confirmExclusions(material, candidates, checks)) {
             std::cerr << "Unknown alternative incorrectly excluded\n";
@@ -523,7 +570,7 @@ int main(int argc, char** argv) {
             {"op", "condition"}, {"conditionId", "E:0"}, {"text", "左眼球损伤"}, {"locked", false}
         }}}});
         Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "contradicted"},
-            {"unknownReason", "none"}, {"rationale", "查体正常"}, {"quote", "右膝活动正常"},
+            {"relation", "contradiction"}, {"rationale", "查体正常"}, {"quote", "右膝活动正常"},
             {"passageId", material.passages.front().id()}}});
         if (confirmExclusions(material, candidates, checks)) {
             std::cerr << "An authentic unrelated-site quote must not exclude a clause\n";
@@ -537,7 +584,7 @@ int main(int argc, char** argv) {
         auto evidence = verify(material, sources, Json::array(), true, &standard);
         auto checks = Json::array({{{"status", "satisfied"}, {"quote", "左耳鼓膜穿孔"},
             {"conditionId", "5.3.5.a:0"}, {"passageId", material.passages.front().id()},
-            {"factIds", Json::array()}, {"rationale", "鼓膜穿孔"}, {"unknownReason", "none"}}});
+            {"factIds", Json::array()}, {"rationale", "鼓膜穿孔"}, {"relation", "synonym"}}});
         if (confirmModelClause(standard, material, evidence, "5.3.5.a", checks, true).status == "preliminary") {
             std::cerr << "A perforation without trauma evidence must not establish traumatic perforation\n";
             ++failures;
@@ -552,7 +599,7 @@ int main(int argc, char** argv) {
             Evidence evidence;
             Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
                 {"conditionId", "5.12.4.i:2"}, {"passageId", material.passages.front().id()},
-                {"factIds", Json::array()}, {"rationale", "核对条件"}, {"unknownReason", "none"}}});
+                {"factIds", Json::array()}, {"rationale", "核对条件"}, {"relation", "synonym"}}});
             const bool accepted = confirmModelClause(standard, material, evidence, "5.12.4.i", checks, true).status == "preliminary";
             if (accepted != expected) {
                 std::cerr << "Unrelated quotations cannot establish medical conditions\n";
@@ -569,7 +616,7 @@ int main(int argc, char** argv) {
             Evidence evidence;
             Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
                 {"conditionId", "5.1.4.d:0"}, {"passageId", material.passages.front().id()},
-                {"factIds", Json::array()}, {"rationale", "核对损伤性质"}, {"unknownReason", "none"}}});
+                {"factIds", Json::array()}, {"rationale", "核对损伤性质"}, {"relation", "synonym"}}});
             const bool accepted = confirmModelClause(standard, material, evidence, "5.1.4.d", checks, true).status == "preliminary";
             if (accepted != expected) {
                 std::cerr << "A different injury type cannot establish the condition\n";
@@ -588,7 +635,7 @@ int main(int argc, char** argv) {
             Evidence evidence;
             Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
                 {"conditionId", "5.2.2.h:0"}, {"passageId", material.passages.front().id()},
-                {"factIds", Json::array()}, {"rationale", "眼球内陷测量"}, {"unknownReason", "none"}}});
+                {"factIds", Json::array()}, {"rationale", "眼球内陷测量"}, {"relation", "synonym"}}});
             const bool accepted = confirmModelClause(standard, material, evidence, "5.2.2.h", checks, true).status == "preliminary";
             const bool recorded = std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& f) {
                 return f.field == "orbital_enophthalmos_cm" && f.number && f.unit == "cm" && !f.parents.empty();
@@ -606,7 +653,7 @@ int main(int argc, char** argv) {
             {"op", "condition"}, {"conditionId", "E:0"}, {"text", "左眼球损伤"}, {"locked", false}
         }}}});
         Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "contradicted"},
-            {"unknownReason", "none"}, {"rationale", "排除损伤"}, {"quote", "左眼球损伤"},
+            {"relation", "contradiction"}, {"rationale", "排除损伤"}, {"quote", "左眼球损伤"},
             {"passageId", material.passages.front().id()}}});
         if (confirmExclusions(material, candidates, checks)) {
             std::cerr << "A positive finding cannot prove exclusion\n";
@@ -729,6 +776,21 @@ int main(int argc, char** argv) {
         if (candidates.empty() || std::find(ids.begin(), ids.end(), "5.1.2.j") == ids.end() ||
             std::find(ids.begin(), ids.end(), "5.2.5.e") == ids.end()) {
             std::cerr << "Independent clause retrieval failed\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次外伤后检查明确外伤性脑脓肿。另见眼部挫伤。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        const auto hits = standard.searchEvidence(sources.front().text, 1, evidence.facts);
+        const auto& clauses = standard.document.at("clauses");
+        auto found = [&](const std::string& id) {
+            return std::any_of(hits.begin(), hits.end(), [&](size_t i) { return clauses.at(i).at("id") == id; });
+        };
+        if (!found("5.1.2.j") || !found("5.2.5.e")) {
+            std::cerr << "Structured retrieval must preserve distinct supported injuries beyond the lexical limit\n";
             ++failures;
         }
     }

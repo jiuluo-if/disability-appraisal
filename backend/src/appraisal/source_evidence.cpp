@@ -15,7 +15,10 @@ bool linkedFactForPassage(const Evidence& evidence, const std::string& factId, c
             return ref.value("passageId", std::string{}) == passageId;
         });
     };
-    if (inPassage(*fact))
+    // Sharing a passage does not establish that the fact supports the quoted
+    // observation. Require an overlapping finding before accepting its link.
+    if (fact->eligible && inPassage(*fact) && !quote.empty() && !fact->evidence.empty() &&
+        (contains(fact->evidence, quote) || contains(quote, fact->evidence)))
         return true;
     if (!fact->eligible || fact->injuryEntity.empty() || fact->event.empty() || fact->event.front() == 'U' || quote.empty())
         return false;

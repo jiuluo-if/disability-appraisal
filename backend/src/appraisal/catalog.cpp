@@ -288,8 +288,9 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
     const auto lexical = search(text, clauses.size(), {}, false);
     for (size_t i = 0; i < lexical.size(); ++i)
         scores[lexical[i]] = 2.0 / (1.0 + i);
-    // Count each field once per clause so repeated reports do not inflate rank.
-    std::map<size_t, std::map<std::string, double>> support;
+    // Score fields within one injury. Unlinked observations stay independent
+    // until their relationship has been established by the evidence layer.
+    std::map<size_t, std::map<std::string, std::map<std::string, double>>> support;
     std::set<size_t> strong;
     std::set<size_t> anchored;
     // A finding can retrieve its measurement condition before the area or
@@ -320,24 +321,36 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
             if (affinity >= 4 && fact.eligible)
                 strong.insert(i);
             const double weight = fact.eligible ? 1.0 : 0.6;
-            auto& saved = support[i][fact.field];
+            const auto entity = fact.injuryEntity.empty() ? "quote:" + fact.source + ":" + fact.evidence
+                                                          : "injury:" + fact.injuryEntity;
+            auto& saved = support[i][entity][fact.field];
             saved = std::max(saved, affinity * weight);
         }
     }
-    for (const auto& [i, fields] : support)
-        for (const auto& [field, score] : fields)
-            scores[i] += score;
+    for (const auto& [i, entities] : support) {
+        double best = 0;
+        for (const auto& [entity, fields] : entities) {
+            double score = 0;
+            for (const auto& [field, affinity] : fields)
+                score += affinity;
+            best = std::max(best, score);
+        }
+        scores[i] += best;
+    }
     std::vector<size_t> ranked;
     for (size_t i = 0; i < scores.size(); ++i)
         if (scores[i] > 0)
             ranked.push_back(i);
     std::stable_sort(ranked.begin(), ranked.end(), [&](size_t a, size_t b) { return scores[a] > scores[b]; });
-    // Retain strong structured matches beyond the lexical limit for recall.
-    size_t keep = std::min(limit, ranked.size());
-    while (keep < ranked.size() && scores[ranked[keep]] >= 6.0 && strong.count(ranked[keep]))
-        ++keep;
-    ranked.resize(keep);
-    return ranked;
+    // A lexical-only result can sit between two structured matches. Inspect
+    // the whole tail so it cannot hide a supported clause behind that result.
+    std::vector<size_t> retained;
+    for (size_t rank = 0; rank < ranked.size(); ++rank) {
+        const auto i = ranked[rank];
+        if (rank < limit || (scores[i] >= 4.0 && strong.count(i)))
+            retained.push_back(i);
+    }
+    return retained;
 }
 
 std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const std::vector<Fact>& facts,
