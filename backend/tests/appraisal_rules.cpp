@@ -605,6 +605,19 @@ int main(int argc, char** argv) {
             std::cerr << "Identical localized diagnoses should link across reports\n";
             ++failures;
         }
+        Fact structured = b;
+        structured.value = "左桡骨远端粉碎性骨折";
+        structured.evidence = "影像提示左桡骨远端粉碎性骨折";
+        a.attributes = {{"anatomy", "左桡骨远端"}, {"injury", "骨折"}};
+        structured.attributes = a.attributes;
+        Evidence structuredLinks;
+        structuredLinks.facts = {a, structured};
+        mergeClinicalFindings(structuredLinks);
+        if (structuredLinks.facts[0].injuryEntity != structuredLinks.facts[1].injuryEntity) {
+            std::cerr << "Matching explicit injury dimensions should link across reports\n";
+            ++failures;
+        }
+        a.attributes = Json::object();
         Fact c = a;
         c.id = "F3"; c.injuryEntity = "description:0:I2"; c.evidence = "另记左桡骨远端骨折";
         Evidence ambiguous;

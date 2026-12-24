@@ -286,42 +286,98 @@ void mergeClinicalFindings(Evidence& evidence) {
                 prior->auxiliary[attr.key()] = attr.value();
     }
     evidence.facts = std::move(merged);
-    // Reports may describe the same localized injury in different sentences.
-    // Link only an identical, explicitly quoted diagnosis in the same event
-    // and on the same side. Ambiguous entities within a batch stay separate.
-    using InjuryKey = std::tuple<std::string, std::string, std::string>;
-    std::map<InjuryKey, std::vector<const Fact*>> diagnoses;
+    // Link reports only through a unique, explicit injury signature in the
+    // same event. Different entities in one extraction batch remain ambiguous.
+    struct Signature {
+        std::set<std::string> events, sites, injuries, sides;
+        std::set<std::string> siteAttributes, injuryAttributes;
+        std::set<std::string> diagnoses;
+    };
+    std::map<std::string, Signature> signatures;
     for (const auto& f : evidence.facts) {
-        if (!f.eligible || f.injuryEntity.empty() || f.event.empty() || f.event.front() == 'U' ||
-            (f.field != "diagnosis" && f.field != "imaging_finding") || !f.value.is_string())
+        if (!f.eligible || f.injuryEntity.empty() || f.event.empty() || f.event.front() == 'U')
             continue;
-        const auto finding = normalize(f.value.get<std::string>());
-        if (!contains(f.evidence, finding) ||
-            !hasAny(finding, {"左", "右"}) || (contains(finding, "左") && contains(finding, "右")) ||
-            !hasAny(finding, {"眼眶", "眶壁", "桡骨", "尺骨", "肱骨", "股骨", "胫骨", "腓骨", "锁骨", "肩胛骨",
-                              "眼球", "肾", "肺", "肝", "耳", "髋", "膝", "踝", "腕", "肘"}) ||
-            !hasAny(finding, {"远端", "近端", "中段", "下壁", "内壁", "外壁", "上壁", "眶底", "骨干", "髁", "颈部"}) ||
-            !hasAny(finding, {"骨折", "破裂", "穿孔", "脱位", "断裂", "挫伤", "撕裂"}))
-            continue;
-        diagnoses[{f.event, finding, contains(finding, "左") ? "left" : "right"}].push_back(&f);
+        auto& sig = signatures[canonicalEntity(f.injuryEntity)];
+        sig.events.insert(f.event);
+        auto addSite = [&](std::string site, std::set<std::string>& sites) {
+            site = normalize(site);
+            if (contains(site, "左") && !contains(site, "右")) sig.sides.insert("left");
+            if (contains(site, "右") && !contains(site, "左")) sig.sides.insert("right");
+            for (const auto* side : {"左侧", "右侧", "左", "右"}) {
+                const auto at = site.find(side);
+                if (at == 0) { site.erase(0, std::string(side).size()); break; }
+            }
+            if (length16(site) >= 2)
+                sites.insert(site);
+        };
+        if (f.side == "left" || f.side == "左侧" || f.side == "左") sig.sides.insert("left");
+        if (f.side == "right" || f.side == "右侧" || f.side == "右") sig.sides.insert("right");
+        if (f.attributes.contains("anatomy") && f.attributes.at("anatomy").is_string())
+            addSite(f.attributes.at("anatomy").get<std::string>(), sig.siteAttributes);
+        if (f.field == "anatomical_site" && f.value.is_string())
+            addSite(f.value.get<std::string>(), sig.sites);
+        if (f.attributes.contains("injury") && f.attributes.at("injury").is_string())
+            sig.injuryAttributes.insert(normalize(f.attributes.at("injury").get<std::string>()));
+        if (f.field == "injury_type" && f.value.is_string())
+            sig.injuries.insert(normalize(f.value.get<std::string>()));
+        if ((f.field == "diagnosis" || f.field == "imaging_finding") && f.value.is_string()) {
+            auto finding = normalize(f.value.get<std::string>());
+            // Exact localized diagnoses remain a fallback when dimensions were
+            // not extracted. Require side, subregion and injury nature.
+            if (contains(f.evidence, finding) && hasAny(finding, {"左", "右"}) &&
+                !(contains(finding, "左") && contains(finding, "右")) &&
+                hasAny(finding, {"远端", "近端", "中段", "下壁", "内壁", "外壁", "上壁", "眶底", "骨干", "髁", "颈部"}) &&
+                hasAny(finding, {"骨折", "破裂", "穿孔", "脱位", "断裂", "挫伤", "撕裂"}))
+                sig.diagnoses.insert(finding);
+        }
     }
-    for (const auto& [key, observations] : diagnoses) {
+    using InjuryKey = std::tuple<std::string, std::string, std::string>;
+    std::map<InjuryKey, std::vector<std::string>> matchesBySignature;
+    for (const auto& [entity, sig] : signatures) {
+        if (sig.events.size() != 1 || sig.sides.size() > 1)
+            continue;
+        const auto& event = *sig.events.begin();
+        const auto& sites = sig.siteAttributes.empty() ? sig.sites : sig.siteAttributes;
+        const auto& injuries = sig.injuryAttributes.empty() ? sig.injuries : sig.injuryAttributes;
+        if (sites.size() == 1 && injuries.size() == 1 && sig.sides.size() == 1)
+            matchesBySignature[{event, *sig.sides.begin() + ":" + *sites.begin(), *injuries.begin()}].push_back(entity);
+        for (const auto& finding : sig.diagnoses)
+            matchesBySignature[{event, "diagnosis", finding}].push_back(entity);
+    }
+    std::map<std::string, std::set<std::string>> rootBatches;
+    for (const auto& [entity, sig] : signatures) {
+        (void)sig;
+        rootBatches[entity].insert(entity.substr(0, entity.rfind(':')));
+    }
+    for (const auto& [key, entities] : matchesBySignature) {
+        (void)key;
         std::map<std::string, std::string> batches;
-        std::set<std::string> sources;
         bool ambiguous = false;
-        for (const auto* f : observations) {
-            const auto entity = canonicalEntity(f->injuryEntity);
-            const auto batch = entity.substr(0, entity.rfind(':'));
+        for (const auto& raw : entities) {
+            const auto entity = canonicalEntity(raw);
+            const auto batch = raw.substr(0, raw.rfind(':'));
             auto [it, inserted] = batches.emplace(batch, entity);
             ambiguous |= !inserted && it->second != entity;
-            sources.insert(f->source);
         }
-        if (ambiguous || sources.size() < 2 || batches.size() < 2)
+        if (ambiguous || batches.size() < 2)
             continue;
-        const auto anchor = batches.begin()->second;
-        for (const auto& [batch, entity] : batches)
+        std::set<std::string> roots;
+        for (const auto& [batch, entity] : batches) {
+            (void)batch;
+            roots.insert(canonicalEntity(entity));
+        }
+        std::set<std::string> combined;
+        for (const auto& root : roots)
+            for (const auto& batch : rootBatches[root])
+                if (!combined.insert(batch).second)
+                    ambiguous = true;
+        if (ambiguous)
+            continue;
+        const auto anchor = *roots.begin();
+        for (const auto& entity : roots)
             if (entity != anchor)
                 entityAliases[entity] = anchor;
+        rootBatches[anchor] = std::move(combined);
     }
     auto replace = [&](Strings ids) {
         Strings result;
