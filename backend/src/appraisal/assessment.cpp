@@ -757,10 +757,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             if (evidenceDriven) {
                 Json scopedExclusions = answer.at("status") == "not_minor"
                     ? exclusionScope(candidates, answer.at("checks")) : Json::array();
-                const bool excluded = input.type == "injury" && answer.at("status") == "not_minor" &&
+                const bool exclusionProposed = input.type == "injury" && answer.at("status") == "not_minor" &&
                     exclusionCitationsValid(answer.at("checks")) &&
-                    selected.is_null() && !scopedExclusions.empty() && confirmExclusions(material, scopedExclusions, answer.at("checks"));
-                if (excluded) {
+                    selected.is_null() && !scopedExclusions.empty();
+                const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, answer.at("checks"));
+                if (exclusionProposed) {
                     for (const auto& candidate : scopedExclusions)
                         exclusionCandidates.push_back(candidate);
                     for (const auto& check : answer.at("checks")) {
@@ -954,6 +955,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         summaries.push_back({{"clauseId", candidate.at("clauseId")}, {"grade", candidate.at("grade")},
                                              {"text", candidate.at("text")}});
                     }
+                // Rebuild the scope globally, including partially supported
+                // alternatives from batches that did not propose exclusion.
+                auto globalScope = exclusionScope(allCandidates, exclusionChecks);
+                if (globalScope.empty())
+                    globallyExcluded = false;
                 OrderedJson passages = OrderedJson::array();
                 for (const auto& p : material.passages)
                     if (material.inScope(p))
@@ -974,7 +980,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                      {"passageIds", refs}, {"dimensions", OrderedJson(dimensions)}});
                 }
                 Strings ids, grades;
-                for (const auto& candidate : exclusionCandidates) {
+                for (const auto& candidate : globalScope) {
                     ids.push_back(candidate.at("clauseId").get<std::string>());
                     scoped.push_back(OrderedJson(compactClause(candidate)));
                 }
@@ -982,7 +988,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                        {"exclusionCandidates", scoped}, {"sourcePassages", passages}, {"facts", facts},
                                        {"priorChecks", OrderedJson(exclusionChecks)}};
                 globallyExcluded = false;
-                if (model.tokenCount(context.dump()) <= 11500) {
+                if (!ids.empty() && model.tokenCount(context.dump()) <= 11500) {
                     try {
                         exclusionComparison = model.complete(Stage::Reference,
                         "全局复核是否不构成轻微伤。根据全部原文和候选条例判断真实损伤及医学适用范围。"

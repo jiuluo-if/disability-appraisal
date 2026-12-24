@@ -279,6 +279,16 @@ int main(int argc, char** argv) {
             std::cerr << "Unrelated clauses must not require exclusion checks\n";
             ++failures;
         }
+        candidates[1]["logic"] = {{"op", "all"}, {"children", Json::array({
+            {{"op", "condition"}, {"conditionId", "B:0"}, {"locked", true},
+             {"state", "satisfied"}, {"factIds", Json::array({"F1"})}},
+            {{"op", "condition"}, {"conditionId", "B:1"}, {"locked", false}, {"state", "semantic_pending"}}
+        })}};
+        if (exclusionScope(candidates, checks).size() != 2) {
+            std::cerr << "Partially supported alternatives must remain in exclusion review\n";
+            ++failures;
+        }
+        candidates[1]["logic"] = {{"conditionId", "B:0"}, {"state", "semantic_pending"}};
         candidates[1]["logic"]["state"] = "satisfied";
         candidates[1]["logic"]["locked"] = true;
         candidates[1]["logic"]["factIds"] = Json::array({"F1"});

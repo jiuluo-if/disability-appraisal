@@ -1078,6 +1078,7 @@ Json exclusionScope(const Json& candidates, const Json& checks) {
     if (!checks.is_array() || checks.empty())
         return scoped;
     std::map<std::string, size_t> owners;
+    std::set<size_t> selected;
     std::function<bool(const Json&)> proven = [&](const Json& node) {
         if (node.contains("children")) {
             const auto& children = node.at("children");
@@ -1092,6 +1093,16 @@ Json exclusionScope(const Json& candidates, const Json& checks) {
         const auto& logic = candidates[i].at("logic");
         if (proven(logic))
             return scoped;
+        // A partially supported alternative remains relevant even if the model
+        // omitted it from its proposed exclusions.
+        std::function<bool(const Json&)> supported = [&](const Json& node) {
+            if (node.contains("children"))
+                return std::any_of(node.at("children").begin(), node.at("children").end(), supported);
+            return node.value("locked", false) && node.value("state", "") == "satisfied" &&
+                   node.contains("factIds") && !node.at("factIds").empty();
+        };
+        if (supported(logic))
+            selected.insert(i);
         std::function<void(const Json&)> index = [&](const Json& node) {
             if (node.contains("children"))
                 for (const auto& child : node.at("children"))
@@ -1101,7 +1112,6 @@ Json exclusionScope(const Json& candidates, const Json& checks) {
         };
         index(logic);
     }
-    std::set<size_t> selected;
     for (const auto& check : checks) {
         if (!check.contains("conditionId") || !check.at("conditionId").is_string())
             return Json::array();
