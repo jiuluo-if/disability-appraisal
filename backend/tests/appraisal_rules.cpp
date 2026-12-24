@@ -172,22 +172,19 @@ int main(int argc, char** argv) {
         Evidence evidence;
         Fact fact{};
         fact.id = "F1";
-        fact.field = "clinical_finding";
-        fact.value = "外伤性脑脓肿";
+        fact.field = "other";
+        fact.value = "finding-001";
         fact.evidence = "神经系统感染灶";
         fact.source = "description";
         fact.event = "E1";
         fact.certainty = "reported";
         fact.eligible = true;
+        fact.attributes["injury"] = "外伤性脑脓肿";
         evidence.facts.push_back(fact);
-        const auto directMatches = standard.search("本次事故后", 20, {fact});
         Strings ids;
         const auto candidates = evidenceCandidates(standard, material, evidence, ids);
         if (std::find(ids.begin(), ids.end(), "5.1.2.j") == ids.end()) {
-            std::cerr << "Structured clinical facts must retrieve matching conditions without lexical overlap: ";
-            for (const auto i : directMatches)
-                std::cerr << standard.document.at("clauses")[i].at("id").get<std::string>() << ',';
-            std::cerr << '\n';
+            std::cerr << "Verified injury dimensions must retrieve matching conditions without source overlap\n";
             ++failures;
         }
     }
