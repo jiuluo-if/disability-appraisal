@@ -318,13 +318,28 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     for (const auto& child : node.at("children"))
                         collectIds(child);
             };
-            for (const auto& candidate : candidates)
+            std::set<std::string> relevantFields;
+            bool broadEvidence = false;
+            for (const auto& candidate : candidates) {
+                const auto id = candidate.at("clauseId").get<std::string>();
                 collectIds(candidate.at("logic"));
+                auto clause = std::find_if(standard.document.at("clauses").begin(),
+                                           standard.document.at("clauses").end(),
+                                           [&](const Json& item) { return item.at("id") == id; });
+                if (clause == standard.document.at("clauses").end()) {
+                    broadEvidence = true;
+                    continue;
+                }
+                auto fields = logicFields(clause->at("conditionLogic").at("logic"));
+                broadEvidence |= fields.empty() || candidate.value("reviewOnly", false);
+                relevantFields.insert(fields.begin(), fields.end());
+            }
             OrderedJson facts = OrderedJson::array();
             for (const auto& f : evidence.facts)
                 if ((f.eligible || (evidenceDriven && (f.certainty == "conflicted" || f.certainty == "uncertain" ||
                                                         f.certainty == "excluded"))) &&
-                    (evidenceDriven || length16(scoped) > 4000 || relevantIds.count(f.id)) &&
+                    (evidenceDriven ? broadEvidence || relevantIds.count(f.id) || relevantFields.count(f.field)
+                                    : length16(scoped) > 4000 || relevantIds.count(f.id)) &&
                     (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
                     OrderedJson item = {{"id", f.id}, {"evidence", f.evidence}};
                     if (evidenceDriven) {
