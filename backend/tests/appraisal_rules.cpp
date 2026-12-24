@@ -321,6 +321,23 @@ int main(int argc, char** argv) {
     {
         const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"盆腔内异物存留", true}, {"坐于地面上", false}}) {
+            std::vector<Source> sources{{"description", normalize(quote + "。")}};
+            Material material(sources, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
+                {"conditionId", "5.12.4.i:2"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "核对条件"}, {"unknownReason", "none"}}});
+            const bool accepted = confirmModelClause(standard, material, evidence, "5.12.4.i", checks, true).status == "preliminary";
+            if (accepted != expected) {
+                std::cerr << "Unrelated quotations cannot establish medical conditions\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                  {"颅骨骨折", true}, {"颅骨挫伤", false}}) {
             std::vector<Source> sources{{"description", normalize(quote + "。")}};
             Material material(sources, "");

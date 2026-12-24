@@ -60,6 +60,54 @@ Json compactClauses(const Json& candidates) {
     return result;
 }
 
+Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const Json& checks,
+                            const Material& material, const Evidence& evidence) {
+    std::set<std::string> unresolved;
+    std::function<void(const Json&)> collect = [&](const Json& node) {
+        if (node.contains("children")) {
+            for (const auto& child : node.at("children"))
+                collect(child);
+        } else if (node.contains("conditionId") && node.value("state", "") != "satisfied" &&
+                   node.value("state", "") != "contradicted")
+            unresolved.insert(node.at("conditionId").get<std::string>());
+    };
+    for (const auto& candidate : candidates)
+        if (candidate.at("clauseId") == id)
+            collect(candidate.at("logic"));
+    auto grounded = [&](const Json& check) {
+        const auto passage = check.value("passageId", std::string{});
+        const auto quote = normalize(check.value("quote", std::string{}));
+        if (quote.empty() || !std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                return p.id() == passage && material.inScope(p) && contains(p.text, quote);
+            }))
+            return false;
+        for (const auto& fid : check.at("factIds"))
+            if (!std::any_of(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
+                    return f.id == fid && std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+                        return ref.value("passageId", std::string{}) == passage;
+                    });
+                }))
+                return false;
+        return !check.value("rationale", std::string{}).empty() && check.value("unknownReason", "") == "none";
+    };
+    Json result = Json::array();
+    std::map<std::string, size_t> positions;
+    for (const auto& check : checks)
+        if (check.contains("conditionId") && check.at("conditionId").is_string()) {
+            const auto key = check.at("conditionId").get<std::string>();
+            if (!unresolved.count(key))
+                continue;
+            auto [it, inserted] = positions.emplace(key, result.size());
+            if (inserted)
+                result.push_back(check);
+            else if (result[it->second].at("status") != check.at("status"))
+                result.push_back(check);
+            else if (!grounded(result[it->second]) && grounded(check))
+                result[it->second] = check;
+        }
+    return result;
+}
+
 std::vector<Source> transcribe(const Input& input, const Model& model, std::string& recognized, Strings& warnings) {
     std::vector<Source> sources;
     if (!input.description.empty())
@@ -553,46 +601,28 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             }
             const auto selected = answer.at("clauseId");
-            auto citationsValid = [&](const Json& checks) {
-                if (!evidenceDriven)
-                    return true;
-                std::set<std::string> passageIds, factIds;
+            std::set<std::string> passageIds, factIds;
+            if (evidenceDriven) {
                 for (const auto& p : context["sourcePassages"])
                     passageIds.insert(p.at("passageId").get<std::string>());
                 for (const auto& f : context["facts"])
                     factIds.insert(f.at("id").get<std::string>());
-                for (const auto& check : checks) {
-                    if (check.at("status") == "unknown")
-                        continue;
-                    if (!passageIds.count(check.value("passageId", std::string{})))
+            }
+            auto citationValid = [&](const Json& check) {
+                if (!evidenceDriven || check.at("status") == "unknown")
+                    return true;
+                if (!passageIds.count(check.value("passageId", std::string{})))
+                    return false;
+                for (const auto& id : check.at("factIds"))
+                    if (!id.is_string() || !factIds.count(id.get<std::string>()))
                         return false;
-                    for (const auto& id : check.at("factIds"))
-                        if (!id.is_string() || !factIds.count(id.get<std::string>()))
-                            return false;
-                }
                 return true;
             };
+            auto citationsValid = [&](const Json& checks) {
+                return std::all_of(checks.begin(), checks.end(), citationValid);
+            };
             auto unresolvedChecks = [&](const std::string& id, const Json& checks) {
-                if (!evidenceDriven)
-                    return checks;
-                std::set<std::string> unresolved;
-                std::function<void(const Json&)> collect = [&](const Json& node) {
-                    if (node.contains("children")) {
-                        for (const auto& child : node.at("children"))
-                            collect(child);
-                    } else if (node.contains("conditionId") && node.value("state", "") != "satisfied" &&
-                               node.value("state", "") != "contradicted")
-                        unresolved.insert(node.at("conditionId").get<std::string>());
-                };
-                for (const auto& candidate : candidates)
-                    if (candidate.at("clauseId") == id)
-                        collect(candidate.at("logic"));
-                Json result = Json::array();
-                for (const auto& check : checks)
-                    if (check.contains("conditionId") && check.at("conditionId").is_string() &&
-                        unresolved.count(check.at("conditionId").get<std::string>()))
-                        result.push_back(check);
-                return result;
+                return evidenceDriven ? selectUnresolvedChecks(candidates, id, checks, material, evidence) : checks;
             };
             auto exclusionCitationsValid = [&](const Json& checks) {
                 std::set<std::string> verified;
@@ -750,15 +780,74 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
         }
         if (evidenceDriven) {
+            // Include independently verified alternatives in the global medical
+            // comparison even when the model selected a different clause in a batch.
+            std::set<std::string> proposedIds;
+            for (const auto& proposal : proposals)
+                proposedIds.insert(proposal.decision.refs.front().at("id").get<std::string>());
+            bool objectiveSupplement = false;
+            std::function<bool(const Json&)> proven = [&](const Json& node) {
+                if (node.contains("children")) {
+                    const auto& children = node.at("children");
+                    auto test = [&](const Json& child) { return proven(child); };
+                    return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), test)
+                                                  : !children.empty() && std::all_of(children.begin(), children.end(), test);
+                }
+                return node.value("state", "") == "satisfied" && node.contains("factIds") && !node.at("factIds").empty();
+            };
+            auto addVerified = [&](const Json& candidate) {
+                const auto id = candidate.at("clauseId").get<std::string>();
+                if (candidate.value("reviewOnly", false) || proposedIds.count(id) || !proven(candidate.at("logic")))
+                    return;
+                auto trial = evidence;
+                auto verified = confirmModelClause(standard, material, trial, id, Json::array(), true);
+                if (verified.status != "preliminary")
+                    return;
+                proposedIds.insert(id);
+                objectiveSupplement = true;
+                proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+            };
+            for (const auto& batch : batches)
+                for (const auto& candidate : batch)
+                    addVerified(candidate);
+            for (const auto& candidate : deferredCandidates)
+                addVerified(candidate);
+            const Strings gradeOrder = input.type == "injury"
+                ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
+                : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残",
+                          "六级伤残", "七级伤残", "八级伤残", "九级伤残", "十级伤残"};
+            auto gradeRank = [&](const Json& grade) {
+                return std::find(gradeOrder.begin(), gradeOrder.end(), grade.get_ref<const std::string&>());
+            };
+            std::map<std::string, Json> alternatives;
+            auto consider = [&](const Json& candidate) {
+                const auto id = candidate.at("clauseId").get<std::string>();
+                if (candidate.value("reviewOnly", false) || proposedIds.count(id))
+                    return;
+                for (const auto& proposal : proposals) {
+                    const auto& ref = proposal.decision.refs.front();
+                    if (candidate.at("category") == ref.at("category") &&
+                        gradeRank(candidate.at("grade")) < gradeRank(proposal.decision.grade)) {
+                        alternatives.emplace(id, candidate);
+                        break;
+                    }
+                }
+            };
+            for (const auto& batch : batches)
+                for (const auto& candidate : batch)
+                    consider(candidate);
+            for (const auto& candidate : deferredCandidates)
+                consider(candidate);
             const bool haveAccepted = !proposals.empty();
             Json comparison = nullptr;
+            Json comparisonReview = nullptr;
             Json validatedProposals = Json::array();
             for (const auto& proposal : proposals)
                 validatedProposals.push_back({{"grade", proposal.decision.grade}, {"references", proposal.decision.refs},
                                                {"independent", proposal.independent}});
             size_t chosen = 0;
-            bool comparisonValid = proposals.size() == 1;
-            if (proposals.size() > 1) {
+            bool comparisonValid = proposals.size() == 1 && !objectiveSupplement && alternatives.empty();
+            if (proposals.size() > 1 || objectiveSupplement || !alternatives.empty()) {
                 OrderedJson choices = OrderedJson::array();
                 Strings ids, grades;
                 for (const auto& proposal : proposals) {
@@ -778,20 +867,107 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     choices.push_back({{"clauseId", ref.at("id")}, {"grade", proposal.decision.grade},
                                        {"text", ref.at("text")}, {"conditions", conditions}});
                 }
-                comparison = model.complete(Stage::Reference,
-                    "比较已核验的候选条例及其条件证据，判断哪些属于同一损伤的不同等级，哪些属于独立损伤。"
-                    "同一损伤选择证据支持的最高等级，独立损伤按标准确定主参考条例。"
-                    "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。",
-                    OrderedJson{{"assessmentType", input.type}, {"choices", choices}}.dump(), ids, grades);
+                OrderedJson pending = OrderedJson::array(), passages = OrderedJson::array(), facts = OrderedJson::array();
+                if (!alternatives.empty()) {
+                    for (const auto& [id, candidate] : alternatives) {
+                        ids.push_back(id);
+                        appendUnique(grades, candidate.at("grade").get<std::string>());
+                        pending.push_back({{"clauseId", id}, {"grade", candidate.at("grade")}, {"text", candidate.at("text")}});
+                    }
+                    for (const auto& p : material.passages)
+                        if (material.inScope(p))
+                            passages.push_back({{"passageId", p.id()}, {"text", p.text}});
+                    for (const auto& f : evidence.facts) {
+                        if (!f.eligible)
+                            continue;
+                        OrderedJson item = {{"id", f.id}, {"field", f.field}, {"injuryId", f.injuryEntity}};
+                        OrderedJson refs = OrderedJson::array();
+                        for (const auto& ref : f.refs)
+                            if (ref.contains("passageId"))
+                                refs.push_back(OrderedJson(ref.at("passageId")));
+                        if (refs.empty())
+                            item["evidence"] = f.evidence;
+                        else
+                            item["passageIds"] = std::move(refs);
+                        facts.push_back(std::move(item));
+                    }
+                }
+                const auto context = OrderedJson{{"assessmentType", input.type}, {"choices", choices},
+                                                 {"pending", pending}, {"sourcePassages", passages}, {"facts", facts}}.dump();
+                if (model.tokenCount(context) <= 11500)
+                    comparison = model.complete(Stage::Reference,
+                        "比较已核验的choices和待核实的pending，结合原文判断同一损伤或独立损伤。"
+                        "同一损伤选择证据支持的最高等级。选择pending后程序会定向复核其条件。"
+                        "独立损伤按标准确定主参考条例。"
+                        "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。", context, ids, grades);
+                else
+                    comparison = {{"clauseId", nullptr}, {"reason", "全局比较证据超过上下文预算"}};
                 const auto selected = comparison.value("clauseId", Json(nullptr));
-                auto found = std::find(ids.begin(), ids.end(), selected.is_string() ? selected.get<std::string>() : "");
-                if (found == ids.end()) {
+                const auto selectedId = selected.is_string() ? selected.get<std::string>() : std::string{};
+                auto pendingChoice = alternatives.find(selectedId);
+                if (pendingChoice != alternatives.end()) {
+                    OrderedJson reviewClauses = OrderedJson::array({OrderedJson(compactClause(pendingChoice->second))});
+                    const auto reviewContext = OrderedJson{{"assessmentType", input.type}, {"clauses", reviewClauses},
+                        {"sourcePassages", passages}, {"facts", facts}}.dump();
+                    if (model.tokenCount(reviewContext) <= 11500) {
+                        comparisonReview = model.complete(Stage::Review,
+                            "核对所选条例的未解决医学条件。仅引用原文，每个conditionId最多一条。"
+                            "程序已核实条件无需重复引用。全部必要条件成立填grade，否则填insufficient。"
+                            "additionalSelections填[]。", reviewContext, {selectedId}, grades, true);
+                        if (comparisonReview.at("status") == "grade" && comparisonReview.at("clauseId") == selectedId) {
+                            Json scope = Json::array();
+                            scope.push_back(pendingChoice->second);
+                            const auto checks = selectUnresolvedChecks(scope, selectedId, comparisonReview.at("checks"), material, evidence);
+                            auto trial = evidence;
+                            auto verified = confirmModelClause(standard, material, trial, selectedId, checks, true);
+                            if (verified.status == "preliminary") {
+                                proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                                validatedProposals.push_back({{"grade", proposals.back().decision.grade},
+                                    {"references", proposals.back().decision.refs}, {"independent", Json::array()}});
+                            }
+                        }
+                    }
+                }
+                auto found = std::find_if(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
+                    return p.decision.refs.front().at("id") == selectedId;
+                });
+                if (found == proposals.end()) {
                     bestDecision = baseDecision;
                     bestDecision.status = "needs_review";
                     appendUnique(bestDecision.warnings, "多个已核验条例的整体适用关系需要复核。");
                 } else {
-                    chosen = size_t(found - ids.begin());
+                    chosen = size_t(found - proposals.begin());
                     comparisonValid = true;
+                    auto rank = [&](const ValidatedProposal& p) {
+                        return gradeRank(p.decision.grade);
+                    };
+                    auto proofKeys = [](const ValidatedProposal& p) {
+                        std::set<std::string> keys;
+                        for (const auto& ref : p.decision.refs)
+                            for (const auto& condition : ref.at("conditions"))
+                                if (condition.value("met", Json(nullptr)) == true)
+                                    for (const auto& fid : condition.at("factIds")) {
+                                        const auto& id = fid.get_ref<const std::string&>();
+                                        keys.insert(id);
+                                        for (const auto& fact : p.evidence.facts)
+                                            if (fact.id == id && !fact.injuryEntity.empty())
+                                                keys.insert(fact.injuryEntity);
+                                    }
+                        return keys;
+                    };
+                    const auto chosenProof = proofKeys(proposals[chosen]);
+                    for (const auto& other : proposals) {
+                        if (rank(other) >= rank(proposals[chosen]))
+                            continue;
+                        const auto keys = proofKeys(other);
+                        if (std::any_of(keys.begin(), keys.end(), [&](const auto& key) { return chosenProof.count(key); })) {
+                            comparisonValid = false;
+                            bestDecision = baseDecision;
+                            bestDecision.status = "needs_review";
+                            appendUnique(bestDecision.warnings, "同一损伤存在已核验的更高等级条例，需复核整体适用性。");
+                            break;
+                        }
+                    }
                 }
             }
             if (comparisonValid) {
@@ -879,6 +1055,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics.update(stages);
             decision.diagnostics["inputBatches"] = std::move(inputBatches);
             decision.diagnostics["globalComparison"] = std::move(comparison);
+            decision.diagnostics["globalComparisonReview"] = std::move(comparisonReview);
             decision.diagnostics["exclusionComparison"] = std::move(exclusionComparison);
             decision.diagnostics["validatedProposals"] = std::move(validatedProposals);
             decision.diagnostics["categoryExpansion"] = categoryExpansion;

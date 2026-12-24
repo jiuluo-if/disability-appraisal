@@ -1,6 +1,7 @@
 #include "appraisal.hpp"
 #include <algorithm>
 #include <charconv>
+#include <unicode/unistr.h>
 
 namespace appraisal {
 namespace {
@@ -705,6 +706,7 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
         {"眼睑", "上睑", "下睑"}, {"鼓膜", "耳膜"}, {"耳廓", "耳郭"},
         {"颅骨", "颞骨", "额骨", "顶骨", "枕骨", "颅底"}, {"鼻骨", "鼻部"},
         {"上颌骨", "上颌"}, {"下颌骨", "下颌"}, {"肋骨"}, {"锁骨"}, {"肩胛骨"},
+        {"胸腔"}, {"腹腔"}, {"盆腔"},
         {"肱骨"}, {"桡骨"}, {"尺骨"}, {"股骨"}, {"胫骨"}, {"腓骨"},
         {"颈椎"}, {"胸椎"}, {"腰椎"}, {"肝脏", "肝"}, {"脾脏", "脾"}, {"肾脏", "肾"}};
     for (const auto& group : sites) {
@@ -726,9 +728,9 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
     // These checks cover explicit terms only; other medical semantics remain
     // the model's responsibility.
     static const std::vector<Strings> injuryTypes = {
-        {"骨折", "骨裂"}, {"脱位", "脱臼"}, {"穿孔", "穿破"}, {"挫伤"}, {"擦伤", "擦创"},
-        {"刺伤", "刺创"}, {"砍伤", "砍创"}, {"断裂"}};
-    bool mentionsType = false, quoteMentionsType = false, matchingType = false;
+        {"骨折", "骨裂", "骨皮质连续性中断"}, {"脱位", "脱臼"}, {"穿孔", "穿破"}, {"挫伤"}, {"擦伤", "擦创"},
+        {"刺伤", "刺创"}, {"砍伤", "砍创"}, {"断裂"}, {"异物", "碎片", "弹片"}};
+    bool mentionsType = false, matchingType = false;
     for (const auto& group : injuryTypes) {
         auto mentions = [&](const std::string& text) {
             return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(text, term); });
@@ -737,11 +739,69 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
             mentionsType = true;
             matchingType |= mentions(quote);
         }
-        quoteMentionsType |= mentions(quote);
     }
-    if (mentionsType && quoteMentionsType && !matchingType)
+    if (mentionsType && !matchingType)
         return false;
     return true;
+}
+
+bool groundedCondition(const Json& node, const std::string& quote) {
+    // A model's rationale cannot make an unrelated quotation medical evidence.
+    // Require a shared informative term or a catalogued evidence alias.
+    static const std::set<std::string> common = {
+        "本次", "此次", "患者", "受检", "检查", "复查", "发现", "显示", "提示", "存在", "相关", "情况", "程度",
+        "损伤", "外伤", "受伤", "治疗", "功能", "明显", "以上", "以下", "或者", "以及", "导致", "所致", "不能"};
+    auto grams = [&](const std::string& text) {
+        std::set<std::string> result;
+        for (const auto& run : matches(normalize(text), R"([\p{Han}]{2,})")) {
+            const auto& word = run.group[0];
+            for (int i = 0; i + 1 < length16(word); ++i) {
+                auto term = slice16(word, i, i + 2);
+                if (!common.count(term))
+                    result.insert(std::move(term));
+            }
+        }
+        return result;
+    };
+    auto terms = grams(node.value("sourceText", std::string{}));
+    if (node.contains("factMatch")) {
+        const auto& spec = node.at("factMatch");
+        for (const char* key : {"values", "valueIncludes", "evidenceAliases"})
+            if (spec.contains(key))
+                for (const auto& term : spec.at(key))
+                    if (term.is_string()) {
+                        auto more = grams(term.get<std::string>());
+                        terms.insert(more.begin(), more.end());
+                    }
+    }
+    const auto quoted = grams(quote);
+    if (std::any_of(quoted.begin(), quoted.end(), [&](const auto& term) { return terms.count(term) != 0; }))
+        return true;
+    // Short medical paraphrases can share a distinctive character without a
+    // bigram. Ignore characters frequent across the standards.
+    static const auto frequency = [] {
+        std::map<UChar, size_t> counts;
+        for (const auto* type : {"injury", "disability"})
+            for (const auto& clause : catalog(type).document.at("clauses")) {
+                const auto text = icu::UnicodeString::fromUTF8(clause.at("text").get<std::string>());
+                std::set<UChar> chars;
+                for (int32_t i = 0; i < text.length(); ++i)
+                    if (text.charAt(i) >= 0x4e00 && text.charAt(i) <= 0x9fff)
+                        chars.insert(text.charAt(i));
+                for (auto c : chars)
+                    ++counts[c];
+            }
+        return counts;
+    }();
+    const auto condition = icu::UnicodeString::fromUTF8(node.value("sourceText", std::string{}));
+    const auto source = icu::UnicodeString::fromUTF8(quote);
+    for (int32_t i = 0; i < condition.length(); ++i) {
+        const auto c = condition.charAt(i);
+        auto found = frequency.find(c);
+        if (found != frequency.end() && found->second <= 12 && source.indexOf(c) >= 0)
+            return true;
+    }
+    return false;
 }
 
 // A model can locate an omitted measurement. Only an exact, single reading
@@ -1209,7 +1269,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 const bool traumaSupported = !hasAny(text, {"外伤性", "创伤性"}) ||
                     traumaCausationSupported(quote, clinicalContext);
                 const bool quantitySupported = !hasQuantifiedRequirement(text) || quantifiedSupport(text, quote);
-                if (traumaSupported && quantitySupported && semanticSite(text, quote)) {
+                const bool grounded = !evidenceDriven || groundedCondition(node, quote);
+                if (traumaSupported && quantitySupported && grounded && semanticSite(text, quote)) {
                     auto factId = recordSemanticQuote(evidence, material, quote, evidenceDriven ? passageId : "");
                     auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
                                              [&](const Fact& f) { return f.id == factId && f.eligible; });
@@ -1220,7 +1281,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     }
                 } else
                     reason = !traumaSupported ? "trauma_causation_unconfirmed" :
-                             !quantitySupported ? "quantity_unconfirmed" : "site_unconfirmed";
+                             !quantitySupported ? "quantity_unconfirmed" :
+                             !grounded ? "semantic_grounding_missing" : "site_unconfirmed";
             }
         }
         auto detail = condition(node, resolved);
