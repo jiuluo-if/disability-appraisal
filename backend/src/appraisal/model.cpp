@@ -307,8 +307,8 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
     const bool compact = config.chunkChars > 0;
     const char* workflow = std::getenv("APPRAISAL_WORKFLOW");
     const bool evidenceDriven = workflow && std::string(workflow) == "EVIDENCE";
-    auto spec = schema(stage == Stage::Review && structuredAssessment ? Stage::Reference : stage,
-                       compact || (evidenceDriven && stage == Stage::Extract));
+    const bool structuredPrompt = compact || evidenceDriven;
+    auto spec = schema(stage == Stage::Review && structuredAssessment ? Stage::Reference : stage, structuredPrompt);
     if (stage == Stage::Extract && evidenceDriven) {
         auto& facts = spec["properties"]["facts"];
         facts["maxItems"] = 200;
@@ -379,9 +379,9 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             spec["required"].push_back("additionalSelections");
         }
     }
-    const auto instruction = compact ? system
-                                     : std::string("只输出符合以下JSON Schema的完整JSON对象：") +
-                                           schemaText.at(static_cast<size_t>(stage)) + "\n\n" + system;
+    const auto instruction = structuredPrompt ? system
+                                               : std::string("只输出符合以下JSON Schema的完整JSON对象：") +
+                                                     schemaText.at(static_cast<size_t>(stage)) + "\n\n" + system;
     auto messages =
         OrderedJson::array({{{"role", "system"}, {"content", instruction}}, {{"role", "user"}, {"content", user}}});
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -456,7 +456,7 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
                     return parsed;
             }
         }
-        if (!compact && body.contains("choices") && body["choices"].is_array() && !body["choices"].empty()) {
+        if (!structuredPrompt && body.contains("choices") && body["choices"].is_array() && !body["choices"].empty()) {
             auto previous = body["choices"][0].value("message", Json::object()).value("content", Json(nullptr));
             if (previous.is_string())
                 messages.push_back({{"role", "assistant"}, {"content", previous}});
