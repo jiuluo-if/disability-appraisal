@@ -902,7 +902,11 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         if (node.value("locked", false) && node.value("state", "") != "contradicted")
             return false;
         const auto quote = normalize(check.value("quote", std::string{}));
-        if (!semanticSite(node.value("text", std::string{}), quote))
+        const auto conditionText = node.value("text", std::string{});
+        const auto negatives = matches(quote, R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无)[^,。！？;、\n]{1,80})");
+        if (std::none_of(negatives.begin(), negatives.end(), [&](const Match& part) {
+                return semanticSite(conditionText, part.group[0]);
+            }))
             return false;
         const auto passage = check.value("passageId", std::string{});
         return !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {

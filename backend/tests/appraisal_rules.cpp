@@ -294,6 +294,20 @@ int main(int argc, char** argv) {
         }
     }
     {
+        std::vector<Source> sources{{"description", normalize("左眼球损伤。")}};
+        Material material(sources, "");
+        Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
+            {"op", "condition"}, {"conditionId", "E:0"}, {"text", "左眼球损伤"}, {"locked", false}
+        }}}});
+        Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "contradicted"},
+            {"unknownReason", "none"}, {"rationale", "排除损伤"}, {"quote", "左眼球损伤"},
+            {"passageId", material.passages.front().id()}}});
+        if (confirmExclusions(material, candidates, checks)) {
+            std::cerr << "A positive finding cannot prove exclusion\n";
+            ++failures;
+        }
+    }
+    {
         std::vector<Source> sources{{"description", normalize("本次右膝活动受限。复查右膝屈曲80度。")}};
         Material material(sources, "");
         const auto& standard = catalog("disability");
