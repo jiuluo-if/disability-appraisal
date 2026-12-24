@@ -179,6 +179,31 @@ struct Context {
     const std::map<std::string, EventAges>& ages;
 };
 
+bool surgicalWound(const std::string& text) {
+    return hasAny(text, {"手术创口", "手术伤口", "手术切口", "手术瘢痕", "手术疤痕", "术后切口", "术后创口",
+                         "术后伤口", "术后瘢痕", "术后疤痕", "手术形成的瘢痕", "手术形成的创口"});
+}
+
+bool treatmentWound(const Json& node, const Fact& fact, const Material& material) {
+    if (node.value("ageAdjustment", "") != "injury_standard_6_18" || !node.contains("predicate") ||
+        !contains(node.at("predicate").at("field").get_ref<const std::string&>(), "wound_length"))
+        return false;
+    if (surgicalWound(fact.evidence))
+        return true;
+    for (const auto& p : material.passages) {
+        if (p.source != fact.source || fact.evidence.empty())
+            continue;
+        const auto at = p.text.find(fact.evidence);
+        if (at == std::string::npos)
+            continue;
+        const int start = length16(p.text.substr(0, at));
+        const int end = start + length16(fact.evidence);
+        if (surgicalWound(slice16(p.text, std::max(0, start - 20), std::min(length16(p.text), end + 20))))
+            return true;
+    }
+    return false;
+}
+
 bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<Fact>& facts) {
     const auto field = predicate.at("field").get<std::string>();
     bool scalp = false;
@@ -369,6 +394,8 @@ Check leaf(const Json& node, const Context& ctx) {
     std::map<std::string, std::vector<const Fact*>> unknownAgeReadings;
     for (const auto& f : ctx.evidence.facts) {
         if (f.source != "description")
+            continue;
+        if (measured && treatmentWound(node, f, ctx.material))
             continue;
         if (!measured && !f.eligible && !hasField(node.at("factMatch"), f))
             continue;
@@ -832,6 +859,12 @@ std::optional<double> quotedMeasurement(const Json& node, const std::string& quo
     if (unit == "平方厘米") unit = "cm2";
     if (unit == "％") unit = "%";
     const auto field = predicate.at("field").get<std::string>();
+    if (node.value("ageAdjustment", "") == "injury_standard_6_18" && contains(field, "wound_length")) {
+        const auto start = length16(passage.text.substr(0, pos));
+        const auto end = start + length16(quote);
+        if (surgicalWound(slice16(passage.text, std::max(0, start - 20), std::min(length16(passage.text), end + 20))))
+            return {};
+    }
     if ((contains(field, "length") && !hasAny(quote, {"长", "长度"})) ||
         (contains(field, "width") && !contains(quote, "宽")) ||
         (contains(field, "angulation") && !contains(quote, "成角")) ||

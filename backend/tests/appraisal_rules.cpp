@@ -59,6 +59,8 @@ int main(int argc, char** argv) {
     check("injury", "本次检查无外伤性脑脓肿。", "5.1.2.j", false);
     check("injury", "本次检查左眼球钝挫伤。", "5.2.5.e", true);
     check("injury", "本次检查左下睑下方至左唇角见瘢痕，长6.8cm。", "5.2.3.a", true);
+    check("injury", "本次检查腹部见长13.7cm的手术创口。", "5.11.3.b", false);
+    check("injury", "本次检查腹部见外伤创口，长13.7cm。", "5.11.3.b", true);
     check("disability", "本次检查无双眼盲目3级。", "5.4.2.4", false);
     const auto semantic = [&](const std::string& text, bool expected) {
         const auto& standard = catalog("injury");
