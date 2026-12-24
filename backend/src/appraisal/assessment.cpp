@@ -488,6 +488,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
         };
         Json inputBatches = Json::array();
+        Strings globalModelIds, programConfirmedIds;
         Json separateConclusions = Json::array();
         Json pendingReview = Json::array();
         Json reviewRequests = Json::object();
@@ -997,6 +998,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (verified.status != "preliminary")
                     return;
                 proposedIds.insert(id);
+                appendUnique(programConfirmedIds, id);
                 objectiveSupplement = true;
                 proposals.push_back({std::move(verified), std::move(trial), Json::array()});
             };
@@ -1036,12 +1038,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                        {"text", ref.at("text")}, {"conditions", conditions}});
                 }
                 const auto context = OrderedJson{{"assessmentType", input.type}, {"choices", choices}}.dump();
-                if (withinBudget(context, 11500))
+                if (withinBudget(context, 11500)) {
+                    for (const auto& id : ids)
+                        appendUnique(globalModelIds, id);
                     comparison = model.complete(Stage::Reference,
                         "比较已核验的候选条例和条件证据，区分同一损伤、独立损伤及更具体的适用条件。"
                         "结合标准适用范围和证据选择主参考条例。同一损伤选择实际适用的最高等级。"
                         "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。", context, ids, grades);
-                else
+                } else
                     comparison = {{"clauseId", nullptr}, {"reason", "全局比较证据超过上下文预算"}};
                 const auto selected = comparison.value("clauseId", Json(nullptr));
                 const auto selectedId = selected.is_string() ? selected.get<std::string>() : std::string{};
@@ -1143,6 +1147,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 globallyExcluded = false;
                 if (!ids.empty() && withinBudget(context.dump(), 11500)) {
                     try {
+                        for (const auto& id : ids)
+                            appendUnique(globalModelIds, id);
                         exclusionComparison = model.complete(Stage::Reference,
                         "全局复核是否不构成轻微伤。根据全部原文和候选条例判断真实损伤及医学适用范围。"
                         "仅在所有合理适用的条例均有明确排除依据时填not_minor，clauseId填null。"
@@ -1181,7 +1187,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics["exclusionComparison"] = std::move(exclusionComparison);
             decision.diagnostics["validatedProposals"] = std::move(validatedProposals);
             decision.diagnostics["categoryExpansion"] = categoryExpansion;
-            decision.diagnostics["modelInputClauseIds"] = allAllowed;
+            Strings batchModelIds;
+            for (const auto& batch : decision.diagnostics.at("inputBatches"))
+                for (const auto& id : batch.at("clauseIds"))
+                    appendUnique(batchModelIds, id.get<std::string>());
+            Strings modelIds = batchModelIds;
+            for (const auto& id : globalModelIds)
+                appendUnique(modelIds, id);
+            Strings finalIds;
+            if (decision.status == "preliminary")
+                for (const auto& ref : decision.refs)
+                    if (ref.value("relation", "") == "supports")
+                        appendUnique(finalIds, ref.at("id").get<std::string>());
+            decision.diagnostics["batchModelInputClauseIds"] = batchModelIds;
+            decision.diagnostics["globalModelInputClauseIds"] = globalModelIds;
+            decision.diagnostics["programConfirmedClauseIds"] = programConfirmedIds;
+            decision.diagnostics["finalClauseIds"] = finalIds;
+            decision.diagnostics["modelInputClauseIds"] = modelIds;
             decision.diagnostics["retainedClauseIds"] = allAllowed;
                 decision.diagnostics["independentConclusions"] = std::move(separateConclusions);
             decision.diagnostics["extractionCoverage"] = extractionCoverage;

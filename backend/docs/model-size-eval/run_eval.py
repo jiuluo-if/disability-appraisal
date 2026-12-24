@@ -198,6 +198,8 @@ def main():
                                    if isinstance(evidence_quotes, list) and evidence_quotes else None)
                 input_ids = set(diagnostics.get("modelInputClauseIds") or [])
                 input_hit = int(bool(allowed & input_ids)) if allowed and "modelInputClauseIds" in diagnostics else None
+                def stage_hit(key):
+                    return int(bool(allowed.intersection(diagnostics[key] or []))) if allowed and key in diagnostics else None
                 annotations = case.get("referenceDimensions")
                 predicted_facts = (result or {}).get("facts", [])
                 dimension_scores = {}
@@ -217,8 +219,18 @@ def main():
                 required_conditions = set(case.get("referenceConditionIds") or [])
                 verified = [condition for ref in (result or {}).get("references", [])
                             if ref.get("relation") == "supports" for condition in ref.get("conditions", [])]
-                covered = {c.get("conditionId") for c in verified
-                           if c.get("met") is True and (c.get("model") or {}).get("quote")}
+                validation = {}
+                traces = [diagnostics.get("conditionValidation") or []]
+                traces.extend((b.get("validation") or {}).get("conditionValidation") or []
+                              for b in diagnostics.get("inputBatches") or [])
+                for trace in traces:
+                    for item in trace:
+                        validation[item.get("conditionId")] = item.get("reason")
+                met_ids = {c.get("conditionId") for c in verified if c.get("met") is True}
+                objective = {i for i in met_ids if validation.get(i) in ("objective_satisfied", "measurement_verified")}
+                semantic = {i for i in met_ids if validation.get(i) == "semantic_supported"}
+                covered = objective | semantic | {c.get("conditionId") for c in verified
+                                                   if c.get("met") is True and (c.get("model") or {}).get("quote")}
                 precision_counts = None
                 if case.get("referenceDimensionsComplete") is True and isinstance(annotations, list):
                     predicted = [(f, d) for f in predicted_facts for d in (f.get("dimensions") or {})]
@@ -266,9 +278,17 @@ def main():
                     "dimensionRecall": dimension_scores or None,
                     "dimensionPrecisionCounts": precision_counts,
                     "modelInputHit": input_hit,
+                    "batchModelInputHit": stage_hit("batchModelInputClauseIds"),
+                    "globalModelInputHit": stage_hit("globalModelInputClauseIds"),
+                    "programConfirmedHit": stage_hit("programConfirmedClauseIds"),
+                    "finalClauseHit": stage_hit("finalClauseIds"),
                     "modelGradeWhenInput": (int(proposed == expected["grade"])
                                              if input_hit == 1 and "modelGrade" in diagnostics else None),
                     "conditionEvidenceCoverage": (len(required_conditions & covered) / len(required_conditions)
+                                                  if required_conditions else None),
+                    "objectiveConditionCoverage": (len(required_conditions & objective) / len(required_conditions)
+                                                   if required_conditions else None),
+                    "semanticConditionCoverage": (len(required_conditions & semantic) / len(required_conditions)
                                                   if required_conditions else None),
                     "modelInvoked": "modelGrade" in ((result or {}).get("retrievalDiagnostics") or {}),
                     "elapsedSeconds": round(elapsed, 3),
