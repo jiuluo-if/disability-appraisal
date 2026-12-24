@@ -725,7 +725,9 @@ std::optional<double> quotedMeasurement(const Json& node, const std::string& quo
         return {};
     const auto& predicate = node.at("predicate");
     if (predicate.value("sides", "") == "both" ||
-        hasAny(quote, {"约", "余", "左右", "以上", "以下", "不足", "超过", "至", "~", "～", "±", "-", "×"}))
+        hasAny(quote, {"约", "余", "左右", "以上", "以下", "不足", "超过", "至", "~", "～", "±", "-", "×",
+                       "。", "；", ";", "另见", "另有", "分别"}) ||
+        (contains(quote, "左") && contains(quote, "右")))
         return {};
     auto readings = matches(quote, R"((?<![0-9.])([0-9]{1,6}(?:\.[0-9]{1,4})?)\s*(平方厘米|平方毫米|cm2|mm2|厘米|毫米|cm|mm|%|％|°)(?![a-z0-9]))");
     const auto pos = passage.text.find(quote);
