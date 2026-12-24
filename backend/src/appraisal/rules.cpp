@@ -41,7 +41,7 @@ bool historicalFinding(const std::string& evidence, const std::string& finding) 
 }
 
 bool hasQuantifiedRequirement(const std::string& text) {
-    return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚))", 1).empty();
+    return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚|节|只|侧))", 1).empty();
 }
 
 bool traumaCausationSupported(const std::string& quote, const std::string& context) {
@@ -65,7 +65,22 @@ bool traumaCausationSupported(const std::string& quote, const std::string& conte
     return false;
 }
 
-constexpr char quantityPattern[] = R"((?<![0-9.])([0-9]{1,6}(?:\.[0-9]{1,4})?)\s*(dBHL|平方厘米|厘米|cm2|cm|mm|个月|周|天|日|月|年|级|度|%|％|分|处|根|枚))";
+constexpr char quantityPattern[] = R"((?<![0-9.第])([0-9]{1,6}(?:\.[0-9]{1,4})?|[一二两三四五六七八九十]+)\s*(dBHL|平方厘米|厘米|cm2|cm|mm|个月|周|天|日|月|年|级|度|%|％|分|处|根|枚|节|只|侧))";
+
+double quantityValue(const std::string& token) {
+    if (!token.empty() && token.front() >= '0' && token.front() <= '9')
+        return std::stod(token);
+    const Strings digits = {"一", "二", "三", "四", "五", "六", "七", "八", "九"};
+    int value = 0, digit = 0;
+    for (const auto& part : matches(token, ".")) {
+        const auto& c = part.group[0];
+        const auto it = std::find(digits.begin(), digits.end(), c);
+        if (it != digits.end()) digit = int(it - digits.begin()) + 1;
+        else if (c == "两") digit = 2;
+        else if (c == "十") { value += (digit ? digit : 1) * 10; digit = 0; }
+    }
+    return value + digit;
+}
 
 bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) {
     if (fact.field.rfind("scoped_", 0) == 0 || fact.field == "measurement" || fact.field == "prior_injury")
@@ -158,7 +173,7 @@ bool quantifiedSupport(const std::string& condition, const std::string& quote) {
             if (hasAny(before, {"约", "近", "未达", "不足", "～", "至", "到", "±", "-", "~"}) ||
                 hasAny(after, {"左右", "上下", "余"}))
                 continue;
-            if (compare(std::stod(actual.group[1]), operation(condition, target), std::stod(target.group[1]))) {
+            if (compare(quantityValue(actual.group[1]), operation(condition, target), quantityValue(target.group[1]))) {
                 used.insert(i);
                 supported = true;
                 break;
@@ -676,10 +691,9 @@ std::map<std::string, EventAges> eventAges(const Evidence& evidence) {
 }
 
 bool lockedCondition(const Json& node) {
-    const auto text = node.value("sourceText", std::string{});
+    const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
     return node.contains("predicate") || node.value("op", "") == "not" || node.contains("ageAdjustment") ||
-           (matches(text, quantityPattern, 1).empty() &&
-            !matches(text, R"([0-9ⅠⅡⅢⅣⅤⅥ一二两三四五六七八九十]+\s*(?:周|天|日|月|年|级|度|厘米|cm|mm|%|％|分|处|根|枚|只|侧))", 1).empty());
+           hasAny(text, {"不含", "除外", "排除"});
 }
 
 Json modelLogic(const Json& node, const Context& ctx, size_t& index) {
@@ -729,6 +743,9 @@ Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const st
 }
 
 bool semanticSite(const std::string& condition, const std::string& quote) {
+    if (hasAny(condition, {"四肢长骨", "肢体长骨"}) &&
+        !hasAny(quote, {"四肢长骨", "肢体长骨", "肱骨", "桡骨", "尺骨", "股骨", "胫骨", "腓骨"}))
+        return false;
     if (hasAny(condition, {"双侧", "双眼", "双耳", "双下肢", "双上肢"}) &&
         !hasAny(quote, {"双", "两侧", "两眼", "两耳", "两下肢", "两上肢"}))
         return false;
@@ -1317,7 +1334,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 }
             } else if (!known.met && !lockedCondition(node)) {
                 const auto quote = verdict->second.value("quote", std::string{});
-                const auto text = node.value("sourceText", std::string{});
+                const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
                 std::string clinicalContext = quote;
                 if (evidenceDriven)
                     for (const auto& p : material.passages)
@@ -1327,7 +1344,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                         }
                 const bool traumaSupported = !hasAny(text, {"外伤性", "创伤性"}) ||
                     traumaCausationSupported(quote, clinicalContext);
-                const bool quantitySupported = !hasQuantifiedRequirement(text) || quantifiedSupport(text, quote);
+                const bool quantitySupported = !hasQuantifiedRequirement(text) ||
+                    (!hasAny(quote, {",", "，", "。", ";", "；", "\n"}) && quantifiedSupport(text, quote));
                 const bool grounded = !evidenceDriven || groundedCondition(node, quote);
                 if (traumaSupported && quantitySupported && grounded && semanticSite(text, quote)) {
                     auto factId = recordSemanticQuote(evidence, material, quote, evidenceDriven ? passageId : "");

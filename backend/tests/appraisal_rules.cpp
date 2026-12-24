@@ -38,6 +38,23 @@ int main(int argc, char** argv) {
     int failures = 0;
     {
         const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"右胫骨两处骨折", true}, {"右胫骨一处骨折", false}, {"肋骨两处骨折", false}}) {
+            std::vector<Source> sources{{"description", normalize(quote)}};
+            Material material(sources, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
+                {"conditionId", "5.9.3.e:1"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "骨折处数"}, {"unknownReason", "none"}}});
+            const bool accepted = confirmModelClause(standard, material, evidence, "5.9.3.e", checks, true).status == "preliminary";
+            if (accepted != expected) {
+                std::cerr << "Explicit count threshold must be checked against the quotation\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("外伤后胸痛3小时。2年前因跌倒致右侧肋骨骨折。")}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);
