@@ -708,7 +708,9 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         if (fact.eligible) {
             facts += fact.evidence + "\n";
             std::string dimensionQuery = fact.value.is_string() ? fact.value.get<std::string>() : fact.evidence;
-            dimensionQuery += " " + fact.dimensions().dump();
+            auto dimensions = fact.dimensions();
+            dimensions.erase("provenance");
+            dimensionQuery += " " + dimensions.dump();
             addQuery(dimensionQuery, 20, 2.5, {fact});
             for (const auto& linkConcept : fact.concepts)
                 if (linkConcept.contains("related") && linkConcept["related"].is_string())
