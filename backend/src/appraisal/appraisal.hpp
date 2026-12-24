@@ -149,6 +149,8 @@ std::string factsDigest(const Evidence& evidence);
 void finalizeEvidence(Evidence& evidence);
 std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& quote,
                                 const std::string& passageId = "");
+std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage, const Json& predicate,
+                                      const std::string& quote, double value, const std::string& parent);
 Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact,
                 const Catalog* literalCatalog = nullptr);
 

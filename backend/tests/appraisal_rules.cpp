@@ -37,6 +37,17 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        std::vector<Source> sources{{"description", normalize("血压128/90mmHg，体温36.9°C。右前臂创口长2cm。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true);
+        for (const auto& fact : evidence.facts)
+            if (fact.field == "measurement" && (contains(fact.evidence, "mmHg") || contains(fact.evidence, "°C"))) {
+                std::cerr << "Vital signs must not be interpreted as anatomical measurements\n";
+                ++failures;
+                break;
+            }
+    }
+    {
         const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("右膝皮肤挫伤。")}};
         Material material(sources, "");
@@ -446,7 +457,10 @@ int main(int argc, char** argv) {
                 {"conditionId", "5.2.2.h:0"}, {"passageId", material.passages.front().id()},
                 {"factIds", Json::array()}, {"rationale", "眼球内陷测量"}, {"unknownReason", "none"}}});
             const bool accepted = confirmModelClause(standard, material, evidence, "5.2.2.h", checks, true).status == "preliminary";
-            if (accepted != expected) {
+            const bool recorded = std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& f) {
+                return f.field == "orbital_enophthalmos_cm" && f.number && f.unit == "cm" && !f.parents.empty();
+            });
+            if (accepted != expected || recorded != expected) {
                 std::cerr << "Targeted measurement verification failed\n";
                 ++failures;
             }

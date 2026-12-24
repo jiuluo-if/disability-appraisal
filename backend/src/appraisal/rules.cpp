@@ -729,7 +729,7 @@ Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const st
     if (checked.met)
         logic["locked"] = true;
     if (!checked.met) {
-        if (node.contains("predicate") && node.at("predicate").contains("evidenceGroups"))
+        if (node.contains("predicate"))
             logic["measurementPending"] = true;
         bool related = false;
         if (node.contains("factMatch"))
@@ -856,15 +856,23 @@ bool groundedCondition(const Json& node, const std::string& quote) {
 // with the predicate's own site/indicator groups and unit may be calculated.
 std::optional<double> quotedMeasurement(const Json& node, const std::string& quote, const Passage& passage,
                                         const std::vector<Fact>& facts) {
-    if (!node.contains("predicate") || !node.at("predicate").contains("evidenceGroups"))
+    if (!node.contains("predicate"))
         return {};
     const auto& predicate = node.at("predicate");
+    if (!predicate.contains("evidenceGroups")) {
+        // Without explicit indicator groups, require the clause's own
+        // measurement descriptor in the quotation before assigning its field.
+        const auto anchors = matches(node.value("sourceText", std::string{}),
+            R"(^([^,，。;；0-9]{2,24}?)(?:面积|长度|直径|深度|宽度)\s*[0-9])", 1);
+        if (anchors.empty() || !contains(quote, normalize(anchors.front().group[1])))
+            return {};
+    }
     if (predicate.value("sides", "") == "both" ||
         hasAny(quote, {"约", "余", "左右", "以上", "以下", "不足", "超过", "至", "~", "～", "±", "-", "×",
                        "。", "；", ";", "另见", "另有", "分别"}) ||
         (contains(quote, "左") && contains(quote, "右")))
         return {};
-    auto readings = matches(quote, R"((?<![0-9.])([0-9]{1,6}(?:\.[0-9]{1,4})?)\s*(平方厘米|平方毫米|cm2|mm2|厘米|毫米|cm|mm|%|％|°)(?![a-z0-9]))");
+    auto readings = matches(quote, R"((?<![0-9.])([0-9]{1,6}(?:\.[0-9]{1,4})?)\s*(平方厘米|平方毫米|cm2|mm2|厘米|毫米|cm|mm|%|％|°)(?![A-Za-z0-9]))");
     const auto pos = passage.text.find(quote);
     if (readings.size() != 1 || pos == std::string::npos)
         return {};
@@ -1337,9 +1345,16 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                                            !compare(*other.number, predicate.at("operator"), *target);
                                 });
                             if (ageKnown && target && !conflicting && compare(*value, predicate.at("operator"), *target)) {
-                                resolved.met = true;
-                                resolved.proof.push_back(&*fact);
-                                reason = "measurement_verified";
+                                const auto measuredId = recordVerifiedMeasurement(evidence, *passage, predicate,
+                                    normalize(quote), *value, factId);
+                                auto measured = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                                    [&](const Fact& f) { return f.id == measuredId && f.eligible; });
+                                if (measured != evidence.facts.end()) {
+                                    resolved.met = true;
+                                    resolved.proof.push_back(&*measured);
+                                    reason = "measurement_verified";
+                                } else
+                                    reason = "measurement_not_verified";
                             } else
                                 reason = "measurement_threshold_unconfirmed";
                         }

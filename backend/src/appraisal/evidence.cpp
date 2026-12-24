@@ -1067,7 +1067,7 @@ void Observation::measurements(bool compact) const {
             continue;
         auto values = matches(
             s,
-            R"((?<![-+~–～.0-9])([0-9]+(?:\.[0-9]+)?)\s*(平方厘米|平方毫米|厘米|毫米|cm2|mm2|cm|mm|%|分|°)(?![a-z0-9]))");
+            R"((?<![-+~–～.0-9])([0-9]+(?:\.[0-9]+)?)\s*(平方厘米|平方毫米|厘米|毫米|cm2|mm2|cm|mm|%|分|°)(?![A-Za-z0-9]))");
         if (values.size() == 1) {
             const auto& m = values[0];
             double number = std::strtod(m.group[1].c_str(), nullptr);
@@ -1338,6 +1338,27 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         return fact.eligible ? fact.id : std::string{};
     }
     return {};
+}
+
+std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage, const Json& predicate,
+                                      const std::string& quote, double value, const std::string& parent) {
+    const auto pos = passage.text.find(quote);
+    if (pos == std::string::npos || evidence.facts.size() >= 200 || parent.empty())
+        return {};
+    std::string entity;
+    for (const auto& fact : evidence.facts)
+        if (fact.id == parent && fact.eligible) {
+            entity = fact.injuryEntity;
+            break;
+        }
+    auto& fact = add(evidence, passage, predicate.at("field").get<std::string>(), value, quote, "derived",
+                     length16(passage.text.substr(0, pos)), value, predicate.at("unit").get<std::string>(),
+                     {}, -1, FactOrigin::Model);
+    if (!entity.empty() && fact.injuryEntity.empty())
+        fact.injuryEntity = entity;
+    if (fact.id != parent)
+        appendUnique(fact.parents, parent);
+    return fact.eligible ? fact.id : std::string{};
 }
 
 Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact,

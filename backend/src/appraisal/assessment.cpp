@@ -661,7 +661,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     "已contradicted的条件只填conditionId和status，其余引用字段留空。"
                     "选中条例填grade。另有可能适用的具体条例或不同等级时，可在additionalSelections列出，"
                     "说明与主条例的关系separationBasis并给出必要条件证据。独立损伤也可列出。最多3条。"
-                    "reason简述依据，evidenceQuote无内容时填空字符串。" :
+                    "reason简述依据。" :
                 "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
                 "同义医学表达可作为证据，须核对部位、侧别、性质、数量、时间及本次事件。"
                 "logic中的all表示全部满足，any表示任一满足。checks填写条件编号和status及quote。"
@@ -802,7 +802,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         evidence = trialEvidence;
                 }
             }
-            const auto quote = answer.at("evidenceQuote").get<std::string>();
+            const auto quote = answer.value("evidenceQuote", std::string{});
             const bool sourceQuote = !quote.empty() && std::any_of(sources.begin(), sources.end(), [&](const Source& s) {
                 return contains(s.text, normalize(quote));
             });

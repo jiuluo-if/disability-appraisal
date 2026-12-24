@@ -251,6 +251,7 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
     // Count each field once per clause so repeated reports do not inflate rank.
     std::map<size_t, std::map<std::string, double>> support;
     std::set<size_t> strong;
+    std::set<size_t> anchored;
     // A finding can retrieve its measurement condition before the area or
     // length has been extracted. This is retrieval evidence only.
     for (const auto& [anchor, indices] : measurementAnchors) {
@@ -258,10 +259,11 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
                 return contains(f.evidence, anchor);
             }))
             continue;
-        for (auto i : indices) {
-            scores[i] += 3.0;
-            strong.insert(i);
-        }
+        anchored.insert(indices.begin(), indices.end());
+    }
+    for (auto i : anchored) {
+        scores[i] += 3.0;
+        strong.insert(i);
     }
     for (const auto& fact : facts) {
         auto found = conditionFields.find(fact.field);

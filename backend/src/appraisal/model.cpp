@@ -363,6 +363,9 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
         spec["properties"]["evidenceQuote"] = OrderedJson{{"type", "string"}, {"maxLength", 240}};
         spec["required"] = OrderedJson{"clauseId", "confidence", "reason", "checks", "status", "evidenceQuote"};
         if (evidenceDriven) {
+            spec["properties"].erase("confidence");
+            spec["properties"].erase("evidenceQuote");
+            spec["required"] = OrderedJson{"clauseId", "reason", "checks", "status"};
             OrderedJson separate = {
                 {"type", "object"}, {"additionalProperties", false},
                 {"properties", {{"clauseId", spec["properties"]["clauseId"]},
