@@ -116,11 +116,33 @@ bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
                                                     [&](const Json& child) { return matchesFacts(child, facts); });
 }
 
-double conditionAffinity(const Json& node, const Fact& fact) {
+using DimensionTerms = std::map<std::string, std::set<std::string>>;
+
+DimensionTerms dimensionTerms(const Fact& fact) {
+    DimensionTerms result;
+    const auto dimensions = fact.dimensions();
+    static const std::set<std::string> common = {"本次", "检查", "受伤", "损伤", "临床", "事实", "发现", "明显",
+                                                 "治疗", "功能", "患者", "显示", "骨折", "左侧", "右侧", "双侧"};
+    for (const char* dimension : {"anatomy", "injury", "function", "temporal", "causality"}) {
+        if (!dimensions.contains(dimension) || !dimensions.at(dimension).is_object())
+            continue;
+        for (const char* key : {"site", "finding", "quote", "record"}) {
+            const auto& part = dimensions.at(dimension);
+            if (!part.contains(key) || !part.at(key).is_string())
+                continue;
+            for (const auto& term : tokens(part.at(key).get<std::string>()))
+                if (length16(term) >= 2 && !common.count(term) && contains(fact.evidence, term))
+                    result[dimension].insert(term);
+        }
+    }
+    return result;
+}
+
+double conditionAffinity(const Json& node, const Fact& fact, const DimensionTerms& dimensions) {
     if (node.contains("children")) {
         double best = 0;
         for (const auto& child : node.at("children"))
-            best = std::max(best, conditionAffinity(child, fact));
+            best = std::max(best, conditionAffinity(child, fact, dimensions));
         return best;
     }
     double best = 0;
@@ -150,11 +172,29 @@ double conditionAffinity(const Json& node, const Fact& fact) {
                                         double(matched) / spec.at("evidenceGroups").size());
         }
         if (spec.contains("operator") && field && fact.number && spec.contains("unit") && spec.at("unit").is_string() &&
-            fact.unit == spec.at("unit").get_ref<const std::string&>())
+            fact.unit == spec.at("unit").get_ref<const std::string&>()) {
             score += 2;
+            // Magnitude improves ranking only for the same measured field.
+            // Age adjustment and the final threshold remain the rule engine's job.
+            if (fact.field == spec.at("field") && spec.contains("value") && spec.at("value").is_number()) {
+                const auto target = spec.at("value").get<double>();
+                const auto op = spec.at("operator").get<std::string>();
+                if ((op == "gte" && *fact.number >= target) || (op == "lte" && *fact.number <= target) ||
+                    (op == "gt" && *fact.number > target) || (op == "lt" && *fact.number < target) ||
+                    (op == "eq" && *fact.number == target))
+                    score += 0.5;
+            }
+        }
         best = std::max(best, score);
     }
-    return best;
+    const auto text = node.value("sourceText", std::string{}) + " " + node.value("conditionText", std::string{});
+    size_t matchedDimensions = 0;
+    for (const auto& [dimension, terms] : dimensions) {
+        (void)dimension;
+        if (std::any_of(terms.begin(), terms.end(), [&](const auto& term) { return contains(text, term); }))
+            ++matchedDimensions;
+    }
+    return best + std::min<size_t>(matchedDimensions, 2);
 }
 } // namespace
 
@@ -267,10 +307,16 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
     }
     for (const auto& fact : facts) {
         auto found = conditionFields.find(fact.field);
-        if (found == conditionFields.end())
-            continue;
-        for (auto i : found->second) {
-            const auto affinity = conditionAffinity(clauses[i].at("conditionLogic").at("logic"), fact);
+        std::set<size_t> candidates;
+        if (found != conditionFields.end())
+            candidates.insert(found->second.begin(), found->second.end());
+        // Dimension matches also rerank a bounded lexical shortlist when a
+        // finding was extracted under a different clinical field.
+        for (size_t rank = 0; rank < std::min<size_t>(lexical.size(), 40); ++rank)
+            candidates.insert(lexical[rank]);
+        const auto dimensions = dimensionTerms(fact);
+        for (auto i : candidates) {
+            const auto affinity = conditionAffinity(clauses[i].at("conditionLogic").at("logic"), fact, dimensions);
             if (affinity >= 4 && fact.eligible)
                 strong.insert(i);
             const double weight = fact.eligible ? 1.0 : 0.6;
