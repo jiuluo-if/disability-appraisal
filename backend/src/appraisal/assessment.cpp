@@ -314,6 +314,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Json separateConclusions = Json::array();
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
             const auto candidates = batches[batchIndex];
+            auto splitBatch = [&] {
+                Json left = Json::array(), right = Json::array();
+                for (size_t i = 0; i < candidates.size(); ++i)
+                    (i < candidates.size() / 2 ? left : right).push_back(candidates[i]);
+                batches[batchIndex] = std::move(left);
+                batches.insert(batches.begin() + batchIndex + 1, std::move(right));
+            };
             decision = baseDecision;
             Strings allowed, grades;
             for (const auto& candidate : candidates)
@@ -415,20 +422,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
-            if (evidenceDriven) {
-                while (model.tokenCount(context.dump()) > 11500) {
-                    auto shrink = [](OrderedJson& values) {
-                        const size_t count = std::max<size_t>(1, values.size() / 4);
-                        for (size_t i = 0; i < count && !values.empty(); ++i)
-                            values.erase(values.end() - 1);
-                    };
-                    if (!context["sourcePassages"].empty())
-                        shrink(context["sourcePassages"]);
-                    else if (!context["facts"].empty())
-                        shrink(context["facts"]);
-                    else
-                        throw Error(502, "CONTEXT_TOO_LONG", "单条条例超过判级输入预算，请人工复核。");
+            if (evidenceDriven && model.tokenCount(context.dump()) > 11500) {
+                if (candidates.size() > 1) {
+                    splitBatch();
+                    continue;
                 }
+                throw Error(502, "CONTEXT_TOO_LONG", "单条条例的证据超过判级输入预算，请人工复核。");
             }
             Json answer;
             try {
@@ -464,11 +463,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (!evidenceDriven || (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
                                         error.code != "MODEL_CONTEXT_EXCEEDED") || candidates.size() <= 1)
                     throw;
-                Json left = Json::array(), right = Json::array();
-                for (size_t i = 0; i < candidates.size(); ++i)
-                    (i < candidates.size() / 2 ? left : right).push_back(candidates[i]);
-                batches[batchIndex] = std::move(left);
-                batches.insert(batches.begin() + batchIndex + 1, std::move(right));
+                splitBatch();
                 continue;
             }
             const Json initialProposal = answer;
@@ -513,10 +508,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             const bool citationsInInput = citationsValid(answer.at("checks"));
             auto initialDiagnostics = decision.diagnostics;
             bool accepted = false;
+            Json conditionValidation = nullptr;
             Evidence trialEvidence = evidence;
             if (citationsInInput && answer.at("status") == "grade" && selected.is_string() &&
                 std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end()) {
                 auto confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), answer.at("checks"), evidenceDriven);
+                if (evidenceDriven)
+                    conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
                 if (confirmed.status == "preliminary") {
                     decision = std::move(confirmed);
                     accepted = true;
@@ -574,6 +572,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                         {"checks", answer.at("checks")}, {"excluded", excluded},
                                         {"initialProposal", initialProposal}, {"reviewProposal", reviewProposal},
                                         {"validation", {{"citationsInInput", citationsInInput},
+                                                        {"conditionValidation", conditionValidation},
                                                         {"accepted", accepted}, {"excluded", excluded}}}});
                 inputBatches.back()["passageIds"] = Json::array();
                 for (const auto& p : context["sourcePassages"])

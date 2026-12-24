@@ -918,6 +918,9 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven) {
     Decision decision;
+    Json trace = Json::array();
+    if (evidenceDriven)
+        decision.diagnostics["conditionValidation"] = trace;
     evidence.facts.reserve(200);
     const auto& clauses = standard.document.at("clauses");
     auto found = std::find_if(clauses.begin(), clauses.end(), [&](const Json& c) { return c.at("id") == id; });
@@ -976,6 +979,13 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         if (known.met.has_value())
             resolved = known;
         auto verdict = indexed.find(at);
+        std::string reason = known.met == true ? "objective_satisfied" :
+                             known.met == false ? "objective_contradicted" : "semantic_unresolved";
+        auto finish = [&](const Check& result) {
+            if (evidenceDriven)
+                trace.push_back({{"conditionId", id + ":" + std::to_string(at)}, {"reason", reason}});
+            return result;
+        };
         if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
             const auto& check = verdict->second;
             const auto quote = check.value("quote", std::string{});
@@ -984,23 +994,31 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 if (check.value("conditionId", std::string{}) != id + ":" + std::to_string(at) ||
                     passageId.empty() || quote.empty() || check.value("rationale", std::string{}).empty() ||
                     check.value("unknownReason", std::string{}) != "none" ||
-                    !check.contains("factIds") || !check.at("factIds").is_array())
-                    return resolved;
+                    !check.contains("factIds") || !check.at("factIds").is_array()) {
+                    reason = "incomplete_semantic_evidence";
+                    return finish(resolved);
+                }
                 const auto passage = std::find_if(material.passages.begin(), material.passages.end(),
                     [&](const Passage& p) { return p.id() == passageId && material.inScope(p) &&
                                                    contains(p.text, normalize(quote)); });
-                if (passage == material.passages.end())
-                    return resolved;
+                if (passage == material.passages.end()) {
+                    reason = "quote_not_in_passage";
+                    return finish(resolved);
+                }
                 for (const auto& factId : check.at("factIds")) {
-                    if (!factId.is_string())
-                        return resolved;
+                    if (!factId.is_string()) {
+                        reason = "invalid_fact_id";
+                        return finish(resolved);
+                    }
                     auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
                         return f.id == factId && std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
                             return ref.value("passageId", std::string{}) == passageId;
                         });
                     });
-                    if (fact == evidence.facts.end())
-                        return resolved;
+                    if (fact == evidence.facts.end()) {
+                        reason = "fact_not_linked_to_passage";
+                        return finish(resolved);
+                    }
                 }
             }
             if (known.met == true) {
@@ -1025,8 +1043,11 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     if (fact != evidence.facts.end()) {
                         resolved.met = true;
                         resolved.proof.push_back(&*fact);
+                        reason = "semantic_supported";
                     }
-                }
+                } else
+                    reason = !traumaSupported ? "trauma_causation_unconfirmed" :
+                             !quantitySupported ? "quantity_unconfirmed" : "site_unconfirmed";
             }
         }
         auto detail = condition(node, resolved);
@@ -1038,10 +1059,12 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                         detail["model"][key] = verdict->second.at(key);
         }
         conditions.push_back(std::move(detail));
-        return resolved;
+        return finish(resolved);
     };
     const auto& root = found->at("conditionLogic").at("logic");
     auto met = evaluateModel(root);
+    if (evidenceDriven)
+        decision.diagnostics["conditionValidation"] = std::move(trace);
     if ((!indexed.empty() && indexed.rbegin()->first >= index) || met.met != true)
         return decision;
     decision.grade = found->at("grade");
