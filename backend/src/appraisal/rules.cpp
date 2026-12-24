@@ -978,8 +978,18 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     addQuery(whole, 60, 3.0);
     std::string facts;
     std::map<std::string, std::vector<Fact>> injuries;
+    std::set<std::tuple<std::string, std::string, std::string, std::string, std::string, std::string>> indexedFacts;
     for (const auto& fact : evidence.facts)
         if (fact.eligible) {
+            // Repeated reports of the same finding must not outweigh a distinct
+            // injury. Unresolved events retain their source and quotation.
+            const auto event = fact.event.empty() || fact.event.front() == 'U'
+                ? fact.source + ":" + fact.evidence : fact.event;
+            const auto entity = fact.injuryEntity.empty() ? fact.evidence : fact.injuryEntity;
+            const auto value = fact.value.dump() + ":" + fact.unit + ":" + fact.attributes.dump() + ":" + fact.concepts.dump();
+            const auto key = std::make_tuple(event, entity, fact.side, fact.field, value, fact.certainty);
+            if (!indexedFacts.insert(key).second)
+                continue;
             if (!fact.injuryEntity.empty())
                 injuries[fact.injuryEntity].push_back(fact);
             facts += fact.evidence + "\n";
