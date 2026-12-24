@@ -371,8 +371,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     routing = model.complete(Stage::Reference,
                     "综合查看全部候选条例和原文，按真实损伤、部位、性质、程度及时间因果选择最可能适用的条例。"
                     "同一损伤比较具体条件及等级，避免只选一般条款。此步仅选择待核验条例。"
-                    "status填grade，clauseId填首选，additionalSelections最多列两条重要竞争或独立条例，"
-                    "separationBasis说明关系。checks和各条checks填[]。无法选择时填review，clauseId填null。"
+                    "status填review，clauseId填首选，additionalSelections最多列两条重要竞争或独立条例，"
+                    "separationBasis说明关系。checks和各条checks填[]。无法选择时clauseId填null。"
                         "不得凭空补充事实。", context, ids, grades, true);
                 } catch (const Error& error) {
                     if (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
@@ -381,7 +381,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
                 stages["globalRouting"] = routing;
                 std::set<std::string> selected;
-                if (routing.is_object() && routing.at("status") == "grade" && routing.at("clauseId").is_string()) {
+                if (routing.is_object() && (routing.at("status") == "grade" || routing.at("status") == "review") &&
+                    routing.at("clauseId").is_string()) {
                     const auto id = routing.at("clauseId").get<std::string>();
                     if (std::find(ids.begin(), ids.end(), id) != ids.end())
                         selected.insert(id);
