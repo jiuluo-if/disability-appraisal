@@ -115,6 +115,47 @@ bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
     return node.contains("children") && std::any_of(node["children"].begin(), node["children"].end(),
                                                     [&](const Json& child) { return matchesFacts(child, facts); });
 }
+
+double conditionAffinity(const Json& node, const Fact& fact) {
+    if (node.contains("children")) {
+        double best = 0;
+        for (const auto& child : node.at("children"))
+            best = std::max(best, conditionAffinity(child, fact));
+        return best;
+    }
+    double best = 0;
+    for (const char* key : {"factMatch", "predicate", "confirmedBy"}) {
+        if (!node.contains(key))
+            continue;
+        const auto& spec = node.at(key);
+        const bool field = fieldMatches(spec, fact) ||
+            (fact.field == "measurement" && spec.contains("unit") && spec.at("unit").is_string() &&
+             fact.unit == spec.at("unit").get_ref<const std::string&>());
+        double score = 0;
+        for (const char* terms : {"values", "valueIncludes", "evidenceAliases"})
+            if (spec.contains(terms))
+                for (const auto& term : spec.at(terms))
+                    if (term.is_string() && !term.get_ref<const std::string&>().empty() &&
+                        contains(fact.evidence, normalize(term)))
+                        score = std::max(score, field ? 4.0 : 2.0);
+        if (spec.contains("evidenceGroups")) {
+            size_t matched = 0;
+            for (const auto& group : spec.at("evidenceGroups"))
+                if (std::any_of(group.begin(), group.end(), [&](const Json& term) {
+                        return term.is_string() && contains(fact.evidence, normalize(term));
+                    }))
+                    ++matched;
+            if (matched)
+                score = std::max(score, matched == spec.at("evidenceGroups").size() ? 5.0 :
+                                        double(matched) / spec.at("evidenceGroups").size());
+        }
+        if (spec.contains("operator") && field && fact.number && spec.contains("unit") && spec.at("unit").is_string() &&
+            fact.unit == spec.at("unit").get_ref<const std::string&>())
+            score += 2;
+        best = std::max(best, score);
+    }
+    return best;
+}
 } // namespace
 
 std::set<std::string> logicFields(const Json& node) {
@@ -152,6 +193,22 @@ Catalog::Catalog(const std::string& type)
     const auto& clauses = document.at("clauses");
     for (size_t i = 0; i < clauses.size(); ++i) {
         const auto& clause = clauses[i];
+        const auto& annotation = clause.at("conditionLogic");
+        if (annotation.at("annotation") == "explicit") {
+            auto keys = logicFields(annotation.at("logic"));
+            std::function<void(const Json&)> indexGroups = [&](const Json& node) {
+                for (const char* key : {"factMatch", "predicate", "confirmedBy"})
+                    if (node.contains(key) && node.at(key).contains("evidenceGroups"))
+                        keys.insert({"anatomical_site", "injury_type", "diagnosis", "imaging_finding",
+                                     "functional_impairment", "clinical_finding", "measurement"});
+                if (node.contains("children"))
+                    for (const auto& child : node.at("children"))
+                        indexGroups(child);
+            };
+            indexGroups(annotation.at("logic"));
+            for (const auto& key : keys)
+                conditionFields[key].push_back(i);
+        }
         for (size_t f = 0; f < fields.size(); ++f) {
             std::map<std::string, unsigned> counts;
             for (const auto& term : tokens(clause[f == 0 ? "text" : "category"]))
@@ -165,6 +222,46 @@ Catalog::Catalog(const std::string& type)
     }
     for (auto& field : fields)
         field.averageLength /= clauses.size();
+}
+
+std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limit, const std::vector<Fact>& facts) const {
+    const auto& clauses = document.at("clauses");
+    if (facts.empty())
+        return search(text, limit, {}, false);
+    std::vector<double> scores(clauses.size(), 0);
+    const auto lexical = search(text, clauses.size(), {}, false);
+    for (size_t i = 0; i < lexical.size(); ++i)
+        scores[lexical[i]] = 2.0 / (1.0 + i);
+    // Count each field once per clause so repeated reports do not inflate rank.
+    std::map<size_t, std::map<std::string, double>> support;
+    std::set<size_t> strong;
+    for (const auto& fact : facts) {
+        auto found = conditionFields.find(fact.field);
+        if (found == conditionFields.end())
+            continue;
+        for (auto i : found->second) {
+            const auto affinity = conditionAffinity(clauses[i].at("conditionLogic").at("logic"), fact);
+            if (affinity >= 4 && fact.eligible)
+                strong.insert(i);
+            const double weight = fact.eligible ? 1.0 : 0.6;
+            auto& saved = support[i][fact.field];
+            saved = std::max(saved, affinity * weight);
+        }
+    }
+    for (const auto& [i, fields] : support)
+        for (const auto& [field, score] : fields)
+            scores[i] += score;
+    std::vector<size_t> ranked;
+    for (size_t i = 0; i < scores.size(); ++i)
+        if (scores[i] > 0)
+            ranked.push_back(i);
+    std::stable_sort(ranked.begin(), ranked.end(), [&](size_t a, size_t b) { return scores[a] > scores[b]; });
+    // Retain strong structured matches beyond the lexical limit for recall.
+    size_t keep = std::min(limit, ranked.size());
+    while (keep < ranked.size() && scores[ranked[keep]] >= 6.0 && strong.count(ranked[keep]))
+        ++keep;
+    ranked.resize(keep);
+    return ranked;
 }
 
 std::vector<size_t> Catalog::search(const std::string& text, size_t limit, const std::vector<Fact>& facts,

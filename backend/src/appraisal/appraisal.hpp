@@ -65,8 +65,10 @@ struct Catalog {
         double averageLength = 0;
     };
     std::array<FieldIndex, 2> fields;
+    std::map<std::string, std::vector<size_t>> conditionFields;
     std::vector<size_t> search(const std::string& text, size_t limit, const std::vector<Fact>& facts = {},
                                bool includeRuleMatches = true) const;
+    std::vector<size_t> searchEvidence(const std::string& text, size_t limit, const std::vector<Fact>& facts) const;
     std::string hints(const std::vector<size_t>& candidates) const;
 };
 const Catalog& catalog(const std::string& type);

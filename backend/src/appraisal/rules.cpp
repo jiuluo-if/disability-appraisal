@@ -910,7 +910,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
                         const std::vector<Fact>& facts = std::vector<Fact>{}) {
         if (text.empty())
             return;
-        const auto hits = standard.search(text, limit, facts, facts.empty());
+        const auto hits = standard.searchEvidence(text, limit, facts);
         for (size_t rank = 0; rank < hits.size(); ++rank)
             scores[hits[rank]] += weight / (1.0 + rank);
     };

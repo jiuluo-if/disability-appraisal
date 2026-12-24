@@ -17,7 +17,11 @@ int main(int argc, char** argv) {
         auto options = modelCandidates(standard, material, evidence, request.at("description").get<std::string>(), candidates);
         auto candidateChecks = checkClauses(standard, candidates, material, evidence);
         Strings evidenceIds;
-        auto evidenceOptions = evidenceCandidates(standard, material, evidence, evidenceIds);
+        Json deferred = Json::array();
+        auto evidenceOptions = evidenceCandidates(standard, material, evidence, evidenceIds, nullptr, &deferred);
+        Strings deferredIds;
+        for (const auto& candidate : deferred)
+            deferredIds.push_back(candidate.at("clauseId").get<std::string>());
         size_t reviewOnly = 0;
         for (const auto& candidate : evidenceOptions)
             reviewOnly += candidate.value("reviewOnly", false);
@@ -27,6 +31,7 @@ int main(int argc, char** argv) {
         std::cout << Json{{"checks", checks}, {"facts", facts}, {"candidateCount", candidates.size()},
                           {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks},
                           {"evidenceCandidateIds", evidenceIds}, {"evidenceCandidateBytes", evidenceOptions.dump().size()},
+                          {"deferredCandidateIds", deferredIds},
                           {"evidenceReviewOnlyCount", reviewOnly}}.dump();
         return 0;
     }
