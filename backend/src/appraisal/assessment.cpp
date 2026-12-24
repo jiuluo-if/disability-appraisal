@@ -708,7 +708,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 return std::all_of(checks.begin(), checks.end(), citationValid);
             };
             Json citationRepairs = Json::array();
-            auto unresolvedChecks = [&](const std::string& id, const Json& checks) {
+            auto bindCitations = [&](const Json& checks) {
                 if (!evidenceDriven)
                     return checks;
                 auto bound = checks;
@@ -760,7 +760,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         citationRepairs.push_back({{"conditionId", check.value("conditionId", std::string{})},
                                                    {"passageRebound", rebound}, {"removedFactIds", removed}});
                 }
-                return selectUnresolvedChecks(candidates, id, bound, material, evidence);
+                return bound;
+            };
+            auto unresolvedChecks = [&](const std::string& id, const Json& checks) {
+                auto bound = bindCitations(checks);
+                return evidenceDriven ? selectUnresolvedChecks(candidates, id, bound, material, evidence) : bound;
             };
             auto exclusionCitationsValid = [&](const Json& checks) {
                 std::set<std::string> verified;
@@ -841,19 +845,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics["modelStatus"] = answer.at("status");
             decision.diagnostics["modelChecks"] = answer.at("checks");
             if (evidenceDriven) {
+                const auto scopedChecks = answer.at("status") == "not_minor" ? bindCitations(answer.at("checks"))
+                                                                            : Json::array();
                 Json scopedExclusions = answer.at("status") == "not_minor"
-                    ? exclusionScope(candidates, answer.at("checks")) : Json::array();
+                    ? exclusionScope(candidates, scopedChecks) : Json::array();
                 const bool exclusionProposed = input.type == "injury" && answer.at("status") == "not_minor" &&
-                    exclusionCitationsValid(answer.at("checks")) &&
-                    selected.is_null() && !scopedExclusions.empty();
-                const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, answer.at("checks"));
+                    exclusionCitationsValid(scopedChecks) &&
+                    (selected.is_null() || (selected.is_string() &&
+                     std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end())) &&
+                    !scopedExclusions.empty();
+                const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks);
                 if (exclusionProposed) {
                     for (const auto& candidate : scopedExclusions)
                         exclusionCandidates.push_back(candidate);
-                    for (const auto& check : answer.at("checks")) {
+                    for (const auto& check : scopedChecks) {
                         exclusionChecks.push_back(check);
                     }
-                    appendExclusionEvidence(scopedExclusions, answer.at("checks"));
+                    appendExclusionEvidence(scopedExclusions, scopedChecks);
                 }
                 inputBatches.push_back({{"clauseIds", allowed}, {"modelClauseId", selected},
                                         {"status", answer.at("status")}, {"accepted", accepted},
@@ -1139,8 +1147,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             error.code != "MODEL_CONTEXT_EXCEEDED")
                             throw;
                     }
-                    if (exclusionComparison.is_object() && exclusionComparison.at("status") == "not_minor" &&
-                        exclusionComparison.at("clauseId").is_null()) {
+                    if (exclusionComparison.is_object() && exclusionComparison.at("status") == "not_minor") {
                         const auto& checks = exclusionComparison.at("checks");
                         auto scope = exclusionScope(allCandidates, checks);
                         std::set<std::string> permitted(ids.begin(), ids.end());
