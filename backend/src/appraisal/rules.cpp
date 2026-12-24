@@ -39,6 +39,10 @@ bool historicalFinding(const std::string& evidence, const std::string& finding) 
     return !cues.empty() && !hasAny(cues.back().group[0], {"本次", "此次", "当前", "。", ";", "\n"});
 }
 
+bool hasQuantifiedRequirement(const std::string& text) {
+    return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚))", 1).empty();
+}
+
 bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) {
     if (fact.field.rfind("scoped_", 0) == 0 || fact.field == "measurement" || fact.field == "prior_injury")
         return false;
@@ -77,6 +81,8 @@ bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) 
         if (fact.certainty == "derived" && fact.value == "外伤性鼓膜穿孔6周不能自行愈合")
             return true;
         auto value = fact.value.get<std::string>();
+        if (hasQuantifiedRequirement(value) && !contains(fact.evidence, normalize(value)))
+            return false;
         const int size = length16(value);
         return anyPhrase(spec, "evidenceAliases", fact.evidence) ||
                (size >= 2 && contains(fact.evidence, slice16(value, size - 2, size)) &&

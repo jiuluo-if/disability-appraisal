@@ -81,6 +81,26 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("检查外伤性鼓膜穿孔未愈合。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact fact{};
+        fact.id = "F1";
+        fact.field = "clinical_finding";
+        fact.value = "外伤性鼓膜穿孔6周不能自行愈合";
+        fact.evidence = "外伤性鼓膜穿孔未愈合";
+        fact.source = "description";
+        fact.event = "E1";
+        fact.certainty = "reported";
+        fact.eligible = true;
+        evidence.facts.push_back(fact);
+        if (checkClause(standard, "5.3.4.a", material, evidence) == true) {
+            std::cerr << "An unmeasured follow-up must not satisfy a six-week requirement\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("本次心脏损伤。复查心功能不全。")}};
         Material material(sources, "");
         Json output = {{"facts", Json::array({
@@ -118,7 +138,7 @@ int main(int argc, char** argv) {
         Fact consequence = injury;
         consequence.id = "F2";
         consequence.value = "遗留心功能不全（心功能IV级）";
-        consequence.evidence = consequence.value.get<std::string>();
+        consequence.evidence = normalize(consequence.value.get<std::string>());
         evidence.facts = {injury, consequence};
         const bool linked = checkClause(standard, "5.6.1.a", material, evidence) == true;
         evidence.facts[1].injuryEntity = "description:0:I2";
