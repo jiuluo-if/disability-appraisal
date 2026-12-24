@@ -346,6 +346,31 @@ int main(int argc, char** argv) {
         }
     }
     {
+        Fact a{};
+        a.id = "F1"; a.field = "diagnosis"; a.value = "左桡骨远端骨折";
+        a.evidence = "诊断左桡骨远端骨折"; a.source = "description"; a.event = "E1";
+        a.injuryEntity = "description:0:I1"; a.eligible = true; a.certainty = "reported";
+        Fact b = a;
+        b.id = "F2"; b.field = "imaging_finding"; b.evidence = "影像提示左桡骨远端骨折";
+        b.source = "image-1"; b.injuryEntity = "image-1:0:I1";
+        Evidence linked;
+        linked.facts = {a, b};
+        mergeClinicalFindings(linked);
+        if (linked.facts[0].injuryEntity != linked.facts[1].injuryEntity) {
+            std::cerr << "Identical localized diagnoses should link across reports\n";
+            ++failures;
+        }
+        Fact c = a;
+        c.id = "F3"; c.injuryEntity = "description:0:I2"; c.evidence = "另记左桡骨远端骨折";
+        Evidence ambiguous;
+        ambiguous.facts = {a, b, c};
+        mergeClinicalFindings(ambiguous);
+        if (ambiguous.facts[0].injuryEntity == ambiguous.facts[1].injuryEntity) {
+            std::cerr << "Ambiguous injuries must remain separate\n";
+            ++failures;
+        }
+    }
+    {
         Evidence evidence;
         Fact a{};
         a.id = "F1";

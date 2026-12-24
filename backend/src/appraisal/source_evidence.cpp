@@ -286,6 +286,43 @@ void mergeClinicalFindings(Evidence& evidence) {
                 prior->auxiliary[attr.key()] = attr.value();
     }
     evidence.facts = std::move(merged);
+    // Reports may describe the same localized injury in different sentences.
+    // Link only an identical, explicitly quoted diagnosis in the same event
+    // and on the same side. Ambiguous entities within a batch stay separate.
+    using InjuryKey = std::tuple<std::string, std::string, std::string>;
+    std::map<InjuryKey, std::vector<const Fact*>> diagnoses;
+    for (const auto& f : evidence.facts) {
+        if (!f.eligible || f.injuryEntity.empty() || f.event.empty() || f.event.front() == 'U' ||
+            (f.field != "diagnosis" && f.field != "imaging_finding") || !f.value.is_string())
+            continue;
+        const auto finding = normalize(f.value.get<std::string>());
+        if (!contains(f.evidence, finding) ||
+            !hasAny(finding, {"左", "右"}) || (contains(finding, "左") && contains(finding, "右")) ||
+            !hasAny(finding, {"眼眶", "眶壁", "桡骨", "尺骨", "肱骨", "股骨", "胫骨", "腓骨", "锁骨", "肩胛骨",
+                              "眼球", "肾", "肺", "肝", "耳", "髋", "膝", "踝", "腕", "肘"}) ||
+            !hasAny(finding, {"远端", "近端", "中段", "下壁", "内壁", "外壁", "上壁", "眶底", "骨干", "髁", "颈部"}) ||
+            !hasAny(finding, {"骨折", "破裂", "穿孔", "脱位", "断裂", "挫伤", "撕裂"}))
+            continue;
+        diagnoses[{f.event, finding, contains(finding, "左") ? "left" : "right"}].push_back(&f);
+    }
+    for (const auto& [key, observations] : diagnoses) {
+        std::map<std::string, std::string> batches;
+        std::set<std::string> sources;
+        bool ambiguous = false;
+        for (const auto* f : observations) {
+            const auto entity = canonicalEntity(f->injuryEntity);
+            const auto batch = entity.substr(0, entity.rfind(':'));
+            auto [it, inserted] = batches.emplace(batch, entity);
+            ambiguous |= !inserted && it->second != entity;
+            sources.insert(f->source);
+        }
+        if (ambiguous || sources.size() < 2 || batches.size() < 2)
+            continue;
+        const auto anchor = batches.begin()->second;
+        for (const auto& [batch, entity] : batches)
+            if (entity != anchor)
+                entityAliases[entity] = anchor;
+    }
     auto replace = [&](Strings ids) {
         Strings result;
         for (const auto& id : ids)

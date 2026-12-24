@@ -461,7 +461,8 @@ Check leaf(const Json& node, const Context& ctx) {
 }
 
 bool requiresInjuryLink(const Json& node) {
-    if (hasAny(node.value("sourceText", std::string{}), {"遗留", "该损伤", "该骨折", "损伤致", "骨折致"}))
+    if (hasAny(node.value("sourceText", std::string{}),
+               {"遗留", "后遗", "该损伤", "该骨折", "损伤致", "骨折致", "导致", "所致", "继发"}))
         return true;
     return node.contains("children") && std::any_of(node.at("children").begin(), node.at("children").end(),
         [](const Json& child) { return requiresInjuryLink(child); });
@@ -473,11 +474,13 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
     for (auto* first : checks.front().proof) {
         bool common = std::all_of(checks.begin() + 1, checks.end(), [&](const Check& c) {
             return std::any_of(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
-                if (linkedInjury && !first->injuryEntity.empty() && !f->injuryEntity.empty() &&
-                    first->injuryEntity != f->injuryEntity &&
-                    first->injuryEntity.substr(0, first->injuryEntity.rfind(':')) ==
-                        f->injuryEntity.substr(0, f->injuryEntity.rfind(':')))
-                    return false;
+                if (linkedInjury && first != f) {
+                    const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
+                    const bool sameStatement = first->source == f->source && first->evidence == f->evidence;
+                    const bool distinctEntities = !first->injuryEntity.empty() && !f->injuryEntity.empty() && !sameEntity;
+                    if (distinctEntities || (!sameEntity && !sameStatement))
+                        return false;
+                }
                 return (!first->event.empty() && first->event == f->event) ||
                        (first->event == f->event && first->source == f->source && first->evidence == f->evidence) ||
                        (sharedFact && first == f);

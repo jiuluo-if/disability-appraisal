@@ -538,14 +538,41 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
                 return true;
             };
+            auto unresolvedChecks = [&](const std::string& id, const Json& checks) {
+                if (!evidenceDriven)
+                    return checks;
+                std::set<std::string> unresolved;
+                std::function<void(const Json&)> collect = [&](const Json& node) {
+                    if (node.contains("children")) {
+                        for (const auto& child : node.at("children"))
+                            collect(child);
+                    } else if (node.contains("conditionId") && node.value("state", "") != "satisfied" &&
+                               node.value("state", "") != "contradicted")
+                        unresolved.insert(node.at("conditionId").get<std::string>());
+                };
+                for (const auto& candidate : candidates)
+                    if (candidate.at("clauseId") == id)
+                        collect(candidate.at("logic"));
+                Json result = Json::array();
+                for (const auto& check : checks)
+                    if (check.contains("conditionId") && check.at("conditionId").is_string() &&
+                        unresolved.count(check.at("conditionId").get<std::string>()))
+                        result.push_back(check);
+                return result;
+            };
             const bool citationsInInput = citationsValid(answer.at("checks"));
             auto initialDiagnostics = decision.diagnostics;
             bool accepted = false;
+            bool gradingCitationsInInput = false;
             Json conditionValidation = nullptr;
             Evidence trialEvidence = evidence;
-            if (citationsInInput && answer.at("status") == "grade" && selected.is_string() &&
+            if (answer.at("status") == "grade" && selected.is_string() &&
                 std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end()) {
-                auto confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), answer.at("checks"), evidenceDriven);
+                const auto checks = unresolvedChecks(selected.get<std::string>(), answer.at("checks"));
+                Decision confirmed;
+                gradingCitationsInInput = citationsValid(checks);
+                if (gradingCitationsInInput)
+                    confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), checks, evidenceDriven);
                 if (evidenceDriven)
                     conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
                 if (confirmed.status == "preliminary") {
@@ -605,6 +632,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                         {"checks", answer.at("checks")}, {"excluded", excluded},
                                         {"initialProposal", initialProposal}, {"reviewProposal", reviewProposal},
                                         {"validation", {{"citationsInInput", citationsInInput},
+                                                        {"gradingCitationsInInput", gradingCitationsInInput},
                                                         {"conditionValidation", conditionValidation},
                                                         {"accepted", accepted}, {"excluded", excluded}}}});
                 inputBatches.back()["passageIds"] = Json::array();
@@ -625,14 +653,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     };
                     collectProof(decision);
                     for (const auto& extra : answer.at("additionalSelections")) {
-                        if (!extra.at("clauseId").is_string() || extra.at("separationBasis").get<std::string>().empty() ||
-                            !citationsValid(extra.at("checks")))
+                        if (!extra.at("clauseId").is_string() || extra.at("separationBasis").get<std::string>().empty())
                             continue;
                         const auto id = extra.at("clauseId").get<std::string>();
                         if (id == selected || std::find(allowed.begin(), allowed.end(), id) == allowed.end())
                             continue;
                         auto extraEvidence = trialEvidence;
-                        auto independent = confirmModelClause(standard, material, extraEvidence, id, extra.at("checks"), true);
+                        const auto checks = unresolvedChecks(id, extra.at("checks"));
+                        if (!citationsValid(checks))
+                            continue;
+                        auto independent = confirmModelClause(standard, material, extraEvidence, id, checks, true);
                         if (independent.status != "preliminary")
                             continue;
                         bool overlaps = false;
