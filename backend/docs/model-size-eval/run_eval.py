@@ -114,6 +114,8 @@ def main():
     parser.add_argument("--assessment-type", choices=("all", "injury", "disability"), default="all")
     parser.add_argument("--sample-per-label", type=int, help="Select this many cases per historical label by stable hash")
     parser.add_argument("--no-resume", action="store_true")
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="将逐批模型提议和校验记录写入本地结果文件，可能包含病例原文")
     args = parser.parse_args()
     if args.timeout < 1 or args.repeat < 1 or args.limit is not None and args.limit < 1:
         parser.error("timeout and limit must be positive")
@@ -162,6 +164,7 @@ def main():
         for index, (case, repeat_index) in enumerate(pending, 1):
             started = time.perf_counter()
             error_code = ""
+            diagnostics = {}
             try:
                 result, http_status, error_code, request_id = request_case(args.base_url, case, args.timeout)
                 if result and args.expected_model and result.get("model") != args.expected_model:
@@ -290,6 +293,8 @@ def main():
                     "requestId": "",
                     "elapsedSeconds": round(elapsed, 3),
                 }
+            if args.diagnostics and diagnostics:
+                row["retrievalDiagnostics"] = diagnostics
             row["repeatIndex"] = repeat_index
             row.update(pipeline=args.pipeline, codeSha256=code_hash, dataSha256=data_hash, partition=args.partition,
                        repeatCount=args.repeat)
