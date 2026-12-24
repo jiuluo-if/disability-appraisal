@@ -97,6 +97,37 @@ def predicted_status(result):
     return result.get("status")
 
 
+def proposal_metrics(diagnostics, grades, expected_grade):
+    """Aggregate actual proposals across batches and reviews."""
+    if "inputBatches" not in diagnostics:
+        return None
+    proposed = set()
+    for batch in diagnostics.get("inputBatches") or []:
+        if not isinstance(batch.get("initialProposal"), dict) and batch.get("status") in ("grade", "review"):
+            if batch.get("modelClauseId"):
+                proposed.add(batch["modelClauseId"])
+        for proposal in (batch.get("initialProposal"), batch.get("reviewProposal")):
+            if not isinstance(proposal, dict):
+                continue
+            if proposal.get("status") in ("grade", "review") and proposal.get("clauseId"):
+                proposed.add(proposal["clauseId"])
+            proposed.update(s["clauseId"] for s in proposal.get("additionalSelections") or []
+                            if isinstance(s, dict) and s.get("clauseId"))
+    validated = None
+    if "validatedProposals" in diagnostics:
+        validated = {ref["id"] for proposal in diagnostics.get("validatedProposals") or []
+                     for ref in proposal.get("references") or [] if ref.get("relation") == "supports"}
+    correct = {clause for clause in proposed if grades.get(clause) == expected_grade} if expected_grade else set()
+    return {
+        "proposed": sorted(proposed),
+        "validated": sorted(validated) if validated is not None else None,
+        "accepted": any(b.get("accepted") is True for b in diagnostics.get("inputBatches") or []),
+        "correctGradeProposed": bool(correct) if expected_grade else None,
+        "correctGradeRejected": bool(correct - validated) if correct and validated is not None else
+                                False if not correct and expected_grade and validated is not None else None,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-id", required=True, help="Name plus parameter count and GGUF SHA prefix")
@@ -127,12 +158,18 @@ def main():
         parser.error("sample-per-label must be positive")
     data_hash = hashlib.sha256(args.data.read_bytes()).hexdigest()
     source = HERE.parents[1]
+    standards = {
+        kind: {clause["id"]: clause["grade"] for clause in json.loads(path.read_text(encoding="utf-8"))["clauses"]}
+        for kind, path in (("injury", source / "src/appraisal/core/injury.json"),
+                           ("disability", source / "data/disability.json"))
+    }
     files = sorted(p for directory in (source / "src" / "appraisal", source / "data")
                    for p in directory.rglob("*") if p.is_file() and p.suffix in (".cpp", ".hpp", ".py", ".json", ".txt"))
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.relative_to(source).as_posix().encode())
         digest.update(path.read_bytes())
+    digest.update(Path(__file__).read_bytes())
     code_hash = digest.hexdigest()
     done = set() if args.no_resume else existing_keys(args.output, args.model_id, args.pipeline, code_hash,
                                                      data_hash, args.partition, args.repeat)
@@ -190,8 +227,10 @@ def main():
                     actual_grade == expected["grade"] and (actual_status == expected["status"] or
                     expected["status"] == "insufficient" and actual_status == "needs_review"))
                 diagnostics = (result or {}).get("retrievalDiagnostics") or {}
-                proposed = diagnostics.get("modelGrade")
-                accepted = diagnostics.get("modelAccepted")
+                proposals = proposal_metrics(diagnostics, standards[case["assessmentType"]], expected["grade"])
+                accepted = proposals["accepted"] if proposals else diagnostics.get("modelAccepted")
+                proposed_grades = sorted({standards[case["assessmentType"]][clause] for clause in proposals["proposed"]
+                                          if clause in standards[case["assessmentType"]]}) if proposals else None
                 evidence_quotes = case.get("referenceEvidence")
                 fact_text = "\n".join(f.get("evidence", "") for f in (result or {}).get("facts", []))
                 evidence_recall = (sum(q in fact_text for q in evidence_quotes) / len(evidence_quotes)
@@ -269,11 +308,16 @@ def main():
                                     if allowed and result and "retrievalDiagnostics" in result
                                     and "retainedClauseIds" in result["retrievalDiagnostics"] else None),
                     "executionMetrics": (result or {}).get("executionMetrics"),
-                    "modelClauseId": ((result or {}).get("retrievalDiagnostics") or {}).get("modelClauseId"),
-                    "modelGrade": ((result or {}).get("retrievalDiagnostics") or {}).get("modelGrade"),
+                    "modelClauseId": (proposals["proposed"][0] if len(proposals["proposed"]) == 1 else None)
+                                     if proposals else diagnostics.get("modelClauseId"),
+                    "modelGrade": (proposed_grades[0] if len(proposed_grades) == 1 else None)
+                                  if proposals else diagnostics.get("modelGrade"),
+                    "modelProposedGrades": proposed_grades,
                     "modelAccepted": accepted,
-                    "correctModelRejected": (int(proposed == expected["grade"] and not accepted)
-                                             if proposed is not None and accepted is not None else None),
+                    "batchProposedClauseIds": proposals["proposed"] if proposals else None,
+                    "validatedProposalClauseIds": proposals["validated"] if proposals else None,
+                    "correctModelRejected": (int(proposals["correctGradeRejected"])
+                                             if proposals and proposals["correctGradeRejected"] is not None else None),
                     "factEvidenceRecall": evidence_recall,
                     "dimensionRecall": dimension_scores or None,
                     "dimensionPrecisionCounts": precision_counts,
@@ -282,15 +326,17 @@ def main():
                     "globalModelInputHit": stage_hit("globalModelInputClauseIds"),
                     "programConfirmedHit": stage_hit("programConfirmedClauseIds"),
                     "finalClauseHit": stage_hit("finalClauseIds"),
-                    "modelGradeWhenInput": (int(proposed == expected["grade"])
-                                             if input_hit == 1 and "modelGrade" in diagnostics else None),
+                    "modelGradeWhenInput": (int(proposals["correctGradeProposed"])
+                                             if input_hit == 1 and proposals and
+                                             proposals["correctGradeProposed"] is not None else None),
                     "conditionEvidenceCoverage": (len(required_conditions & covered) / len(required_conditions)
                                                   if required_conditions else None),
                     "objectiveConditionCoverage": (len(required_conditions & objective) / len(required_conditions)
                                                    if required_conditions else None),
                     "semanticConditionCoverage": (len(required_conditions & semantic) / len(required_conditions)
                                                   if required_conditions else None),
-                    "modelInvoked": "modelGrade" in ((result or {}).get("retrievalDiagnostics") or {}),
+                    "modelInvoked": bool(diagnostics.get("inputBatches") or diagnostics.get("globalModelInputClauseIds"))
+                                    if "inputBatches" in diagnostics else None,
                     "elapsedSeconds": round(elapsed, 3),
                 }
             except (OSError, TimeoutError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:

@@ -175,7 +175,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
                         Json* stages = nullptr, Json* deferred = nullptr);
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven = false);
-bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks);
+bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks, const Evidence* evidence);
 Json exclusionScope(const Json& candidates, const Json& checks);
 
 struct Config {

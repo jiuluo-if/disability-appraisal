@@ -264,7 +264,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     const std::string sourceText = input.description + "\n" + recognized;
     const int extractionChunk = model.config.chunkChars ? model.config.chunkChars : (evidenceDriven ? 5000 : 0);
     const bool splitSources = evidenceDriven || (extractionChunk && (model.config.chunkChars || length16(sourceText) > extractionChunk));
-    if (!splitSources) {
+    if (evidenceDriven && !material.reviewReason.empty()) {
+        // Event scope is unresolved before extraction. No model can select
+        // the user's event from a date that is missing or ambiguous.
+        for (const auto& source : sources)
+            extractionCoverage.push_back({{"sourceId", source.id}, {"start", 0},
+                                          {"end", length16(source.text)}, {"status", "event_scope_review"}});
+    } else if (!splitSources) {
         std::string prompt = evidenceDriven ? std::string(contract::evidenceFactPrompt)
                                             : std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
         nlohmann::ordered_json body = {{"description", input.description}, {"recognizedText", recognized}};
@@ -905,7 +911,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     (selected.is_null() || (selected.is_string() &&
                      std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end())) &&
                     !scopedExclusions.empty();
-                const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks);
+                const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks, &evidence);
                 if (exclusionProposed) {
                     for (const auto& candidate : scopedExclusions)
                         exclusionCandidates.push_back(candidate);
@@ -1241,7 +1247,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         std::set<std::string> permitted(ids.begin(), ids.end());
                         globallyExcluded = !scope.empty() && std::all_of(scope.begin(), scope.end(), [&](const Json& c) {
                             return permitted.count(c.at("clauseId").get<std::string>()) != 0;
-                        }) && confirmExclusions(material, scope, checks);
+                        }) && confirmExclusions(material, scope, checks, &evidence);
                         if (globallyExcluded) {
                             exclusionQuotes.clear();
                             appendExclusionEvidence(scope, checks);

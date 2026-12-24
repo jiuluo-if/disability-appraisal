@@ -39,20 +39,6 @@ bool retrospective(const std::string& text) {
                 .empty();
 }
 
-bool currentInjury(const std::string& text) {
-    for (
-        const auto& cue : matches(
-            text,
-            R"((?:本次|此次|当前)(?:交通)?(?:事故|外伤|受伤|损伤)(?:后|中)?|(?:车祸|交通事故|外伤|砍伤|殴打)后|(?:头(?:面|颈)?部|身体)(?:受击|遭受?打击|被击打|被击中)(?:后)?)")) {
-        const auto after = slice16(text, cue.end, cue.end + 40);
-        if (hasAny(after, {"受伤", "骨折", "破裂", "损伤", "挫伤", "创口", "穿透创", "贯通伤", "出血", "脱位", "撕裂",
-                           "断裂", "昏迷", "神志障碍", "意识障碍"}) &&
-            !hasAny(after, {"未见", "未发现", "排除", "否认"}))
-            return true;
-    }
-    return false;
-}
-
 bool oneUndatedInjury(const Material& material) {
     int count = 0, impacts = 0;
     static constexpr char pattern[] =
@@ -244,6 +230,75 @@ void resolveSourceReferences(Evidence& evidence, const std::vector<Source>& sour
 
 // Canonical model findings can repeat a parser finding with a longer, overlapping quotation.
 void mergeClinicalFindings(Evidence& evidence) {
+    // A model's batch-local ID is a proposal. Reject the whole association
+    // when its explicit anatomical, side or injury attributes disagree.
+    struct ProposedEntity {
+        std::set<std::string> events, sides, sites, injuries;
+        size_t observations = 0;
+    };
+    std::map<std::string, ProposedEntity> proposed;
+    auto siteName = [](std::string site) {
+        site = normalize(site);
+        for (const auto* side : {"左侧", "右侧", "左", "右"})
+            if (site.rfind(side, 0) == 0) {
+                site.erase(0, std::string(side).size());
+                break;
+            }
+        return site;
+    };
+    for (const auto& f : evidence.facts) {
+        if (!f.eligible || f.injuryEntity.empty())
+            continue;
+        auto& entity = proposed[f.injuryEntity];
+        ++entity.observations;
+        if (!f.event.empty() && f.event.front() != 'U') entity.events.insert(f.event);
+        auto side = [&](const std::string& text) {
+            const bool left = contains(text, "左") || text == "left";
+            const bool right = contains(text, "右") || text == "right";
+            if (left) entity.sides.insert("left");
+            if (right) entity.sides.insert("right");
+        };
+        side(f.side);
+        if (f.attributes.contains("anatomy") && f.attributes.at("anatomy").is_string()) {
+            const auto site = f.attributes.at("anatomy").get<std::string>();
+            side(site);
+            if (!siteName(site).empty()) entity.sites.insert(siteName(site));
+        } else if (f.field == "anatomical_site" && f.value.is_string()) {
+            const auto site = f.value.get<std::string>();
+            side(site);
+            if (!siteName(site).empty()) entity.sites.insert(siteName(site));
+        }
+        if (f.attributes.contains("injury") && f.attributes.at("injury").is_string()) {
+            const auto injury = normalize(f.attributes.at("injury").get<std::string>());
+            if (!injury.empty()) entity.injuries.insert(injury);
+        } else if (f.field == "injury_type" && f.value.is_string()) {
+            const auto injury = normalize(f.value.get<std::string>());
+            if (!injury.empty() && contains(f.evidence, injury)) entity.injuries.insert(injury);
+        }
+    }
+    auto incompatible = [](const std::set<std::string>& values) {
+        for (const auto& a : values)
+            for (const auto& b : values)
+                if (!contains(a, b) && !contains(b, a)) return true;
+        return false;
+    };
+    std::set<std::string> ambiguous;
+    for (const auto& [id, entity] : proposed)
+        if (entity.events.size() > 1 || entity.sides.size() > 1 || incompatible(entity.sites) || incompatible(entity.injuries) ||
+            (entity.observations > 1 && (entity.sites.empty() || entity.injuries.empty())))
+            ambiguous.insert(id);
+    for (auto& f : evidence.facts) {
+        if (f.injuryEntity.empty())
+            continue;
+        const auto found = proposed.find(f.injuryEntity);
+        bool siteGrounded = found == proposed.end() || found->second.observations <= 1;
+        if (found != proposed.end())
+            for (const auto& site : found->second.sites)
+                siteGrounded |= contains(f.evidence, site);
+        if (ambiguous.count(f.injuryEntity) || !siteGrounded)
+            f.injuryEntity.clear();
+    }
+
     std::vector<Fact> merged;
     std::map<std::string, std::string> aliases;
     std::map<std::string, std::string> entityAliases;
@@ -272,8 +327,9 @@ void mergeClinicalFindings(Evidence& evidence) {
         if (prior == merged.end() && f.field == "clinical_finding" && f.source == "description" && f.eligible)
             prior = std::find_if(merged.begin(), merged.end(), [&](const Fact& item) {
                 return item.field == f.field && item.value == f.value && item.source == f.source &&
-                       item.event == f.event && item.eligible && !distinctInBatch(item, f) &&
-                       (contains(f.evidence, item.evidence) || contains(item.evidence, f.evidence));
+                       item.event == f.event && item.eligible && item.evidence == f.evidence &&
+                       item.side == f.side && item.certainty == f.certainty && !distinctInBatch(item, f) &&
+                       (item.injuryEntity.empty() || f.injuryEntity.empty() || item.injuryEntity == f.injuryEntity);
             });
         if (prior == merged.end()) {
             merged.push_back(std::move(f));
@@ -542,18 +598,14 @@ void linkSourceEvents(Evidence& evidence, const Material& material, const Source
     if (material.eventStarts.size() > 1)
         return;
     bool single = material.eventStarts.size() == 1 || oneUndatedInjury(material);
-    bool anchored = false;
     std::set<std::string> ids;
     for (const auto& f : evidence.facts) {
         if (f.source != source.id || !f.eligible || retrospective(f.evidence) || f.field == "prior_injury")
             continue;
         if (!f.event.empty() && f.event[0] != 'U')
             ids.insert(f.event);
-        if (f.field == "diagnosis" || f.field == "imaging_finding" || f.field == "clinical_finding" ||
-            f.field == "injury_type" || f.field == "anatomical_site")
-            anchored |= currentInjury(f.evidence);
     }
-    if ((!single && !anchored) || ids.size() > 1)
+    if (!single || ids.size() > 1)
         return;
     const bool explicitRib =
         single &&
@@ -564,18 +616,20 @@ void linkSourceEvents(Evidence& evidence, const Material& material, const Source
              .empty() &&
         std::none_of(evidence.facts.begin(), evidence.facts.end(),
                      [](const Fact& f) { return f.field == "prior_injury" && f.certainty == "reported"; });
-    std::set<std::string> anchors;
+    bool ageAnchor = false;
     for (const auto& f : evidence.facts)
-        if (f.source == source.id && f.origin == FactOrigin::Model && f.eventFromExtraction &&
+        if (f.source == source.id && f.origin == FactOrigin::Model && f.eligible &&
             (f.field == "age_at_injury_years" || f.field == "injury_date"))
-            anchors.insert(f.event);
+            ageAnchor = true;
     const auto id = ids.empty() ? std::string("E1") : *ids.begin();
     for (auto& f : evidence.facts)
         if (f.source == source.id && (f.eligible || (f.field.rfind("scoped_", 0) == 0 && single)) &&
             f.field != "prior_injury" && !retrospective(f.evidence) && (f.event.empty() || f.event[0] == 'U') &&
             (f.field.rfind("scoped_", 0) != 0 || (single && material.eventStarts.empty()))) {
             f.event = id;
-            if (single && anchors.size() == 1 &&
+            if (f.origin == FactOrigin::Model)
+                f.eventFromExtraction = true;
+            if (ageAnchor &&
                 (f.field == "wound_length_cm" || f.field == "aggregate_wound_length_cm" ||
                  f.field.rfind("skin_", 0) == 0 || f.field.rfind("scalp_", 0) == 0))
                 f.eventFromExtraction = true;

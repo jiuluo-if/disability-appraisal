@@ -1256,8 +1256,12 @@ Material::Material(const std::vector<Source>& sources, const std::string& date) 
                     event = it->second;
                 }
                 if (anchors.empty() && hasAny(sentence, {"另一次", "第二次事故", "再次受伤", "不同次外伤"}) &&
-                    !historic(sentence))
+                    !historic(sentence)) {
                     unresolvedLimbSources.insert(source.id);
+                    if (hasAny(sentence, {"另一次事故", "另一次外伤", "第二次事故", "再次受伤", "不同次外伤"}) &&
+                        !hasAny(sentence, {"未再次受伤", "没有再次受伤", "否认再次受伤"}))
+                        reviewReason = "材料提示另一次受伤事件且缺少可核对日期，需先确认本次评估范围。";
+                }
                 if (restrictedScope(sentence))
                     unresolvedLimbSources.insert(source.id);
             }
@@ -1269,8 +1273,10 @@ Material::Material(const std::vector<Source>& sources, const std::string& date) 
         auto it = datedEvents.find(date);
         if (it != datedEvents.end())
             selectedEvent = it->second;
+        else
+            reviewReason = "所选受伤日期未能与原文中的受伤事件对应，需核实事件归属。";
     }
-    if (selectedEvent.empty() && datedEvents.size() > 1)
+    if (reviewReason.empty() && selectedEvent.empty() && datedEvents.size() > 1)
         reviewReason = "材料涉及多个日期不同的受伤事件，当前事实未能可靠确定本次评估对象，需先核实事件归属。";
 }
 bool Material::inScope(const Passage& p) const {
@@ -1306,32 +1312,44 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         const Fact* existing = nullptr;
         std::set<std::string> entities;
         std::set<std::string> containedEntities;
+        Strings parents;
         for (const auto& fact : evidence.facts) {
             if (!fact.eligible || fact.evidence.empty() ||
                 !std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
                     return ref.value("passageId", std::string{}) == p.id();
                 }))
                 continue;
-            if (contains(quote, fact.evidence) && !fact.injuryEntity.empty())
+            bool grounded = contains(quote, fact.evidence);
+            if (!grounded && !fact.injuryEntity.empty() && contains(fact.evidence, quote) &&
+                fact.attributes.contains("anatomy") && fact.attributes.at("anatomy").is_string() &&
+                fact.attributes.contains("injury") && fact.attributes.at("injury").is_string()) {
+                const auto site = fact.attributes.at("anatomy").get<std::string>();
+                const auto injury = fact.attributes.at("injury").get<std::string>();
+                grounded = !site.empty() && !injury.empty() && contains(quote, site) && contains(quote, injury);
+            }
+            if (grounded && !fact.injuryEntity.empty()) {
                 containedEntities.insert(fact.injuryEntity);
-            if (!contains(fact.evidence, quote))
-                continue;
-            if (!fact.injuryEntity.empty())
-                entities.insert(fact.injuryEntity);
-            if (!existing || (!fact.injuryEntity.empty() && existing->injuryEntity.empty()) ||
-                (fact.injuryEntity == existing->injuryEntity && fact.evidence.size() < existing->evidence.size()))
-                existing = &fact;
+                appendUnique(parents, fact.id);
+            }
+            if (fact.evidence == quote) {
+                if (!fact.injuryEntity.empty())
+                    entities.insert(fact.injuryEntity);
+                if (!existing || (!fact.injuryEntity.empty() && existing->injuryEntity.empty()))
+                    existing = &fact;
+            }
         }
         entities.insert(containedEntities.begin(), containedEntities.end());
         if (entities.size() > 1)
             return {};
         if (existing)
             return existing->id;
-        const auto start = p.text.rfind(context, pos);
-        if (start == std::string::npos || evidence.facts.size() >= 200)
+        if (evidence.facts.size() >= 200)
             continue;
-        auto& fact = add(evidence, p, "clinical_finding", quote, context, "reported",
-                         length16(p.text.substr(0, start)), {}, {}, {}, -1, FactOrigin::Model);
+        if (containedEntities.size() != 1)
+            parents.clear();
+        auto& fact = add(evidence, p, "clinical_finding", quote, quote, "reported",
+                         length16(p.text.substr(0, pos)), {}, {}, {}, -1, FactOrigin::Model);
+        fact.parents = std::move(parents);
         // A longer quote may contain an already identified injury. Preserve
         // that link only within one statement and when the entity is unique.
         if (containedEntities.size() == 1 && !hasAny(quote, {"。", "；", ";", "另见", "另有", "分别"}))
@@ -1532,12 +1550,10 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                         if ((field == "age_at_injury_years" || field == "age_at_assessment_years") &&
                             raw["value"].is_number() && !otherSubject(context)) {
                             auto linked = p;
-                            if (raw.contains("eventId") && raw["eventId"].is_string() && linked.event.empty())
-                                linked.event = raw["eventId"].get<std::string>();
                             auto at = length16(p.text.substr(0, p.text.rfind(context, pos)));
                             auto& f = add(out, linked, field, raw["value"], context, state, at);
                             f.origin = FactOrigin::Model;
-                            f.eventFromExtraction = raw.contains("eventId") && raw["eventId"].is_string();
+                            f.eventFromExtraction = !p.event.empty() && p.event.front() != 'U';
                             appendUnique(ids, f.id);
                             continue;
                         }
@@ -1570,8 +1586,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                                 value = quote;
                         }
                         auto linked = p;
-                        if (raw.contains("eventId") && raw["eventId"].is_string() && linked.event.empty())
-                            linked.event = raw.at("eventId").get<std::string>();
                         auto excerpt = quote;
                         auto at = length16(p.text.substr(0, pos));
                         if (field != "fracture_site_count" && !context.empty() && length16(context) <= 1000) {
@@ -1621,7 +1635,7 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                             }
                         if (out.facts.size() > before) {
                             fact.origin = FactOrigin::Model;
-                            fact.eventFromExtraction = raw.contains("eventId") && raw["eventId"].is_string();
+                            fact.eventFromExtraction = !p.event.empty() && p.event.front() != 'U';
                         }
                         appendUnique(ids, fact.id);
                         if (hasAny(quote, {"肋骨", "肋骨折"}) && contains(quote, "骨折"))
@@ -1642,9 +1656,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                     1)
                     .empty()) {
                 auto linked = *fallbackSource;
-                linked.event = raw.contains("eventId") && raw.at("eventId").is_string()
-                                   ? raw.at("eventId").get<std::string>()
-                                   : std::string{};
                 const auto at = length16(
                     bySource.at(linked.source)->text.substr(0, bySource.at(linked.source)->text.find(fullQuote)));
                 auto& fallback = add(out, linked, "clinical_finding", raw["value"], proposedQuote, certainty,
@@ -1706,6 +1717,28 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
     out.facts.erase(firstAudit, out.facts.end());
     for (const auto& source : sources)
         linkSourceEvents(out, material, source);
+    if (!material.selectedEvent.empty()) {
+        std::set<std::string> outside;
+        for (auto& fact : out.facts) {
+            if (fact.event == material.selectedEvent || !fact.eligible)
+                continue;
+            // Undated observations can remain in the source for review, but
+            // cannot establish a condition for a specifically selected event.
+            fact.eligible = false;
+            fact.certainty = fact.event.empty() || fact.event.front() == 'U' ? "unknown" : "out_of_scope";
+            outside.insert(fact.id);
+        }
+        for (auto& audit : out.audit)
+            if (audit.value("gradeEligible", false) && audit.contains("normalizedFactIds")) {
+                const auto& ids = audit.at("normalizedFactIds");
+                if (!ids.empty() && std::all_of(ids.begin(), ids.end(), [&](const Json& id) {
+                        return id.is_string() && outside.count(id.get<std::string>());
+                    })) {
+                    audit["gradeEligible"] = false;
+                    audit["reasonCode"] = "event_out_of_scope";
+                }
+            }
+    }
     mergeClinicalFindings(out);
     out.facts.insert(out.facts.end(), std::make_move_iterator(auditFacts.begin()),
                      std::make_move_iterator(auditFacts.end()));
