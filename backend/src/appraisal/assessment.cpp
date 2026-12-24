@@ -40,7 +40,7 @@ Json compactLogic(const Json& node, const std::string& clauseText) {
         result["locked"] = true;
     if (!resolved && node.value("measurementPending", false))
         result["measurementPending"] = true;
-    if (!node.at("factIds").empty())
+    if (!resolved && !node.at("factIds").empty())
         result["factIds"] = node.at("factIds");
     return result;
 }
@@ -344,12 +344,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages,
                                                                  &deferredCandidates)
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
+        auto withinBudget = [&](const std::string& text, size_t limit) {
+            // Tokenization without special tokens cannot exceed the UTF-8 byte count.
+            // Avoid a tokenizer request when this conservative bound is sufficient.
+            return text.size() <= limit || model.tokenCount(text) <= limit;
+        };
         std::vector<Json> batches;
         Json objectiveCandidates = Json::array();
         std::function<void(const Json&)> partition = [&](const Json& items) {
             if (items.empty())
                 return;
-            if (!evidenceDriven || items.size() <= 1 || model.tokenCount(compactClauses(items).dump()) <= 8500) {
+            if (!evidenceDriven || items.size() <= 1 || withinBudget(compactClauses(items).dump(), 8500)) {
                 batches.push_back(items);
                 return;
             }
@@ -440,6 +445,28 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Json pendingReview = Json::array();
         Json reviewRequests = Json::object();
         std::set<std::string> pendingReviewIds;
+        std::vector<std::vector<std::pair<size_t, int>>> passageHits(material.passages.size());
+        if (evidenceDriven) {
+            for (size_t i = 0; i < material.passages.size(); ++i) {
+                const auto& p = material.passages[i];
+                if (!material.inScope(p))
+                    continue;
+                std::vector<Fact> linked;
+                for (const auto& f : evidence.facts)
+                    if (f.source == p.source && (f.event.empty() || p.event.empty() || f.event == p.event) &&
+                        ((!f.evidence.empty() && contains(p.text, f.evidence)) ||
+                         std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+                             return ref.value("passageId", std::string{}) == p.id();
+                         })))
+                        linked.push_back(f);
+                auto& hits = passageHits[i];
+                for (auto hit : standard.searchEvidence(p.text, 12, linked))
+                    hits.emplace_back(hit, 1);
+                if (!linked.empty())
+                    for (auto hit : standard.searchEvidence("", 12, linked))
+                        hits.emplace_back(hit, 2);
+            }
+        }
         size_t reviewStart = std::numeric_limits<size_t>::max();
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
             const bool reviewBatch = batchIndex >= reviewStart;
@@ -562,21 +589,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (!material.inScope(p))
                         continue;
                     int score = 0;
-                    std::vector<Fact> passageFacts;
-                    for (const auto& fact : evidence.facts) {
-                        if (fact.source != p.source || (!fact.event.empty() && !p.event.empty() && fact.event != p.event))
-                            continue;
-                        const bool linked = std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
-                            return ref.value("passageId", std::string{}) == p.id();
-                        });
-                        if (linked || (!fact.evidence.empty() && contains(p.text, fact.evidence)))
-                            passageFacts.push_back(fact);
-                    }
-                    for (auto hit : standard.searchEvidence(p.text, 12, passageFacts))
-                        score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? 1 : 0;
-                    if (!passageFacts.empty())
-                        for (auto hit : standard.searchEvidence("", 12, passageFacts))
-                            score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? 2 : 0;
+                    for (const auto& [hit, weight] : passageHits[i])
+                        score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? weight : 0;
                     ranked.emplace_back(score, i);
                 }
                 std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
@@ -602,7 +616,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
-            bool contextTooLong = evidenceDriven && model.tokenCount(context.dump()) > 11500;
+            bool contextTooLong = evidenceDriven && !withinBudget(context.dump(), 11500);
             if (contextTooLong) {
                 // Preserve cited, relevant, adjacent, numeric and negative passages
                 // before splitting the candidate batch for the context limit.
@@ -615,7 +629,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         it = passages.erase(it);
                     else
                         ++it;
-                contextTooLong = model.tokenCount(context.dump()) > 11500;
+                contextTooLong = !withinBudget(context.dump(), 11500);
             }
             if (contextTooLong) {
                 if (candidates.size() > 1) {
@@ -644,7 +658,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     "otherCategories中若存在可能适用的损伤类别，填review并将clauseId置null以展开检索。"
                     "仅伤情且真实损伤均无适用轻微伤以上条款时可填not_minor。"
                     "只对医学上合理适用的条例列出足以排除的必要条件，不必逐条排除无关条例。"
-                    "已contradicted且有事实编号的条件只填conditionId和status，其余引用字段留空。"
+                    "已contradicted的条件只填conditionId和status，其余引用字段留空。"
                     "选中条例填grade。另有可能适用的具体条例或不同等级时，可在additionalSelections列出，"
                     "说明与主条例的关系separationBasis并给出必要条件证据。独立损伤也可列出。最多3条。"
                     "reason简述依据，evidenceQuote无内容时填空字符串。" :
@@ -1004,7 +1018,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                        {"text", ref.at("text")}, {"conditions", conditions}});
                 }
                 const auto context = OrderedJson{{"assessmentType", input.type}, {"choices", choices}}.dump();
-                if (model.tokenCount(context) <= 11500)
+                if (withinBudget(context, 11500))
                     comparison = model.complete(Stage::Reference,
                         "比较已核验的候选条例和条件证据，区分同一损伤、独立损伤及更具体的适用条件。"
                         "结合标准适用范围和证据选择主参考条例。同一损伤选择实际适用的最高等级。"
@@ -1109,7 +1123,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                        {"exclusionCandidates", scoped}, {"sourcePassages", passages}, {"facts", facts},
                                        {"priorChecks", OrderedJson(exclusionChecks)}};
                 globallyExcluded = false;
-                if (!ids.empty() && model.tokenCount(context.dump()) <= 11500) {
+                if (!ids.empty() && withinBudget(context.dump(), 11500)) {
                     try {
                         exclusionComparison = model.complete(Stage::Reference,
                         "全局复核是否不构成轻微伤。根据全部原文和候选条例判断真实损伤及医学适用范围。"
