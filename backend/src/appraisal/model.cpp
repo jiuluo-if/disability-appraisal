@@ -311,7 +311,7 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
     auto spec = schema(stage == Stage::Review && structuredAssessment ? Stage::Reference : stage, structuredPrompt);
     if (stage == Stage::Extract && evidenceDriven) {
         auto& facts = spec["properties"]["facts"];
-        facts["maxItems"] = 200;
+        facts["maxItems"] = contract::evidenceFactLimit;
         auto& fact = facts["items"];
         fact["properties"]["id"] = OrderedJson(str(24));
         fact["properties"]["eventId"] = OrderedJson{{"type", {"string", "null"}}, {"maxLength", 24}};
@@ -327,12 +327,7 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
         for (const char* key : {"anatomy", "injury", "magnitude", "function", "temporal", "causality"})
             dimensions["properties"][key] = str(240);
         spec["properties"]["facts"]["items"]["properties"]["dimensions"] = OrderedJson(dimensions);
-        Json auxiliary = {{"type", "object"}, {"properties", Json::object()},
-                          {"required", Json::array()}, {"additionalProperties", false}};
-        for (const char* key : {"subject", "examination", "treatment", "documentType"})
-            auxiliary["properties"][key] = str(240);
         auto& properties = spec["properties"]["facts"]["items"]["properties"];
-        properties["auxiliary"] = OrderedJson(auxiliary);
         properties["concepts"] = OrderedJson(array(object({{"term", str(120)}, {"related", str(120)},
             {"relation", enumeration({"synonym", "is_a", "related"})}}), 8));
     }

@@ -260,8 +260,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     }
                     auto batch = evidenceDriven ? model.complete(Stage::Extract, prompt, body.dump())
                                                 : model.complete(Stage::Extract, prompt, chunk);
+                    if (evidenceDriven && batch.at("facts").size() >= contract::evidenceFactLimit) {
+                        if (length16(chunk) > 512) {
+                            auto smaller = chunks(chunk, (length16(chunk) + 1) / 2);
+                            parts.erase(parts.begin() + i);
+                            parts.insert(parts.begin() + i, smaller.begin(), smaller.end());
+                            continue;
+                        }
+                        coverage("fact_limit");
+                        appendUnique(warnings, "部分材料的事实提取达到上限，已保留提取结果并继续核验原文。");
+                    } else
+                        coverage("processed");
                     extracted.push_back({{"sourceId", source.id}, {"output", std::move(batch)}});
-                    coverage("processed");
                     ++i;
                 } catch (const Error& e) {
                     const bool sizeLimit = e.code == "CONTEXT_TOO_LONG" || e.code == "MODEL_CONTEXT_EXCEEDED";
