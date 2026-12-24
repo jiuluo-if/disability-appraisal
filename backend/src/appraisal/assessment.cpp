@@ -668,6 +668,47 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), checks, evidenceDriven);
                 if (evidenceDriven)
                     conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
+                const bool unresolved = !gradingCitationsInInput || std::any_of(
+                    conditionValidation.begin(), conditionValidation.end(), [](const Json& item) {
+                        const auto reason = item.value("reason", std::string{});
+                        return reason != "objective_satisfied" && reason != "objective_contradicted" &&
+                               reason != "semantic_supported" && reason != "measurement_verified";
+                    });
+                if (evidenceDriven && confirmed.status != "preliminary" && reviewProposal.is_null() && unresolved) {
+                    const auto id = selected.get<std::string>();
+                    const auto candidate = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
+                        return c.at("clauseId") == id && !c.value("reviewOnly", false);
+                    });
+                    if (candidate != candidates.end()) {
+                        auto reviewContext = context;
+                        reviewContext["clauses"] = OrderedJson::array({OrderedJson(compactClause(*candidate))});
+                        reviewContext.erase("otherCategories");
+                        reviewContext["validation"] = OrderedJson(conditionValidation);
+                        try {
+                            reviewProposal = model.complete(Stage::Review,
+                                "只复核该条例尚未成立的必要条件。按validation定位证据，数值保留实测原文，"
+                                "医学语义核对部位、性质、事件及因果。已核实条件无需重复。"
+                                "全部必要条件成立才填grade，否则填review或insufficient。additionalSelections填[]。",
+                                reviewContext.dump(), {id}, grades, true);
+                            answer = reviewProposal;
+                            if (answer.at("status") == "grade" && answer.at("clauseId") == id) {
+                                const auto repaired = unresolvedChecks(id, answer.at("checks"));
+                                gradingCitationsInInput = citationsValid(repaired);
+                                trialEvidence = evidence;
+                                if (gradingCitationsInInput)
+                                    confirmed = confirmModelClause(standard, material, trialEvidence, id, repaired, true);
+                                else
+                                    confirmed = Decision{};
+                                conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
+                            } else
+                                confirmed = Decision{};
+                        } catch (const Error& error) {
+                            if (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
+                                error.code != "MODEL_CONTEXT_EXCEEDED" && error.code != "INVALID_RESULT")
+                                throw;
+                        }
+                    }
+                }
                 if (confirmed.status == "preliminary") {
                     decision = std::move(confirmed);
                     accepted = true;

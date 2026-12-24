@@ -94,8 +94,6 @@ def normalize_cases(raw):
 
 
 def predicted_status(result):
-    if (result.get("routing") or {}).get("modelStatus") == "not_minor":
-        return "not_minor"
     return result.get("status")
 
 
