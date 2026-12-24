@@ -1007,6 +1007,18 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         if (relevantCategories.size() == 4)
             break;
     }
+    // A frequently mentioned injury must not suppress another injury's category.
+    // Reserve a small number of structured matches for each established entity.
+    for (const auto& [entity, observations] : injuries) {
+        (void)entity;
+        std::set<std::string> entityCategories;
+        for (auto hit : standard.searchEvidence("", 8, observations)) {
+            entityCategories.insert(clauses[hit].at("category").get<std::string>());
+            if (entityCategories.size() == 2)
+                break;
+        }
+        relevantCategories.insert(entityCategories.begin(), entityCategories.end());
+    }
     std::function<bool(const Json&)> hasVerifiedCondition = [&](const Json& node) {
         if (node.contains("children"))
             return std::any_of(node.at("children").begin(), node.at("children").end(), hasVerifiedCondition);
