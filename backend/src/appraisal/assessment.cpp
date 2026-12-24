@@ -92,6 +92,8 @@ std::vector<Source> transcribe(const Input& input, const Model& model, std::stri
 
 Json snapshot(const Input& input, const Model& model, const Evidence& evidence) {
     using Ordered = nlohmann::ordered_json;
+    const char* workflow = std::getenv("APPRAISAL_WORKFLOW");
+    const bool evidenceDriven = workflow && std::string(workflow) == "EVIDENCE";
     auto images = Ordered::array();
     for (const auto& image : input.images)
         images.push_back({{"mimeType", image["mimeType"].get<std::string>()},
@@ -104,7 +106,8 @@ Json snapshot(const Input& input, const Model& model, const Evidence& evidence) 
     Ordered version = {
         {"snapshot", "1.1"},
         {"factSchema", "1.6"},
-        {"factPrompt", model.config.chunkChars ? sha256(factPrompt) : std::string(contract::factPromptVersion)},
+        {"factPrompt", model.config.chunkChars && !evidenceDriven ? sha256(factPrompt)
+                                                                   : std::string(contract::factPromptVersion)},
         {"assessmentPrompt", model.config.chunkChars
                                  ? sha256(std::string(reviewPrompt) + referencePrompt + imagePrompt)
                                  : sha256(std::string(contract::assessmentRules) + "\n" + contract::reviewInstruction)},
@@ -147,14 +150,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     const int extractionChunk = model.config.chunkChars ? model.config.chunkChars : (evidenceDriven ? 3000 : 0);
     const bool splitSources = evidenceDriven || (extractionChunk && (model.config.chunkChars || length16(sourceText) > extractionChunk));
     if (!splitSources) {
-        std::string prompt = std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
+        std::string prompt = evidenceDriven ? std::string(contract::evidenceFactPrompt)
+                                            : std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
         nlohmann::ordered_json body = {{"description", input.description}, {"recognizedText", recognized}};
         if (!input.date.empty()) {
             prompt += "\n\n" + std::string(contract::selectedDatePrompt);
             body["assessmentContext"] = {{"selectedInjuryDate", input.date}};
         }
-        if (evidenceDriven)
-            prompt += "\n\n" + std::string(contract::dimensionPrompt);
         if (!evidenceDriven) prompt +=
             "\n\n输出版本：" + std::string(contract::factPromptVersion) +
             "\n\n候选条款核验所需事实清单（字段名: 可接受取值短语，| 分隔）：\n" +
@@ -186,10 +188,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 auto hints = evidenceDriven ? std::string{} : firstChars(standard.hints(standard.search(chunk, 40)), 240);
                 auto prompt =
                     std::string(factPrompt) + "\nsource=" + (source.id == "description" ? "description" : "image");
-                if (evidenceDriven && !model.config.chunkChars)
-                    prompt = std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
                 if (evidenceDriven)
-                    prompt += "\n\n" + std::string(contract::dimensionPrompt);
+                    prompt = std::string(contract::evidenceFactPrompt);
                 if (!hints.empty())
                     prompt += "\n可能涉及的字段：\n" + hints;
                 try {
