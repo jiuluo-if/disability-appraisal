@@ -309,6 +309,18 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
     const bool evidenceDriven = workflow && std::string(workflow) == "EVIDENCE";
     const bool structuredPrompt = compact || evidenceDriven;
     auto spec = schema(stage == Stage::Review && structuredAssessment ? Stage::Reference : stage, structuredPrompt);
+    const bool comparisonOnly = evidenceDriven && stage == Stage::Reference && !structuredAssessment && !allowedClauses.empty();
+    if (comparisonOnly) {
+        OrderedJson ids = OrderedJson::array();
+        for (const auto& id : allowedClauses)
+            ids.push_back(id);
+        ids.push_back(nullptr);
+        // Global comparison selects among already verified clauses. Their
+        // grades and condition proofs are owned by the program.
+        spec = OrderedJson{{"type", "object"}, {"additionalProperties", false},
+            {"properties", {{"clauseId", {{"enum", ids}}}, {"reason", OrderedJson(str(300))}}},
+            {"required", {"clauseId", "reason"}}};
+    }
     if (stage == Stage::Extract && evidenceDriven) {
         auto& facts = spec["properties"]["facts"];
         facts["maxItems"] = contract::evidenceFactLimit;
@@ -390,7 +402,7 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             {"response_format",
              {{"type", "json_schema"},
               {"json_schema", {{"name", names[static_cast<int>(stage)]}, {"strict", true}, {"schema", spec}}}}},
-            {"max_tokens", evidenceDriven && stage == Stage::Extract ? 4096 :
+            {"max_tokens", comparisonOnly ? 256 : evidenceDriven && stage == Stage::Extract ? 4096 :
                            evidenceDriven && (stage == Stage::Reference || stage == Stage::Review) ? 3072 :
                            compact ? (stage == Stage::Extract ? 1024 : stage == Stage::Transcribe ? 1536 : 2048)
                                    : config.maxTokens},

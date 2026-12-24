@@ -564,6 +564,23 @@ int main(int argc, char** argv) {
         }
     }
     {
+        for (const auto& [text, quote, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
+                 {"不能排除右膝骨折。", "排除右膝骨折", false}, {"未见右膝骨折。", "未见右膝骨折", true}}) {
+            std::vector<Source> sources{{"description", normalize(text)}};
+            Material material(sources, "");
+            Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
+                {"op", "condition"}, {"conditionId", "E:0"}, {"text", "右膝骨折"}, {"locked", false}
+            }}}});
+            Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "contradicted"},
+                {"relation", "contradiction"}, {"rationale", "核对骨折"}, {"quote", quote},
+                {"passageId", material.passages.front().id()}}});
+            if (confirmExclusions(material, candidates, checks) != expected) {
+                std::cerr << "Uncertain findings cannot establish clinical exclusion\n";
+                ++failures;
+            }
+        }
+    }
+    {
         std::vector<Source> sources{{"description", normalize("本次右膝活动正常。")}};
         Material material(sources, "");
         Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
@@ -791,6 +808,111 @@ int main(int argc, char** argv) {
         };
         if (!found("5.1.2.j") || !found("5.2.5.e")) {
             std::cerr << "Structured retrieval must preserve distinct supported injuries beyond the lexical limit\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("左侧肋骨骨折。右侧肋骨骨折共两处。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact left{};
+        left.id = "F1"; left.field = "injury_type"; left.value = "rib_fracture";
+        left.evidence = "左侧肋骨骨折"; left.source = "description"; left.event = "E1";
+        left.injuryEntity = "I1"; left.eligible = true; left.certainty = "reported";
+        Fact right = left;
+        right.id = "F2"; right.injuryEntity = "I2"; right.evidence = "右侧肋骨骨折共两处";
+        Fact count = right;
+        count.id = "F3"; count.field = "fracture_site_count"; count.value = 2; count.number = 2; count.unit = "处";
+        evidence.facts = {left, right, count};
+        auto result = confirmModelClause(standard, material, evidence, "5.6.4.b", Json::array(), true);
+        if (result.status != "preliminary" || result.refs.front().at("conditions").at(0).at("factIds") != Json::array({"F2"}) ||
+            result.refs.front().at("conditions").at(1).at("factIds") != Json::array({"F3"})) {
+            std::cerr << "Condition references must identify the selected injury witnesses\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次左侧肋骨骨折。右侧肋软骨骨折。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto result = confirmModelClause(standard, material, evidence, "5.6.5.a", Json::array(), true);
+        if (result.status != "preliminary" || result.refs.front().at("conditions").size() != 1) {
+            std::cerr << "Alternative conditions must retain only the selected proof branch\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("颈部创口长2cm。颈部创口长0.5cm。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact a{};
+        a.id = "F1"; a.field = "wound_length_cm"; a.value = 2; a.number = 2; a.unit = "cm";
+        a.evidence = "颈部创口长2cm"; a.source = "description"; a.event = "E1";
+        a.injuryEntity = "I1"; a.eligible = true; a.certainty = "reported";
+        Fact b = a;
+        b.id = "F2"; b.number = 0.5; b.value = 0.5; b.evidence = "颈部创口长0.5cm"; b.injuryEntity = "I2";
+        Fact age{};
+        age.id = "F3"; age.field = "age_at_injury_years"; age.value = 30; age.number = 30;
+        age.evidence = "受伤时年龄30岁"; age.source = "description"; age.event = "E1";
+        age.eligible = true; age.certainty = "reported";
+        evidence.facts = {a, b, age};
+        const auto separate = checkClause(standard, "5.5.5.a", material, evidence);
+        evidence.facts[1].injuryEntity = "I1";
+        const auto same = checkClause(standard, "5.5.5.a", material, evidence);
+        if (separate != true || same.has_value()) {
+            std::cerr << "Measurements must distinguish separate injuries from conflicting readings\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("纵隔血肿。纵隔气肿。须手术治疗。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        auto observation = [](const std::string& id, const std::string& text, const std::string& entity) {
+            Fact f{};
+            f.id = id; f.field = "clinical_finding"; f.value = text; f.evidence = text;
+            f.source = "description"; f.event = "E1"; f.injuryEntity = entity;
+            f.eligible = true; f.certainty = "reported";
+            return f;
+        };
+        evidence.facts = {observation("F1", "纵隔血肿", "I1"), observation("F2", "纵隔气肿", "I2"),
+                          observation("F3", "须手术治疗", "I2")};
+        auto result = confirmModelClause(standard, material, evidence, "5.6.2.d", Json::array(), true);
+        const bool matched = result.status == "preliminary" &&
+            result.refs.front().at("conditions").at(0).at("factIds") == Json::array({"F2"});
+        evidence.facts[2].injuryEntity = "I3";
+        if (!matched || confirmModelClause(standard, material, evidence, "5.6.2.d", Json::array(), true).status == "preliminary") {
+            std::cerr << "Nested alternatives must share a coherent injury with the required condition\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        Fact fact{};
+        fact.field = "other"; fact.value = "颅骨凹陷性骨折"; fact.evidence = "颅骨凹陷性骨折";
+        fact.eligible = true; fact.attributes["anatomy"] = "颅骨"; fact.attributes["injury"] = "凹陷性骨折";
+        const auto hits = standard.searchEvidence("", 1, {fact});
+        const auto& clauses = standard.document.at("clauses");
+        if (std::none_of(hits.begin(), hits.end(), [&](size_t i) { return clauses.at(i).at("id") == "5.1.3.c"; })) {
+            std::cerr << "Structured dimensions must retrieve a condition despite a different extracted field\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> single{{"description", normalize("本次左侧肋骨骨折。")}};
+        std::vector<Source> repeated{{"description", normalize("本次左侧肋骨骨折。本次左侧肋骨骨折。")}};
+        Material a(single, ""), b(repeated, "");
+        Evidence evidence;
+        Strings first, second;
+        evidenceCandidates(standard, a, evidence, first);
+        evidenceCandidates(standard, b, evidence, second);
+        if (first.empty() || first != second) {
+            std::cerr << "Repeated report text must not change retrieval voting\n";
             ++failures;
         }
     }

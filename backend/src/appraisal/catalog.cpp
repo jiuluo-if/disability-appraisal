@@ -130,7 +130,10 @@ DimensionTerms dimensionTerms(const Fact& fact) {
             const auto& part = dimensions.at(dimension);
             if (!part.contains(key) || !part.at(key).is_string())
                 continue;
-            for (const auto& term : tokens(part.at(key).get<std::string>()))
+            const auto phrase = normalize(part.at(key).get<std::string>());
+            if (length16(phrase) >= 2 && length16(phrase) <= 24 && !common.count(phrase) && contains(fact.evidence, phrase))
+                result[dimension].insert(phrase);
+            for (const auto& term : tokens(phrase))
                 if (length16(term) >= 2 && !common.count(term) && contains(fact.evidence, term))
                     result[dimension].insert(term);
         }
@@ -231,6 +234,7 @@ Catalog::Catalog(const std::string& type)
         clause["conditionLogic"] = metadata.at(clause.at("id").get<std::string>());
     document = sourceDocument;
     const auto& clauses = document.at("clauses");
+    conditionTexts.resize(clauses.size());
     for (size_t i = 0; i < clauses.size(); ++i) {
         const auto& clause = clauses[i];
         clauseIndices.emplace(clause.at("id").get<std::string>(), i);
@@ -238,6 +242,8 @@ Catalog::Catalog(const std::string& type)
         if (annotation.at("annotation") == "explicit") {
             auto keys = logicFields(annotation.at("logic"));
             std::function<void(const Json&)> indexGroups = [&](const Json& node) {
+                for (const char* key : {"sourceText", "conditionText"})
+                    conditionTexts[i] += normalize(node.value(key, std::string{})) + "\n";
                 if (node.contains("predicate")) {
                     const auto text = node.value("sourceText", std::string{});
                     const auto anchors = matches(text, R"(^([^,，。;；0-9]{2,24}?)(?:面积|长度|直径|深度|宽度)\s*[0-9])", 1);
@@ -291,6 +297,7 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
     // Score fields within one injury. Unlinked observations stay independent
     // until their relationship has been established by the evidence layer.
     std::map<size_t, std::map<std::string, std::map<std::string, double>>> support;
+    std::map<std::string, std::vector<size_t>> dimensionMatches;
     std::set<size_t> strong;
     std::set<size_t> anchored;
     // A finding can retrieve its measurement condition before the area or
@@ -307,15 +314,27 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
         strong.insert(i);
     }
     for (const auto& fact : facts) {
+        const auto dimensions = dimensionTerms(fact);
         auto found = conditionFields.find(fact.field);
         std::set<size_t> candidates;
         if (found != conditionFields.end())
             candidates.insert(found->second.begin(), found->second.end());
+        // A structured anatomical or clinical finding can be extracted under
+        // a different field. Index its dimensions independently of the
+        // lexical shortlist and the field chosen by the extractor.
+        for (const auto& [dimension, terms] : dimensions)
+            for (const auto& term : terms) {
+                auto [entry, inserted] = dimensionMatches.try_emplace(term);
+                if (inserted)
+                    for (size_t i = 0; i < conditionTexts.size(); ++i)
+                        if (contains(conditionTexts[i], term))
+                            entry->second.push_back(i);
+                candidates.insert(entry->second.begin(), entry->second.end());
+            }
         // Dimension matches also rerank a bounded lexical shortlist when a
         // finding was extracted under a different clinical field.
         for (size_t rank = 0; rank < std::min<size_t>(lexical.size(), 40); ++rank)
             candidates.insert(lexical[rank]);
-        const auto dimensions = dimensionTerms(fact);
         for (auto i : candidates) {
             const auto affinity = conditionAffinity(clauses[i].at("conditionLogic").at("logic"), fact, dimensions);
             if (affinity >= 4 && fact.eligible)

@@ -66,6 +66,7 @@ struct Catalog {
     };
     std::array<FieldIndex, 2> fields;
     std::map<std::string, std::vector<size_t>> conditionFields;
+    std::vector<std::string> conditionTexts;
     std::map<std::string, std::set<size_t>> measurementAnchors;
     std::map<std::string, size_t> clauseIndices;
     const Json* findClause(const std::string& id) const;

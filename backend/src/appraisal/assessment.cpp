@@ -506,14 +506,28 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Json reviewRequests = Json::object();
         std::set<std::string> pendingReviewIds;
         std::map<std::string, Strings> factPassages;
-        if (evidenceDriven)
-            for (const auto& f : evidence.facts)
-                for (const auto& p : material.passages)
-                    if (material.inScope(p) && !f.evidence.empty() && contains(p.text, f.evidence) &&
-                        std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
-                            return ref.value("passageId", std::string{}) == p.id();
-                        }))
-                        factPassages[f.id].push_back(p.id());
+        std::map<std::string, std::vector<const Fact*>> passageFacts;
+        if (evidenceDriven) {
+            std::map<std::string, const Passage*> passagesById;
+            for (const auto& p : material.passages)
+                if (material.inScope(p))
+                    passagesById.emplace(p.id(), &p);
+            for (const auto& f : evidence.facts) {
+                if (f.evidence.empty())
+                    continue;
+                for (const auto& ref : f.refs) {
+                    const auto id = ref.value("passageId", std::string{});
+                    const auto found = passagesById.find(id);
+                    if (found == passagesById.end() || found->second->source != f.source)
+                        continue;
+                    auto& linked = passageFacts[id];
+                    if (std::find(linked.begin(), linked.end(), &f) == linked.end())
+                        linked.push_back(&f);
+                    if (contains(found->second->text, f.evidence))
+                        appendUnique(factPassages[f.id], id);
+                }
+            }
+        }
         std::vector<std::vector<std::pair<size_t, int>>> passageHits(material.passages.size());
         if (evidenceDriven) {
             for (size_t i = 0; i < material.passages.size(); ++i) {
@@ -662,7 +676,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (f.contains("passageIds"))
                             cited |= std::find(f.at("passageIds").begin(), f.at("passageIds").end(), p.id()) !=
                                      f.at("passageIds").end();
-                    if (score || cited || !matches(p.text, R"([0-9０-９]|未见|未发现|未提示|否认|正常|疑似|考虑|可能)", 1).empty()) {
+                    if (score || cited || !matches(p.text,
+                        R"([0-9０-９]|未见|未发现|未提示|否认|正常|疑似|考虑|可能|合并|伴有|导致|所致|遗留|后遗|分别|累计|合计)", 1).empty()) {
                         requiredPassageIndexes.insert(i);
                         if (i > 0 && material.passages[i - 1].source == p.source)
                             requiredPassageIndexes.insert(i - 1);
@@ -672,23 +687,38 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     context["sourcePassages"].push_back({{"passageId", p.id()}, {"sourceId", p.source},
                                                         {"eventId", p.event}, {"text", p.text}});
                 }
+                // Omit only passages fully accounted for by a different,
+                // established injury. Keep unlinked text, counterevidence,
+                // measurements and neighbouring passages for medical review.
+                if (!broadEvidence && !relevantEntities.empty()) {
+                    std::set<std::string> omit;
+                    for (size_t i = 0; i < material.passages.size(); ++i) {
+                        const auto& p = material.passages[i];
+                        if (!material.inScope(p) || requiredPassageIndexes.count(i))
+                            continue;
+                        bool accounted = false, unrelated = true;
+                        const auto linked = passageFacts.find(p.id());
+                        if (linked == passageFacts.end())
+                            continue;
+                        for (const auto* fact : linked->second) {
+                            const auto& f = *fact;
+                            accounted |= f.evidence == p.text;
+                            unrelated &= f.eligible && !f.injuryEntity.empty() && !relevantEntities.count(f.injuryEntity) &&
+                                         !relevantFields.count(f.field) && !relevantIds.count(f.id) && !f.number;
+                        }
+                        if (accounted && unrelated)
+                            omit.insert(p.id());
+                    }
+                    auto& passages = context["sourcePassages"];
+                    for (auto it = passages.begin(); it != passages.end();)
+                        if (omit.count(it->at("passageId").get<std::string>()))
+                            it = passages.erase(it);
+                        else
+                            ++it;
+                }
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
             bool contextTooLong = evidenceDriven && !withinBudget(context.dump(), 11500);
-            if (contextTooLong) {
-                // Preserve cited, relevant, adjacent, numeric and negative passages
-                // before splitting the candidate batch for the context limit.
-                std::set<std::string> requiredIds;
-                for (auto i : requiredPassageIndexes)
-                    requiredIds.insert(material.passages[i].id());
-                auto& passages = context["sourcePassages"];
-                for (auto it = passages.begin(); it != passages.end();)
-                    if (!requiredIds.count(it->at("passageId").get<std::string>()))
-                        it = passages.erase(it);
-                    else
-                        ++it;
-                contextTooLong = !withinBudget(context.dump(), 11500);
-            }
             if (contextTooLong) {
                 if (candidates.size() > 1) {
                     splitBatch();
@@ -950,6 +980,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             proposals.push_back({std::move(independent), std::move(extraEvidence), Json::array()});
                             continue;
                         }
+                        // Independent injuries still compete for the final
+                        // grade. Keep both validated decisions in the global
+                        // comparison, with the reciprocal conclusion available.
+                        Json reciprocal = Json::array({{{"clauseId", selected}, {"grade", decision.grade},
+                            {"references", decision.refs}, {"separationBasis", extra.at("separationBasis")},
+                            {"requiresReview", true}}});
+                        proposals.push_back({independent, extraEvidence, std::move(reciprocal)});
                         trialEvidence = std::move(extraEvidence);
                         collectProof(independent);
                         independentConclusions.push_back({{"clauseId", id}, {"grade", independent.grade},
@@ -1008,6 +1045,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
         }
         if (evidenceDriven) {
+            std::set<std::string> uniqueProposals;
+            proposals.erase(std::remove_if(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
+                return !uniqueProposals.insert(p.decision.refs.front().at("id").get<std::string>()).second;
+            }), proposals.end());
             // Include independently verified alternatives in the global medical
             // comparison even when the model selected a different clause in a batch.
             std::set<std::string> proposedIds;
@@ -1046,6 +1087,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool comparisonValid = proposals.size() == 1 && !objectiveSupplement;
             if (proposals.size() > 1 || objectiveSupplement) {
                 OrderedJson choices = OrderedJson::array();
+                OrderedJson comparisonEvidence = OrderedJson::array();
+                std::map<std::tuple<std::string, std::string, std::string, std::string>, std::string> evidenceIds;
                 Strings ids, grades;
                 for (const auto& proposal : proposals) {
                     const auto& ref = proposal.decision.refs.front();
@@ -1053,23 +1096,30 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     appendUnique(grades, proposal.decision.grade.get<std::string>());
                     OrderedJson conditions = OrderedJson::array();
                     for (const auto& condition : ref.at("conditions")) {
-                        Strings entities;
+                        Strings quotes;
                         for (const auto& fid : condition.at("factIds"))
                             for (const auto& fact : proposal.evidence.facts)
-                                if (fact.id == fid && !fact.injuryEntity.empty())
-                                    appendUnique(entities, fact.injuryEntity);
-                        conditions.push_back({{"condition", condition.at("condition")}, {"evidence", condition.at("evidence")},
-                                              {"injuryIds", entities}});
+                                if (fact.id == fid) {
+                                    auto key = std::make_tuple(fact.source, fact.event, fact.injuryEntity, fact.evidence);
+                                    auto [entry, inserted] = evidenceIds.emplace(key, "Q" + std::to_string(evidenceIds.size() + 1));
+                                    if (inserted)
+                                        comparisonEvidence.push_back({{"id", entry->second}, {"quote", fact.evidence},
+                                            {"sourceId", fact.source}, {"eventId", fact.event}, {"injuryId", fact.injuryEntity}});
+                                    appendUnique(quotes, entry->second);
+                                }
+                        conditions.push_back({{"condition", condition.at("condition")}, {"evidenceIds", quotes}});
                     }
                     choices.push_back({{"clauseId", ref.at("id")}, {"grade", proposal.decision.grade},
                                        {"text", ref.at("text")}, {"conditions", conditions}});
                 }
-                const auto context = OrderedJson{{"assessmentType", input.type}, {"choices", choices}}.dump();
+                const auto context = OrderedJson{{"assessmentType", input.type}, {"choices", choices},
+                                                  {"evidence", comparisonEvidence}}.dump();
                 if (withinBudget(context, 11500)) {
                     for (const auto& id : ids)
                         appendUnique(globalModelIds, id);
                     comparison = model.complete(Stage::Reference,
                         "比较已核验的候选条例和条件证据，区分同一损伤、独立损伤及更具体的适用条件。"
+                        "conditions中的evidenceIds引用evidence中的原文及损伤归属。"
                         "结合标准适用范围和证据选择主参考条例。同一损伤选择实际适用的最高等级。"
                         "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。", context, ids, grades);
                 } else

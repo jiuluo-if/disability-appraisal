@@ -4,9 +4,15 @@
 
 namespace appraisal {
 namespace {
+struct ProofPath {
+    std::vector<const Fact*> facts;
+    std::vector<size_t> leaves;
+};
 struct Check {
     std::optional<bool> met;
     std::vector<const Fact*> proof;
+    std::vector<size_t> leaves;
+    std::vector<ProofPath> paths;
 };
 
 bool hasField(const Json& spec, const Fact& fact) {
@@ -466,10 +472,22 @@ Check leaf(const Json& node, const Context& ctx) {
                     no.proof.push_back(&f);
         }
     }
-    if (anyMeasurement && yes.met && !ambiguous) {
-        yes.proof = std::move(readings);
-        return yes;
+    if (measured && yes.met && no.met && !ambiguous) {
+        // A below-threshold measurement of another established injury does
+        // not contradict a qualifying measurement of this injury.
+        const bool separate = std::all_of(yes.proof.begin(), yes.proof.end(), [&](const Fact* positive) {
+            return !positive->injuryEntity.empty() && !hasAny(positive->evidence, {"总长", "总面积", "合计", "累计", "共计"}) &&
+                std::all_of(no.proof.begin(), no.proof.end(), [&](const Fact* negative) {
+                    return !negative->injuryEntity.empty() && positive->injuryEntity != negative->injuryEntity &&
+                           !hasAny(negative->evidence, {"总长", "总面积", "合计", "累计", "共计"}) &&
+                           positive->event == negative->event;
+                });
+        });
+        if (separate)
+            no = {};
     }
+    if (anyMeasurement && yes.met && !no.met && !ambiguous)
+        return yes;
     // Below half of the adult threshold a complete surface measurement excludes the
     // condition even if the material does not establish the age at injury.
     if (!yes.met && !ambiguous && unknownAgeReadings.size() == 1) {
@@ -494,6 +512,10 @@ Check leaf(const Json& node, const Context& ctx) {
     }
     if (ambiguous || (yes.met && no.met))
         return {};
+    if (measured && no.met && !no.proof.empty() && std::all_of(no.proof.begin(), no.proof.end(), [](const Fact* f) {
+            return f->number && !f->injuryEntity.empty() && !hasAny(f->evidence, {"总长", "总面积", "合计", "累计", "共计"});
+        }))
+        return {}; // One injury's measurement cannot exclude other injuries.
     if (yes.met && field == "scoped_limb_bone_fracture") {
         for (const auto& f : yes.proof)
             if (f->side != yes.proof.front()->side || f->number != yes.proof.front()->number)
@@ -511,7 +533,7 @@ bool requiresInjuryLink(const Json& node) {
 }
 
 bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedInjury,
-                const std::string& relationText = {}, std::vector<const Fact*>* witnesses = nullptr) {
+                const std::string& relationText = {}) {
     if (checks.empty())
         return false;
     const auto eventFact = [](const Fact* fact) {
@@ -541,13 +563,9 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
         if (eventFact(first) && std::any_of(anchor->proof.begin(), anchor->proof.end(),
                                            [&](const Fact* f) { return !eventFact(f); }))
             continue;
-        std::vector<const Fact*> selected;
         bool common = std::all_of(checks.begin(), checks.end(), [&](const Check& c) {
             if (&c == &*anchor)
-            {
-                selected.push_back(first);
                 return true;
-            }
             auto match = std::find_if(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
                 const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
                 std::set<std::string> bones;
@@ -578,18 +596,106 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                        (first->event == f->event && first->source == f->source && first->evidence == f->evidence) ||
                        (sharedFact && first == f);
             });
-            if (match == c.proof.end())
-                return false;
-            selected.push_back(*match);
-            return true;
+            return match != c.proof.end();
         });
-        if (common) {
-            if (witnesses)
-                *witnesses = std::move(selected);
+        if (common)
             return true;
-        }
     }
     return false;
+}
+
+std::vector<ProofPath> proofPaths(const Check& check) {
+    if (!check.paths.empty())
+        return check.paths;
+    if (check.met != true)
+        return {{check.proof, check.leaves}};
+    std::vector<ProofPath> paths;
+    for (const auto* fact : check.proof)
+        paths.push_back({{fact}, check.leaves});
+    return paths;
+}
+
+Check combineChecks(const Json& node, const std::vector<Check>& children, const std::string& relationText) {
+    const bool all = node.at("op") == "all";
+    auto decisive = std::find_if(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
+    if (decisive != children.end() && all)
+        return *decisive;
+    Check result;
+    const bool complete = std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; });
+    if (!all) {
+        for (const auto& child : children)
+            if (child.met == true) {
+                auto paths = proofPaths(child);
+                result.paths.insert(result.paths.end(), paths.begin(), paths.end());
+                if (result.paths.size() >= 256) {
+                    result.paths.resize(256);
+                    break;
+                }
+            }
+        if (!result.paths.empty()) {
+            result.met = true;
+            result.proof = result.paths.front().facts;
+            result.leaves = result.paths.front().leaves;
+            return result;
+        }
+    }
+    if (!complete) {
+        for (const auto& child : children)
+            result.proof.insert(result.proof.end(), child.proof.begin(), child.proof.end());
+        return result;
+    }
+    if (!all) {
+        result.met = false;
+        for (const auto& child : children)
+            result.proof.insert(result.proof.end(), child.proof.begin(), child.proof.end());
+        return result;
+    }
+    std::vector<ProofPath> paths(1);
+    for (const auto& child : children) {
+        std::vector<ProofPath> next;
+        std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
+        const auto alternatives = proofPaths(child);
+        for (const auto& prefix : paths) {
+            for (const auto& alternative : alternatives) {
+                if (alternative.facts.empty())
+                    continue;
+                ProofPath path = prefix;
+                for (const auto* fact : alternative.facts)
+                    if (std::find(path.facts.begin(), path.facts.end(), fact) == path.facts.end())
+                        path.facts.push_back(fact);
+                path.leaves.insert(path.leaves.end(), alternative.leaves.begin(), alternative.leaves.end());
+                std::vector<Check> facts;
+                for (const auto* fact : path.facts)
+                    facts.push_back(Check{true, {fact}});
+                if (facts.size() > 1 && !sameOrigin(facts, node.value("allowSharedFact", false),
+                                                    requiresInjuryLink(node), relationText))
+                    continue;
+                std::vector<std::string> ids;
+                for (const auto* fact : path.facts)
+                    ids.push_back(fact->id);
+                std::sort(ids.begin(), ids.end());
+                if (!seen.emplace(std::move(ids), path.leaves).second)
+                    continue;
+                next.push_back(std::move(path));
+                // Bound combinatorial growth. Discarded paths can cause a
+                // review, but can never create an unsupported proof.
+                if (next.size() >= 256)
+                    break;
+            }
+            if (next.size() >= 256)
+                break;
+        }
+        paths = std::move(next);
+        if (paths.empty())
+            return {};
+    }
+    if (!paths.empty()) {
+        result.met = true;
+        result.proof = paths.front().facts;
+        result.leaves = paths.front().leaves;
+        result.paths = std::move(paths);
+    }
+    return result;
 }
 
 Check tree(const Json& node, const Context& ctx, const std::string& relationText = {}) {
@@ -603,36 +709,18 @@ Check tree(const Json& node, const Context& ctx, const std::string& relationText
                 return confirmed;
         }
         auto result = tree(node.at("children").at(0), ctx);
-        if (result.met)
+        if (result.met) {
             result.met = !*result.met;
+            result.paths.clear();
+            if (*result.met)
+                result.paths.push_back({result.proof, {}});
+        }
         return result;
     }
-    bool all = op == "all";
     std::vector<Check> children;
     for (const auto& child : node.at("children"))
         children.push_back(tree(child, ctx));
-    bool decisive = std::any_of(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
-    bool complete = std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; });
-    Check result;
-    std::vector<const Fact*> witnesses;
-    const bool directLeaves = !relationText.empty() && std::all_of(node.at("children").begin(), node.at("children").end(),
-        [](const Json& child) { return child.at("op") == "condition"; });
-    if (decisive)
-        result.met = !all;
-    else if (complete && (!all || sameOrigin(children, node.value("allowSharedFact", false), requiresInjuryLink(node),
-                                              relationText.empty() ? node.value("sourceText", std::string{}) : relationText,
-                                              directLeaves ? &witnesses : nullptr)))
-        result.met = all;
-    if (result.met == true && all && directLeaves) {
-        result.proof = std::move(witnesses);
-        return result;
-    }
-    for (const auto& child : children) {
-        if (decisive && child.met != result.met)
-            continue;
-        result.proof.insert(result.proof.end(), child.proof.begin(), child.proof.end());
-    }
-    return result;
+    return combineChecks(node, children, relationText.empty() ? node.value("sourceText", std::string{}) : relationText);
 }
 
 Json condition(const Json& node, const Check& check) {
@@ -1026,20 +1114,37 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     ids.clear();
     Json result = Json::array();
     std::map<size_t, double> scores;
+    using QueryKey = std::tuple<std::string, size_t, Strings>;
+    std::map<QueryKey, std::pair<double, std::vector<size_t>>> queries;
     auto addQuery = [&](const std::string& text, size_t limit, double weight,
                         const std::vector<Fact>& facts = std::vector<Fact>{}) {
         if (text.empty())
             return;
-        const auto hits = standard.searchEvidence(text, limit, facts);
+        Strings signature;
+        for (const auto& fact : facts)
+            signature.push_back(fact.id.empty() ? fact.field + ":" + fact.evidence + ":" + fact.value.dump() : fact.id);
+        const QueryKey key{text, limit, signature};
+        auto [entry, inserted] = queries.try_emplace(key);
+        if (inserted)
+            entry->second.second = standard.searchEvidence(text, limit, facts);
+        const double increment = weight - entry->second.first;
+        if (increment <= 0)
+            return;
+        entry->second.first = weight;
+        const auto& hits = entry->second.second;
         for (size_t rank = 0; rank < hits.size(); ++rank)
-            scores[hits[rank]] += weight / (1.0 + rank);
+            scores[hits[rank]] += increment / (1.0 + rank);
     };
     std::string whole;
+    std::set<std::string> uniquePassages;
     for (const auto& passage : material.passages) {
         if (!material.inScope(passage))
             continue;
-        whole += passage.text + "\n";
-        addQuery(passage.text, 8, 1.0);
+        // Repeated copies of the same report do not add retrieval votes.
+        if (uniquePassages.insert(passage.text).second) {
+            whole += passage.text + "\n";
+            addQuery(passage.text, 8, 1.0);
+        }
     }
     addQuery(whole, 60, 3.0);
     std::string facts;
@@ -1261,7 +1366,18 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
             return false;
         const auto passage = check.value("passageId", std::string{});
         return !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
-            return p.id() == passage && material.inScope(p) && contains(p.text, quote);
+            if (p.id() != passage || !material.inScope(p))
+                return false;
+            const auto at = p.text.find(quote);
+            if (at == std::string::npos)
+                return false;
+            const auto start = length16(p.text.substr(0, at));
+            const auto context = quotedClause(p.text, {{quote}, start, start + length16(quote)}).group[0];
+            // A cropped quote such as 排除骨折 inside 不能排除骨折 is
+            // uncertainty, even though the shorter quote exists verbatim.
+            return !hasAny(context, {"不能排除", "不排除", "未排除", "无法排除", "难以排除", "不除外", "不能除外",
+                                     "待排", "待查", "疑似", "可疑", "可能", "考虑", "未证实", "未记载", "未提及",
+                                     "假设", "如果", "既往", "术前"});
         });
     };
     for (const auto& candidate : candidates)
@@ -1314,29 +1430,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             std::vector<Check> children;
             for (const auto& child : node.at("children"))
                 children.push_back(evaluateModel(child));
-            const bool all = op == "all";
-            Check result;
-            auto decisive = std::find_if(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
-            if (decisive != children.end())
-                return *decisive;
-            if (!std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; }))
-                return result;
-            std::vector<const Fact*> witnesses;
-            const bool directLeaves = &node == &root && std::all_of(node.at("children").begin(), node.at("children").end(),
-                [](const Json& child) { return child.at("op") == "condition"; });
-            if (all && !sameOrigin(children, node.value("allowSharedFact", false), requiresInjuryLink(node),
-                                   &node == &root ? found->at("text").get<std::string>()
-                                                  : node.value("sourceText", std::string{}),
-                                   directLeaves ? &witnesses : nullptr))
-                return result;
-            result.met = all;
-            if (all && directLeaves) {
-                result.proof = std::move(witnesses);
-                return result;
-            }
-            for (const auto& child : children)
-                result.proof.insert(result.proof.end(), child.proof.begin(), child.proof.end());
-            return result;
+            return combineChecks(node, children, &node == &root ? found->at("text").get<std::string>()
+                                                                : node.value("sourceText", std::string{}));
         }
         const size_t at = index++;
         auto known = tree(node, ctx);
@@ -1346,7 +1441,23 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         auto verdict = indexed.find(at);
         std::string reason = known.met == true ? "objective_satisfied" :
                              known.met == false ? "objective_contradicted" : "semantic_unresolved";
-        auto finish = [&](const Check& result) {
+        auto finish = [&](Check result) {
+            result.paths.clear();
+            result.leaves.clear();
+            if (result.met == true) {
+                result.leaves.push_back(at);
+                if (op == "not")
+                    result.paths.push_back({result.proof, {at}});
+            }
+            auto detail = condition(node, result);
+            if (evidenceDriven) {
+                detail["conditionId"] = id + ":" + std::to_string(at);
+                if (verdict != indexed.end())
+                    for (const char* key : {"status", "quote", "passageId", "factIds", "rationale", "relation"})
+                        if (verdict->second.contains(key))
+                            detail["model"][key] = verdict->second.at(key);
+            }
+            conditions.push_back(std::move(detail));
             if (evidenceDriven)
                 trace.push_back({{"conditionId", id + ":" + std::to_string(at)}, {"reason", reason}});
             return result;
@@ -1455,15 +1566,6 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                              !grounded ? "semantic_grounding_missing" : "site_unconfirmed";
             }
         }
-        auto detail = condition(node, resolved);
-        if (evidenceDriven) {
-            detail["conditionId"] = id + ":" + std::to_string(at);
-            if (verdict != indexed.end())
-                for (const char* key : {"status", "quote", "passageId", "factIds", "rationale", "relation"})
-                    if (verdict->second.contains(key))
-                        detail["model"][key] = verdict->second.at(key);
-        }
-        conditions.push_back(std::move(detail));
         return finish(resolved);
     };
     auto met = evaluateModel(root);
@@ -1471,6 +1573,24 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         decision.diagnostics["conditionValidation"] = std::move(trace);
     if ((!indexed.empty() && indexed.rbegin()->first >= index) || met.met != true)
         return decision;
+    // Alternatives are evaluated for diagnostics, but only the branch used
+    // by the proof belongs in the reference passed to global comparison.
+    Json selectedConditions = Json::array();
+    for (auto index : met.leaves) {
+        if (index >= conditions.size())
+            continue;
+        auto detail = conditions.at(index);
+        Check selected{true};
+        for (const auto* fact : met.proof)
+            if (std::find(detail.at("factIds").begin(), detail.at("factIds").end(), Json(fact->id)) !=
+                detail.at("factIds").end())
+                selected.proof.push_back(fact);
+        auto grounded = condition({{"conditionText", detail.at("condition")}}, selected);
+        detail["factIds"] = grounded.at("factIds");
+        detail["evidence"] = grounded.at("evidence");
+        selectedConditions.push_back(std::move(detail));
+    }
+    conditions = std::move(selectedConditions);
     if (evidenceDriven && !evidence.conflicts.empty()) {
         std::set<std::string> proofIds;
         for (const auto* fact : met.proof)
