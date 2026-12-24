@@ -233,6 +233,23 @@ int main(int argc, char** argv) {
         std::vector<Source> sources{{"description", normalize("本次右膝活动正常。")}};
         Material material(sources, "");
         Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
+            {"op", "condition"}, {"conditionId", "E:0"}, {"locked", true},
+            {"state", "contradicted"}, {"factIds", Json::array({"F1"})}
+        }}}});
+        if (!confirmExclusions(material, candidates, Json::array())) {
+            std::cerr << "Verified contradictions must not require repeated model evidence\n";
+            ++failures;
+        }
+        candidates[0]["logic"]["factIds"] = Json::array();
+        if (confirmExclusions(material, candidates, Json::array())) {
+            std::cerr << "A contradiction without proof must remain unknown\n";
+            ++failures;
+        }
+    }
+    {
+        std::vector<Source> sources{{"description", normalize("本次右膝活动正常。")}};
+        Material material(sources, "");
+        Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
             {"op", "condition"}, {"conditionId", "E:0"}, {"text", "左眼球损伤"}, {"locked", false}
         }}}});
         Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "contradicted"},

@@ -846,6 +846,9 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
             return op == "all" ? std::any_of(children.begin(), children.end(), predicate)
                                : !children.empty() && std::all_of(children.begin(), children.end(), predicate);
         }
+        if (node.value("locked", false) && node.value("state", "") == "contradicted" &&
+            node.contains("factIds") && node.at("factIds").is_array() && !node.at("factIds").empty())
+            return true;
         auto found = verdicts.find(node.at("conditionId").get<std::string>());
         if (found == verdicts.end())
             return false;
