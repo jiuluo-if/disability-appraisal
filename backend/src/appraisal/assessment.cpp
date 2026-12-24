@@ -351,6 +351,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         std::vector<Json> batches;
         Json objectiveCandidates = Json::array();
+        std::map<std::string, Decision> objectiveDecisions;
         std::function<void(const Json&)> partition = [&](const Json& items) {
             if (items.empty())
                 return;
@@ -372,6 +373,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     auto verified = confirmModelClause(standard, material, trial,
                         candidate.at("clauseId").get<std::string>(), Json::array(), true);
                     if (verified.status == "preliminary") {
+                        objectiveDecisions.emplace(candidate.at("clauseId").get<std::string>(), std::move(verified));
                         objectiveCandidates.push_back(candidate);
                         continue;
                     }
@@ -445,6 +447,15 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Json pendingReview = Json::array();
         Json reviewRequests = Json::object();
         std::set<std::string> pendingReviewIds;
+        std::map<std::string, Strings> factPassages;
+        if (evidenceDriven)
+            for (const auto& f : evidence.facts)
+                for (const auto& p : material.passages)
+                    if (material.inScope(p) && !f.evidence.empty() && contains(p.text, f.evidence) &&
+                        std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+                            return ref.value("passageId", std::string{}) == p.id();
+                        }))
+                        factPassages[f.id].push_back(p.id());
         std::vector<std::vector<std::pair<size_t, int>>> passageHits(material.passages.size());
         if (evidenceDriven) {
             for (size_t i = 0; i < material.passages.size(); ++i) {
@@ -528,16 +539,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
                     OrderedJson item = {{"id", f.id}};
                     if (evidenceDriven) {
-                        Strings linkedPassages;
-                        for (const auto& p : material.passages) {
-                            if (!material.inScope(p) || f.evidence.empty() || !contains(p.text, f.evidence))
-                                continue;
-                            const bool linked = std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
-                                return ref.value("passageId", std::string{}) == p.id();
-                            });
-                            if (linked)
-                                appendUnique(linkedPassages, p.id());
-                        }
+                        const auto& linkedPassages = factPassages[f.id];
                         if (linkedPassages.empty())
                             item["evidence"] = f.evidence;
                         else
@@ -973,7 +975,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (candidate.value("reviewOnly", false) || proposedIds.count(id) || !fullyVerifiedLogic(candidate.at("logic")))
                     return;
                 auto trial = evidence;
-                auto verified = confirmModelClause(standard, material, trial, id, Json::array(), true);
+                auto cached = objectiveDecisions.find(id);
+                auto verified = cached != objectiveDecisions.end() ? std::move(cached->second)
+                    : confirmModelClause(standard, material, trial, id, Json::array(), true);
                 if (verified.status != "preliminary")
                     return;
                 proposedIds.insert(id);
