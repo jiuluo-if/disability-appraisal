@@ -222,6 +222,18 @@ void resolveSourceReferences(Evidence& evidence, const std::vector<Source>& sour
 void mergeClinicalFindings(Evidence& evidence) {
     std::vector<Fact> merged;
     std::map<std::string, std::string> aliases;
+    std::map<std::string, std::string> entityAliases;
+    auto canonicalEntity = [&](std::string id) {
+        while (entityAliases.count(id))
+            id = entityAliases.at(id);
+        return id;
+    };
+    auto distinctInBatch = [](const Fact& a, const Fact& b) {
+        if (a.injuryEntity.empty() || b.injuryEntity.empty() || a.injuryEntity == b.injuryEntity)
+            return false;
+        return a.injuryEntity.substr(0, a.injuryEntity.rfind(':')) ==
+               b.injuryEntity.substr(0, b.injuryEntity.rfind(':'));
+    };
     for (auto& f : evidence.facts) {
         auto prior = merged.end();
         // Exact cross-report identity requires an established event and the same
@@ -231,12 +243,12 @@ void mergeClinicalFindings(Evidence& evidence) {
                 return item.source != f.source && item.event == f.event && item.field == f.field &&
                        item.value == f.value && item.evidence == f.evidence && item.side == f.side &&
                        item.number == f.number && item.unit == f.unit && item.certainty == f.certainty &&
-                       item.parents.empty();
+                       item.parents.empty() && !distinctInBatch(item, f);
             });
         if (prior == merged.end() && f.field == "clinical_finding" && f.source == "description" && f.eligible)
             prior = std::find_if(merged.begin(), merged.end(), [&](const Fact& item) {
                 return item.field == f.field && item.value == f.value && item.source == f.source &&
-                       item.event == f.event && item.eligible &&
+                       item.event == f.event && item.eligible && !distinctInBatch(item, f) &&
                        (contains(f.evidence, item.evidence) || contains(item.evidence, f.evidence));
             });
         if (prior == merged.end()) {
@@ -244,6 +256,12 @@ void mergeClinicalFindings(Evidence& evidence) {
             continue;
         }
         aliases.emplace(f.id, prior->id);
+        prior->injuryEntity = canonicalEntity(prior->injuryEntity);
+        const auto entity = canonicalEntity(f.injuryEntity);
+        if (prior->injuryEntity.empty())
+            prior->injuryEntity = entity;
+        else if (!entity.empty() && prior->injuryEntity != entity)
+            entityAliases[entity] = prior->injuryEntity;
         if (f.eligible && !prior->eligible) {
             prior->eligible = true;
             prior->source = f.source;
@@ -274,8 +292,10 @@ void mergeClinicalFindings(Evidence& evidence) {
             appendUnique(result, aliases.count(id) ? aliases.at(id) : id);
         return result;
     };
-    for (auto& f : evidence.facts)
+    for (auto& f : evidence.facts) {
         f.parents = replace(f.parents);
+        f.injuryEntity = canonicalEntity(f.injuryEntity);
+    }
     for (auto& a : evidence.audit)
         a["normalizedFactIds"] = replace(a["normalizedFactIds"].get<Strings>());
     for (auto& c : evidence.conflicts)

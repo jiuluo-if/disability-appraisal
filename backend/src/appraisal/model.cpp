@@ -315,6 +315,7 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
         auto& fact = facts["items"];
         fact["properties"]["id"] = OrderedJson(str(24));
         fact["properties"]["eventId"] = OrderedJson{{"type", {"string", "null"}}, {"maxLength", 24}};
+        fact["properties"]["injuryId"] = OrderedJson{{"type", {"string", "null"}}, {"maxLength", 12}};
         fact["properties"]["value"] = OrderedJson{{"anyOf", {{{"type", "string"}, {"maxLength", 240}},
                                                            {{"type", "number"}}, {{"type", "boolean"}},
                                                            {{"type", "array"}, {"items", {{"type", "integer"}}},

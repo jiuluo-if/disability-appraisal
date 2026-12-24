@@ -348,6 +348,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
                     OrderedJson item = {{"id", f.id}, {"evidence", f.evidence}};
                     if (evidenceDriven) {
+                        if (!f.injuryEntity.empty())
+                            item["injuryId"] = f.injuryEntity;
                         auto dims = f.dimensions();
                         dims.erase("provenance");
                         item["dimensions"] = dims;
@@ -418,6 +420,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     "每项检查填写条款给出的conditionId、引用原文的passageId、factIds和quote。"
                     "条件无text时使用条例text，无state时表示尚未提取。只填写选中条款必要条件。"
                     "没有对应事实编号时factIds填[]。rationale说明医学语义及事件关系为何支持或反对条件。"
+                    "injuryId关联同一损伤的检查、治疗及后果。不同损伤不可拼成因果或遗留条件，缺少关联时保留未知。"
                     "unknownReason区分未提取、语义待确认、缺少材料和冲突，已解决填none。"
                     "reviewOnly条例仅供人工复核。冲突事实不可当作确定事实。引用存在不能证明条件成立。"
                     "标准要求分别评定的独立损伤可填additionalSelections并说明separationBasis，"

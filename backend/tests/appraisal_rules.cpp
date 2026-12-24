@@ -81,6 +81,55 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次心脏损伤。复查心功能不全。")}};
+        Material material(sources, "");
+        Json output = {{"facts", Json::array({
+            {{"id", "F1"}, {"field", "clinical_finding"}, {"value", "心脏损伤"}, {"certainty", "reported"},
+             {"source", "description"}, {"evidence", "心脏损伤"}, {"injuryId", "I1"}},
+            {{"id", "F2"}, {"field", "functional_impairment"}, {"value", "心功能不全"}, {"certainty", "reported"},
+             {"source", "description"}, {"evidence", "心功能不全"}, {"injuryId", "I1"}}})},
+            {"missingMaterials", Json::array()}, {"conflicts", Json::array()}, {"requiresReview", false}};
+        auto evidence = verify(material, sources, Json::array({{{"sourceId", "description"}, {"output", output}}}),
+                               true, &standard);
+        size_t linked = 0;
+        for (const auto& fact : evidence.facts)
+            if (fact.injuryEntity == "description:0:I1")
+                ++linked;
+        if (linked < 2) {
+            std::cerr << "Extracted facts lost their shared injury identity\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("心脏损伤。遗留心功能不全（心功能IV级）。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact injury{};
+        injury.id = "F1";
+        injury.field = "clinical_finding";
+        injury.value = "心脏损伤";
+        injury.evidence = "心脏损伤";
+        injury.source = "description";
+        injury.event = "E1";
+        injury.certainty = "reported";
+        injury.eligible = true;
+        injury.injuryEntity = "description:0:I1";
+        Fact consequence = injury;
+        consequence.id = "F2";
+        consequence.value = "遗留心功能不全（心功能IV级）";
+        consequence.evidence = consequence.value.get<std::string>();
+        evidence.facts = {injury, consequence};
+        const bool linked = checkClause(standard, "5.6.1.a", material, evidence) == true;
+        evidence.facts[1].injuryEntity = "description:0:I2";
+        const bool separated = checkClause(standard, "5.6.1.a", material, evidence) != true;
+        if (!linked || !separated) {
+            std::cerr << "Linked injury consequences must not combine distinct injuries\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("本次外伤后检查明确外伤性脑脓肿。")}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);

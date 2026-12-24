@@ -389,12 +389,24 @@ Check leaf(const Json& node, const Context& ctx) {
     return yes.met ? yes : no;
 }
 
-bool sameOrigin(const std::vector<Check>& checks, bool sharedFact) {
+bool requiresInjuryLink(const Json& node) {
+    if (hasAny(node.value("sourceText", std::string{}), {"遗留", "该损伤", "该骨折", "损伤致", "骨折致"}))
+        return true;
+    return node.contains("children") && std::any_of(node.at("children").begin(), node.at("children").end(),
+        [](const Json& child) { return requiresInjuryLink(child); });
+}
+
+bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedInjury) {
     if (checks.empty())
         return false;
     for (auto* first : checks.front().proof) {
         bool common = std::all_of(checks.begin() + 1, checks.end(), [&](const Check& c) {
             return std::any_of(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
+                if (linkedInjury && !first->injuryEntity.empty() && !f->injuryEntity.empty() &&
+                    first->injuryEntity != f->injuryEntity &&
+                    first->injuryEntity.substr(0, first->injuryEntity.rfind(':')) ==
+                        f->injuryEntity.substr(0, f->injuryEntity.rfind(':')))
+                    return false;
                 return (!first->event.empty() && first->event == f->event) ||
                        (first->event == f->event && first->source == f->source && first->evidence == f->evidence) ||
                        (sharedFact && first == f);
@@ -430,7 +442,7 @@ Check tree(const Json& node, const Context& ctx) {
     Check result;
     if (decisive)
         result.met = !all;
-    else if (complete && (!all || sameOrigin(children, node.value("allowSharedFact", false))))
+    else if (complete && (!all || sameOrigin(children, node.value("allowSharedFact", false), requiresInjuryLink(node))))
         result.met = all;
     for (const auto& child : children) {
         if (decisive && child.met != result.met)
@@ -858,7 +870,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 return *decisive;
             if (!std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; }))
                 return result;
-            if (all && !sameOrigin(children, node.value("allowSharedFact", false)))
+            if (all && !sameOrigin(children, node.value("allowSharedFact", false), requiresInjuryLink(node)))
                 return result;
             result.met = all;
             for (const auto& child : children)

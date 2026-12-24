@@ -176,6 +176,8 @@ Json Fact::json() const {
                    {"verification", image ? "image_pending" : "quoted"}};
     if (!event.empty())
         result["eventId"] = event.front() == 'U' ? Json(nullptr) : Json(event);
+    if (!injuryEntity.empty())
+        result["injuryId"] = injuryEntity;
     if (!parents.empty())
         result["derivedFrom"] = parents;
     if (!sourceFactIds.empty())
@@ -249,6 +251,8 @@ OrderedJson extractedFact(const Fact& fact) {
                           {"sourceRefs", std::move(refs)}};
         if (!fact.event.empty())
             record["eventId"] = fact.event;
+        if (!fact.injuryEntity.empty())
+            record["injuryId"] = fact.injuryEntity;
         record["finding"] = fields["finding"];
         record["sourceFactIds"] = fact.sourceFactIds;
         return record;
@@ -277,6 +281,8 @@ OrderedJson extractedFact(const Fact& fact) {
     if (!fact.event.empty())
         result["eventId"] = fact.event;
     result["id"] = fact.id;
+    if (!fact.injuryEntity.empty())
+        result["injuryId"] = fact.injuryEntity;
     for (auto key : {"derivedFrom", "assertedCertainty", "sourceFactIds"})
         if (fields.contains(key))
             result[key] = fields[key];

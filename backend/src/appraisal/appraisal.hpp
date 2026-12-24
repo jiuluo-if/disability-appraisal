@@ -110,6 +110,7 @@ struct Fact {
     Strings unpositionedQuotes;
     Json attributes = Json::object();
     Json concepts = Json::array(), auxiliary = Json::object();
+    std::string injuryEntity = {};
     Json dimensions() const;
     Json json() const;
 };

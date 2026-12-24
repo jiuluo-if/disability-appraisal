@@ -1383,7 +1383,9 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
         }
     }
     int proposed = 0;
+    size_t batchIndex = 0;
     for (const auto& batch : extractions) {
+        const auto batchId = std::to_string(batchIndex++);
         const auto& data = batch.at("output");
         std::map<std::string, Strings> localIds;
         for (const auto& raw : data.at("facts")) {
@@ -1589,6 +1591,11 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                 appendUnique(localIds[rawId], id);
                 auto& record = out.facts[std::stoul(id.substr(1)) - 1];
                 appendUnique(record.sourceFactIds, rawId);
+                if (raw.contains("injuryId") && raw["injuryId"].is_string()) {
+                    const auto injury = raw["injuryId"].get<std::string>();
+                    if (!matches(injury, R"(^I[1-9][0-9]{0,3}$)", 1).empty() && record.injuryEntity.empty())
+                        record.injuryEntity = source + ":" + batchId + ":" + injury;
+                }
             }
             if (out.audit.size() < 400)
                 out.audit.push_back({{"rawFactId", rawId},
