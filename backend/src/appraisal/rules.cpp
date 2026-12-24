@@ -834,8 +834,11 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     }
     addQuery(whole, 60, 3.0);
     std::string facts;
+    std::map<std::string, std::vector<Fact>> injuries;
     for (const auto& fact : evidence.facts)
         if (fact.eligible) {
+            if (!fact.injuryEntity.empty())
+                injuries[fact.injuryEntity].push_back(fact);
             facts += fact.evidence + "\n";
             std::string dimensionQuery = fact.value.is_string() ? fact.value.get<std::string>() : fact.evidence;
             auto dimensions = fact.dimensions();
@@ -846,7 +849,24 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
                 if (linkConcept.contains("related") && linkConcept["related"].is_string())
                     addQuery(linkConcept["related"].get<std::string>(), 12,
                              linkConcept.value("relation", "") == "synonym" ? 1.5 : 0.7, {fact});
+        } else if (fact.certainty == "excluded" || fact.certainty == "uncertain" || fact.certainty == "conflicted") {
+            // Negative and uncertain observations can retrieve relevant clauses.
+            // They remain ineligible as proof of a positive condition.
+            addQuery(fact.evidence, 12, 0.7, {fact});
         }
+    for (const auto& [entity, observations] : injuries) {
+        if (observations.size() < 2)
+            continue;
+        std::string query;
+        for (const auto& fact : observations) {
+            auto dimensions = fact.dimensions();
+            dimensions.erase("provenance");
+            query += fact.evidence + " " + dimensions.dump() + "\n";
+        }
+        // Search the observations of one injury together without combining
+        // findings from different entities into a medical assertion.
+        addQuery(query, 20, 4.0, observations);
+    }
     addQuery(facts, 40, 2.0);
     std::vector<std::pair<size_t, double>> ranked(scores.begin(), scores.end());
     std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
