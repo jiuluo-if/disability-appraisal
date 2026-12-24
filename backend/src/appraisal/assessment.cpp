@@ -455,11 +455,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 broadEvidence |= fields.empty() || candidate.value("reviewOnly", false);
                 relevantFields.insert(fields.begin(), fields.end());
             }
+            std::set<std::string> relevantEntities;
+            if (evidenceDriven)
+                for (const auto& f : evidence.facts)
+                    if (!f.injuryEntity.empty() && (relevantIds.count(f.id) || relevantFields.count(f.field)) &&
+                        (material.selectedEvent.empty() || f.event == material.selectedEvent))
+                        relevantEntities.insert(f.injuryEntity);
             OrderedJson facts = OrderedJson::array();
             for (const auto& f : evidence.facts)
                 if ((f.eligible || (evidenceDriven && (f.certainty == "conflicted" || f.certainty == "uncertain" ||
                                                         f.certainty == "excluded"))) &&
-                    (evidenceDriven ? broadEvidence || relevantIds.count(f.id) || relevantFields.count(f.field)
+                    (evidenceDriven ? broadEvidence || relevantIds.count(f.id) || relevantFields.count(f.field) ||
+                                          (!f.injuryEntity.empty() && relevantEntities.count(f.injuryEntity))
                                     : length16(scoped) > 4000 || relevantIds.count(f.id)) &&
                     (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
                     OrderedJson item = {{"id", f.id}};
@@ -498,6 +505,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             OrderedJson context = {{"assessmentType", input.type}, {"facts", facts},
                                    {"clauses", evidenceDriven ? compactClauses(candidates) : candidates},
                                    {"treatmentStatus", input.treatment}};
+            std::set<size_t> requiredPassageIndexes;
             if (evidenceDriven) {
                 if (!deferredCandidates.empty()) {
                     Strings categories;
@@ -536,14 +544,40 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 });
                 context["sourcePassages"] = OrderedJson::array();
                 for (const auto& [score, i] : ranked) {
-                    (void)score;
                     const auto& p = material.passages[i];
+                    bool cited = false;
+                    for (const auto& f : facts)
+                        if (f.contains("passageIds"))
+                            cited |= std::find(f.at("passageIds").begin(), f.at("passageIds").end(), p.id()) !=
+                                     f.at("passageIds").end();
+                    if (score || cited || !matches(p.text, R"([0-9０-９]|未见|未发现|未提示|否认|正常|疑似|考虑|可能)", 1).empty()) {
+                        requiredPassageIndexes.insert(i);
+                        if (i > 0 && material.passages[i - 1].source == p.source)
+                            requiredPassageIndexes.insert(i - 1);
+                        if (i + 1 < material.passages.size() && material.passages[i + 1].source == p.source)
+                            requiredPassageIndexes.insert(i + 1);
+                    }
                     context["sourcePassages"].push_back({{"passageId", p.id()}, {"sourceId", p.source},
                                                         {"eventId", p.event}, {"text", p.text}});
                 }
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
-            if (evidenceDriven && model.tokenCount(context.dump()) > 11500) {
+            bool contextTooLong = evidenceDriven && model.tokenCount(context.dump()) > 11500;
+            if (contextTooLong) {
+                // Preserve cited, relevant, adjacent, numeric and negative passages
+                // before splitting the candidate batch for the context limit.
+                std::set<std::string> requiredIds;
+                for (auto i : requiredPassageIndexes)
+                    requiredIds.insert(material.passages[i].id());
+                auto& passages = context["sourcePassages"];
+                for (auto it = passages.begin(); it != passages.end();)
+                    if (!requiredIds.count(it->at("passageId").get<std::string>()))
+                        it = passages.erase(it);
+                    else
+                        ++it;
+                contextTooLong = model.tokenCount(context.dump()) > 11500;
+            }
+            if (contextTooLong) {
                 if (candidates.size() > 1) {
                     splitBatch();
                     continue;
