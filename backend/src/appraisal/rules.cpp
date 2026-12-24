@@ -792,6 +792,8 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         if (node.value("locked", false) && node.value("state", "") != "contradicted")
             return false;
         const auto quote = normalize(check.value("quote", std::string{}));
+        if (!semanticSite(node.value("text", std::string{}), quote))
+            return false;
         const auto passage = check.value("passageId", std::string{});
         return !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
             return p.id() == passage && material.inScope(p) && contains(p.text, quote);
