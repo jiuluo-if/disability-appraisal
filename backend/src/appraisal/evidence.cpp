@@ -552,7 +552,10 @@ void Observation::ribs() const {
             if (!qualifier.empty())
                 start = std::min(start, qualifier.back().start);
             const int end = length16(text) - rib.end <= 36 ? length16(text) : rib.end + 20;
-            auto cite = firstQuotedClause(source.text, slice16(text, start, end));
+            // The same finding can occur in a prior injury and the current
+            // examination. Keep the position of this occurrence.
+            auto cite = quotedClause(source.text, {{slice16(text, start, end)},
+                p.start + part.start + start, p.start + part.start + end});
             auto fracture =
                 std::find_if(fractures.begin(), fractures.end(), [&](const Match& m) { return m.start >= rib.start; });
             auto assertionEnd = fracture == fractures.end() ? length16(text) : fracture->end;
@@ -583,7 +586,7 @@ void Observation::ribs() const {
                 if (p.priorHistoryStart >= 0) {
                     auto quote = trimInput(slice16(source.text, p.priorHistoryStart, p.start + part.start + end));
                     if (length16(quote) <= 1000)
-                        cite = firstQuotedClause(source.text, quote);
+                        cite = quotedClause(source.text, {{quote}, p.priorHistoryStart, p.start + part.start + end});
                     else
                         state = "unknown";
                 }
@@ -622,14 +625,24 @@ void Observation::ribs() const {
             }
             const auto tail = slice16(text, rib.end, length16(text));
             auto total = matches(tail, "^\\s*(?:骨折\\s*)?(?:共|累计)?\\s*(" + number + ")\\s*处", 1);
-            if (total.empty())
+            int totalBase = p.start + part.start + rib.end;
+            if (total.empty()) {
                 total = matches(text, "(?:共|累计)?\\s*(" + number + ")\\s*处(?=\\s*(?:肋骨\\s*)?(?:新鲜)?骨折)", 1);
-            if (total.empty() && matches(p.text, otherBone, 1).empty())
+                totalBase = p.start + part.start;
+            }
+            if (total.empty() && matches(p.text, otherBone, 1).empty()) {
                 total = matches(slice16(p.text, part.start + rib.end, length16(p.text)),
                                 "(?:^|[,、])\\s*(?:共|累计)\\s*(" + number + ")\\s*处(?=骨折)", 2);
+                totalBase = p.start + part.start + rib.end;
+            }
             if (total.size() == 1) {
                 int n = countToken(total[0].group[1]);
-                auto site = firstQuotedClause(source.text, total[0].group[1] + "处");
+                const auto phrase = total[0].group[1] + "处";
+                const auto within = total[0].group[0].find(phrase);
+                if (within == std::string::npos)
+                    continue;
+                const int at = totalBase + total[0].start + length16(total[0].group[0].substr(0, within));
+                auto site = quotedClause(source.text, {{phrase}, at, at + length16(phrase)});
                 add(evidence, p, "fracture_site_count", n, site.group[0], state, site.start - p.start, n, "处");
             }
         }
@@ -644,7 +657,7 @@ void Observation::diagnoses() const {
         if (historic(local) || negative(local) || uncertain(local) || (value == "昏迷" && contains(local, "无昏迷")))
             return;
         if (field == "diagnosis" || field == "imaging_finding" || field == "symptom") {
-            const auto cite = firstQuotedClause(source.text, m.group[0]);
+            const auto cite = quotedClause(source.text, {{m.group[0]}, p.start + m.start, p.start + m.end});
             add(evidence, p, field, value, cite.group[0], "reported", cite.start - p.start);
         } else
             add(evidence, p, field, value, m.group[0], "reported", m.start);
@@ -654,9 +667,7 @@ void Observation::diagnoses() const {
         if (contains(quote, "骨折") && !contains(quote, "肋") && negative(quote) && !uncertain(quote) &&
             !historic(quote)) {
             const int start = p.start + part.start;
-            const auto delimiter = slice16(source.text, start + length16(quote), start + length16(quote) + 1);
-            const auto cite =
-                firstQuotedClause(source.text, quote + (hasAny(delimiter, {",", "。", ";", "\n"}) ? delimiter : ""));
+            const auto cite = quotedClause(source.text, {{quote}, start, start + length16(quote)});
             add(evidence, p, "injury_type", "fracture", cite.group[0], "excluded", cite.start - p.start);
         }
     }
@@ -679,7 +690,7 @@ void Observation::diagnoses() const {
             auto prefix = slice16(p.text, 0, m.start);
             if (!matches(prefix, R"((?:未见|未发现|未提示|未查见|没有|否认|排除)[^。;]{0,24}$)", 1).empty())
                 continue;
-            const auto cite = firstQuotedClause(source.text, slice16(p.text, marker->start, m.end));
+            const auto cite = quotedClause(source.text, {{m.group[0]}, p.start + marker->start, p.start + m.end});
             add(evidence, p, "diagnosis", m.group[0], cite.group[0], "reported", cite.start - p.start);
         }
         for (const auto& m :
@@ -1416,7 +1427,8 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
             if (event != material.datedEvents.end() && material.eventStarts.count(p.start + anchor.start)) {
                 auto dated = p;
                 dated.event = event->second;
-                const auto cite = firstQuotedClause(bySource.at(p.source)->text, anchor.group[0]);
+                const auto cite = quotedClause(bySource.at(p.source)->text,
+                    {{anchor.group[0]}, p.start + anchor.start, p.start + anchor.end});
                 add(out, dated, "injury_date", date, cite.group[0], "reported", cite.start - p.start);
             }
         }

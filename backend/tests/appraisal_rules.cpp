@@ -38,6 +38,23 @@ int main(int argc, char** argv) {
     int failures = 0;
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize(
+            "外伤后胸痛3小时。2年前因跌倒致右侧肋骨骨折。此次左胸肋骨骨折。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        const bool current = std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& f) {
+            return f.field == "injury_type" && contains(f.evidence, "此次左胸") && !contains(f.evidence, "2年前");
+        });
+        const bool oldAsCurrent = std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& f) {
+            return f.field == "injury_type" && contains(f.evidence, "2年前");
+        });
+        if (!current || oldAsCurrent) {
+            std::cerr << "Repeated findings must retain their own occurrence and event\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                  {"右胫骨两处骨折", true}, {"右胫骨一处骨折", false}, {"肋骨两处骨折", false}}) {
             std::vector<Source> sources{{"description", normalize(quote)}};
