@@ -61,6 +61,15 @@ Json compactClauses(const Json& candidates) {
     return result;
 }
 
+bool fullyVerifiedLogic(const Json& node) {
+    if (node.contains("children")) {
+        const auto& children = node.at("children");
+        return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), fullyVerifiedLogic)
+                                      : !children.empty() && std::all_of(children.begin(), children.end(), fullyVerifiedLogic);
+    }
+    return node.value("state", "") == "satisfied" && node.contains("factIds") && !node.at("factIds").empty();
+}
+
 Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const Json& checks,
                             const Material& material, const Evidence& evidence) {
     std::set<std::string> unresolved;
@@ -336,6 +345,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                                  &deferredCandidates)
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
         std::vector<Json> batches;
+        Json objectiveCandidates = Json::array();
         std::function<void(const Json&)> partition = [&](const Json& items) {
             if (items.empty())
                 return;
@@ -349,13 +359,29 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             partition(left);
             partition(right);
         };
-        partition(allCandidates);
+        auto partitionForModel = [&](const Json& items) {
+            Json pending = Json::array();
+            for (const auto& candidate : items) {
+                if (evidenceDriven && !candidate.value("reviewOnly", false) && fullyVerifiedLogic(candidate.at("logic"))) {
+                    auto trial = evidence;
+                    auto verified = confirmModelClause(standard, material, trial,
+                        candidate.at("clauseId").get<std::string>(), Json::array(), true);
+                    if (verified.status == "preliminary") {
+                        objectiveCandidates.push_back(candidate);
+                        continue;
+                    }
+                }
+                pending.push_back(candidate);
+            }
+            partition(pending);
+        };
+        partitionForModel(allCandidates);
         bool categoryExpansion = false;
         bool requestExpansion = false;
         auto expandCategories = [&] {
             for (const auto& candidate : deferredCandidates)
                 appendUnique(allAllowed, candidate.at("clauseId").get<std::string>());
-            partition(deferredCandidates);
+            partitionForModel(deferredCandidates);
             deferredCandidates = Json::array();
             categoryExpansion = true;
         };
@@ -930,18 +956,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             for (const auto& proposal : proposals)
                 proposedIds.insert(proposal.decision.refs.front().at("id").get<std::string>());
             bool objectiveSupplement = false;
-            std::function<bool(const Json&)> proven = [&](const Json& node) {
-                if (node.contains("children")) {
-                    const auto& children = node.at("children");
-                    auto test = [&](const Json& child) { return proven(child); };
-                    return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), test)
-                                                  : !children.empty() && std::all_of(children.begin(), children.end(), test);
-                }
-                return node.value("state", "") == "satisfied" && node.contains("factIds") && !node.at("factIds").empty();
-            };
             auto addVerified = [&](const Json& candidate) {
                 const auto id = candidate.at("clauseId").get<std::string>();
-                if (candidate.value("reviewOnly", false) || proposedIds.count(id) || !proven(candidate.at("logic")))
+                if (candidate.value("reviewOnly", false) || proposedIds.count(id) || !fullyVerifiedLogic(candidate.at("logic")))
                     return;
                 auto trial = evidence;
                 auto verified = confirmModelClause(standard, material, trial, id, Json::array(), true);
@@ -955,6 +972,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& candidate : batch)
                     addVerified(candidate);
             for (const auto& candidate : deferredCandidates)
+                addVerified(candidate);
+            for (const auto& candidate : objectiveCandidates)
                 addVerified(candidate);
             const bool haveAccepted = !proposals.empty();
             Json comparison = nullptr;
