@@ -11,12 +11,45 @@ constexpr char factPrompt[] =
     "逐字摘录本段病历明确记载的主要事实。field用提示中的字段或clinical_finding，value用原文短语。"
     "evidence复制原文连续短句。肯定记载填reported，否定填excluded，疑似填uncertain。保留部位、数字和单位。两个记录"
     "明确矛盾才填conflicts和requiresReview=true，否则分别填[]和false。优先输出与定级有关的事实，最多8条，避免重复。";
-constexpr char reviewPrompt[] =
-    "按给定条款核对待核条件。只引用已核实的事实编号和逐字引文，缺少依据返回空references。";
-constexpr char referencePrompt[] =
-    "仅在所列条款内提出单独的参考意见。材料不足时grade、clauseId和confidence填null。reason简短说明。";
 constexpr char imagePrompt[] =
     "逐张转录图片中的可读报告原文。不要诊断或补字。pages逐页返回imageIndex、text和issues。";
+
+const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
+    return reviewBatch ? "集中复核reviewRequests中的候选，优先解决validation指出的未成立条件。"
+                    "依据原文核对医学语义和数值，选择全部必要条件成立的最高适用等级。"
+                    "已核实条件无需重复引用。其他已成立的候选放入additionalSelections并说明关系，"
+                    "供程序全局比较。无法确认时填insufficient。" : evidenceDriven ?
+                    "综合比较候选条例，选择本次损伤证据支持的最高适用等级。先核对部位、侧别、事件、因果及条件关系。"
+                    "all要求全部成立，any要求任一成立。伤情由重到轻为重伤一级、重伤二级、轻伤一级、轻伤二级、轻微伤。"
+                    "伤残一级最重，十级最轻。确认条例时status填grade。"
+                    "state为satisfied或contradicted的条件已由程序核验，直接复用，checks无需重复。"
+                    "只对选中条例尚未解决的医学条件填写checks，包含conditionId、passageId、factIds、quote、rationale、unknownReason。"
+                    "facts的passageIds指向sourcePassages中的原文，quote逐字引用对应原文，factIds可为空。"
+                    "measurementPending表示数值待核，请定位包含部位、指标和实测值的连续原文，"
+                    "在checks中给出quote及passageId，程序核算阈值。数值和时间阈值不得推断。"
+                    "不同injuryId的事实不得拼接成同一损伤的因果或遗留后果。证据不足保留unknown。"
+                    "reviewOnly仅供复核。无法确认条例时clauseId填null，status填insufficient或review。"
+                    "otherCategories中若存在可能适用的损伤类别，填review并将clauseId置null以展开检索。"
+                    "仅伤情且真实损伤均无适用轻微伤以上条款时可填not_minor。"
+                    "只对医学上合理适用的条例列出足以排除的必要条件，不必逐条排除无关条例。"
+                    "已contradicted的条件只填conditionId和status，其余引用字段留空。"
+                    "选中条例填grade。另有可能适用的具体条例或不同等级时，可在additionalSelections列出，"
+                    "说明与主条例的关系separationBasis并给出必要条件证据。独立损伤也可列出。最多3条。"
+                    "reason简述依据。" :
+                "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
+                "同义医学表达可作为证据，须核对部位、侧别、性质、数量、时间及本次事件。"
+                "logic中的all表示全部满足，any表示任一满足。checks填写条件编号和status及quote。"
+                "只填写判级所需的条件，any可引用满足的分支。伤情等级由重至轻为重伤一级、重伤二级、"
+                "轻伤一级、轻伤二级、轻微伤。伤残一级最重，十级最轻。等级顺序仅用于已满足条款的比较。"
+                "status填写satisfied、contradicted或unknown。未知条件不得视为满足。"
+                "locked为true时遵循程序给出的明确状态。not_extracted表示尚未提取，semantic_pending表示语义待核，"
+                "material_missing表示缺少材料。请查阅sourcePassages和facts，不能凭空补充。"
+                "每个满足的未知条件必须逐字引用原文中的quote。"
+                "没有可确认条款时clauseId填null，材料不足填insufficient或review。"
+                "仅伤情所有候选均有相关反证且没有未知条件时可填not_minor，"
+                "逐条在checks中给出足以排除各条例的条件编号和原文依据。"
+                "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。";
+}
 
 Json compactLogic(const Json& node, const std::string& clauseText) {
     if (node.contains("children")) {
@@ -172,11 +205,13 @@ Json snapshot(const Input& input, const Model& model, const Evidence& evidence) 
     Ordered version = {
         {"snapshot", "1.1"},
         {"factSchema", "1.6"},
-        {"factPrompt", model.config.chunkChars && !evidenceDriven ? sha256(factPrompt)
-                                                                   : std::string(contract::factPromptVersion)},
-        {"assessmentPrompt", model.config.chunkChars
-                                 ? sha256(std::string(reviewPrompt) + referencePrompt + imagePrompt)
-                                 : sha256(std::string(contract::assessmentRules) + "\n" + contract::reviewInstruction)},
+        {"factPrompt", sha256((evidenceDriven ? std::string(contract::evidenceFactPrompt) :
+                                model.config.chunkChars ? std::string(factPrompt) :
+                                std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt) +
+                               (input.date.empty() ? "" : std::string("\n") + contract::selectedDatePrompt))},
+        {"assessmentPrompt", sha256(std::string(assessmentInstruction(false, evidenceDriven)) + "\n" +
+                                    assessmentInstruction(true, evidenceDriven) + "\n" +
+                                    (model.config.chunkChars ? imagePrompt : contract::imagePrompt))},
         {"rules", rulesVersion()},
         {"code", APPRAISAL_CODE_HASH},
         {"codeHash", APPRAISAL_CODE_HASH},
@@ -641,40 +676,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json answer;
             try {
                 answer = model.complete(reviewBatch ? Stage::Review : Stage::Reference,
-                reviewBatch ? "集中复核reviewRequests中的候选，优先解决validation指出的未成立条件。"
-                    "依据原文核对医学语义和数值，选择全部必要条件成立的最高适用等级。"
-                    "已核实条件无需重复引用。其他已成立的候选放入additionalSelections并说明关系，"
-                    "供程序全局比较。无法确认时填insufficient。" : evidenceDriven ?
-                    "综合比较候选条例，选择本次损伤证据支持的最高适用等级。先核对部位、侧别、事件、因果及条件关系。"
-                    "all要求全部成立，any要求任一成立。伤情由重到轻为重伤一级、重伤二级、轻伤一级、轻伤二级、轻微伤。"
-                    "伤残一级最重，十级最轻。确认条例时status填grade。"
-                    "state为satisfied或contradicted的条件已由程序核验，直接复用，checks无需重复。"
-                    "只对选中条例尚未解决的医学条件填写checks，包含conditionId、passageId、factIds、quote、rationale、unknownReason。"
-                    "facts的passageIds指向sourcePassages中的原文，quote逐字引用对应原文，factIds可为空。"
-                    "measurementPending表示数值待核，请定位包含部位、指标和实测值的连续原文，"
-                    "在checks中给出quote及passageId，程序核算阈值。数值和时间阈值不得推断。"
-                    "不同injuryId的事实不得拼接成同一损伤的因果或遗留后果。证据不足保留unknown。"
-                    "reviewOnly仅供复核。无法确认条例时clauseId填null，status填insufficient或review。"
-                    "otherCategories中若存在可能适用的损伤类别，填review并将clauseId置null以展开检索。"
-                    "仅伤情且真实损伤均无适用轻微伤以上条款时可填not_minor。"
-                    "只对医学上合理适用的条例列出足以排除的必要条件，不必逐条排除无关条例。"
-                    "已contradicted的条件只填conditionId和status，其余引用字段留空。"
-                    "选中条例填grade。另有可能适用的具体条例或不同等级时，可在additionalSelections列出，"
-                    "说明与主条例的关系separationBasis并给出必要条件证据。独立损伤也可列出。最多3条。"
-                    "reason简述依据。" :
-                "按标准逐项核对原文医学事实与候选条款。选择所有必要条件均有证据支持的最高等级条款。"
-                "同义医学表达可作为证据，须核对部位、侧别、性质、数量、时间及本次事件。"
-                "logic中的all表示全部满足，any表示任一满足。checks填写条件编号和status及quote。"
-                "只填写判级所需的条件，any可引用满足的分支。伤情等级由重至轻为重伤一级、重伤二级、"
-                "轻伤一级、轻伤二级、轻微伤。伤残一级最重，十级最轻。等级顺序仅用于已满足条款的比较。"
-                "status填写satisfied、contradicted或unknown。未知条件不得视为满足。"
-                "locked为true时遵循程序给出的明确状态。not_extracted表示尚未提取，semantic_pending表示语义待核，"
-                "material_missing表示缺少材料。请查阅sourcePassages和facts，不能凭空补充。"
-                "每个满足的未知条件必须逐字引用原文中的quote。"
-                "没有可确认条款时clauseId填null，材料不足填insufficient或review。"
-                "仅伤情所有候选均有相关反证且没有未知条件时可填not_minor，"
-                "逐条在checks中给出足以排除各条例的条件编号和原文依据。"
-                "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。",
+                assessmentInstruction(reviewBatch, evidenceDriven),
                     context.dump(), allowed, grades, true);
             } catch (const Error& error) {
                 if (!evidenceDriven || (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
