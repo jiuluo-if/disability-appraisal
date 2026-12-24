@@ -36,6 +36,17 @@ int main(int argc, char** argv) {
         return 0;
     }
     int failures = 0;
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("外伤后胸痛3小时。2年前因跌倒致右侧肋骨骨折。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        if (checkClause(standard, "5.6.5.a", material, evidence) == true ||
+            std::none_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& f) { return f.field == "prior_injury"; })) {
+            std::cerr << "An earlier injury must not establish the acute injury clause\n";
+            ++failures;
+        }
+    }
     const auto check = [&](const std::string& type, const std::string& text, const std::string& clause, bool expected) {
         const auto& standard = catalog(type);
         std::vector<Source> sources{{"description", normalize(text)}};

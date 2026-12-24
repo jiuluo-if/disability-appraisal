@@ -1171,6 +1171,7 @@ Material::Material(const std::vector<Source>& sources, const std::string& date) 
         std::string event;
         std::set<std::string> partialDates;
         bool historySection = false;
+        bool recentAcuteEvent = false;
         const auto headings = matches(
             source.text,
             R"((?:^|\n)[ \t]*(既往史|既往病史|既往疾病史|既往损伤史|既往外伤史|现病史|主诉|病程记录|诊断|检查结果|影像学检查|体格检查|查体|治疗经过|手术史|出院记录|入院记录)[ \t]*:?[ \t]*(?=\n|$))");
@@ -1195,6 +1196,16 @@ Material::Material(const std::vector<Source>& sources, const std::string& date) 
             bool current = !historySection &&
                            !hasAny(sentence, {"《人体损伤程度鉴定标准》", "《人体损伤致残程度分级》", "条款规定",
                                               "条款要求", "标准规定", "鉴定意见称", "鉴定意见认为", "既往鉴定结论"});
+            // A separately dated injury preceding an already described acute
+            // episode belongs to history, even without the word 既往.
+            const bool relativeHistory = recentAcuteEvent && !matches(sentence,
+                    R"((?:[0-9]+|[一二两三四五六七八九十]+)年前(?:因|曾|患|发生|受|外伤|摔|跌|车祸))", 1).empty() &&
+                !hasAny(sentence, {"本次", "此次", "当前"});
+            if (relativeHistory)
+                current = false;
+            if (current && !historic(sentence) && !matches(sentence,
+                    R"((?:外伤|受伤|事故|损伤)后[^。;\n]{0,60}(?:[0-9]+|[一二两三四五六七八九十]+)(?:小时|天|日))", 1).empty())
+                recentAcuteEvent = true;
             const auto byte = m.group[0].find(sentence);
             const int offset = m.start + (byte == std::string::npos ? 0 : length16(m.group[0].substr(0, byte)));
             while (headingIndex < headings.size() && headings[headingIndex].end <= offset) {
@@ -1239,7 +1250,7 @@ Material::Material(const std::vector<Source>& sources, const std::string& date) 
                     unresolvedLimbSources.insert(source.id);
             }
             passages.push_back({source.id, slice16(sentence, segment, length16(sentence)), event, offset + segment,
-                                current, priorHistoryStart});
+                                current, relativeHistory ? offset : priorHistoryStart});
         }
     }
     if (!date.empty()) {

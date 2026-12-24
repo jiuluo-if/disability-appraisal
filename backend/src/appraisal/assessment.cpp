@@ -966,6 +966,38 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     bestDecision.status = "needs_review";
                     appendUnique(bestDecision.warnings, "多个已核验条例的整体适用关系需要复核。");
                 } else {
+                    // The standard maps a proven injury to its highest applicable
+                    // grade. Only compare automatically when every supporting fact
+                    // identifies the same established injury.
+                    auto singleEntity = [](const ValidatedProposal& proposal) {
+                        std::string entity;
+                        for (const auto& condition : proposal.decision.refs.front().at("conditions")) {
+                            if (condition.value("met", Json(nullptr)) != true)
+                                continue;
+                            for (const auto& id : condition.at("factIds")) {
+                                auto f = std::find_if(proposal.evidence.facts.begin(), proposal.evidence.facts.end(),
+                                                      [&](const Fact& fact) { return fact.id == id; });
+                                if (f == proposal.evidence.facts.end() || f->injuryEntity.empty() ||
+                                    (!entity.empty() && entity != f->injuryEntity))
+                                    return std::string{};
+                                entity = f->injuryEntity;
+                            }
+                        }
+                        return entity;
+                    };
+                    const Strings order = input.type == "injury"
+                        ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
+                        : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残", "六级伤残",
+                                  "七级伤残", "八级伤残", "九级伤残", "十级伤残"};
+                    auto rank = [&](const ValidatedProposal& p) {
+                        return std::find(order.begin(), order.end(), p.decision.grade.get<std::string>()) - order.begin();
+                    };
+                    const auto entity = singleEntity(*found);
+                    if (!entity.empty())
+                        for (auto it = proposals.begin(); it != proposals.end(); ++it)
+                            if (singleEntity(*it) == entity && rank(*it) < rank(*found))
+                                found = it;
+                    comparison["programSelectedClauseId"] = found->decision.refs.front().at("id");
                     chosen = size_t(found - proposals.begin());
                     comparisonValid = true;
                 }
