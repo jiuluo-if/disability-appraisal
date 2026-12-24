@@ -81,6 +81,29 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次检查左膝活动受限。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact fact{};
+        fact.id = "F1";
+        fact.evidence = "左膝活动受限";
+        fact.eligible = true;
+        fact.injuryEntity = "description:0:I1";
+        fact.refs = Json::array({{{"passageId", material.passages.front().id()}}});
+        evidence.facts.push_back(fact);
+        const auto id = recordSemanticQuote(evidence, material, fact.evidence, material.passages.front().id());
+        Fact other = fact;
+        other.id = "F2";
+        other.injuryEntity = "description:0:I2";
+        evidence.facts.push_back(other);
+        const auto ambiguous = recordSemanticQuote(evidence, material, fact.evidence, material.passages.front().id());
+        if (id != "F1" || !ambiguous.empty() || evidence.facts.size() != 2) {
+            std::cerr << "Semantic quotes must preserve unambiguous injury identities\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("检查外伤性鼓膜穿孔未愈合。")}};
         Material material(sources, "");
         Evidence evidence;

@@ -1280,6 +1280,24 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         const auto context = contextAt(p.text, pos, pos + quote.size());
         if (historic(context) || negative(context) || uncertain(context) || otherSubject(context) || restrictedScope(context))
             continue;
+        const Fact* existing = nullptr;
+        std::set<std::string> entities;
+        for (const auto& fact : evidence.facts) {
+            if (!fact.eligible || !contains(fact.evidence, quote) ||
+                !std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
+                    return ref.value("passageId", std::string{}) == p.id();
+                }))
+                continue;
+            if (!fact.injuryEntity.empty())
+                entities.insert(fact.injuryEntity);
+            if (!existing || (!fact.injuryEntity.empty() && existing->injuryEntity.empty()) ||
+                (fact.injuryEntity == existing->injuryEntity && fact.evidence.size() < existing->evidence.size()))
+                existing = &fact;
+        }
+        if (entities.size() > 1)
+            return {};
+        if (existing)
+            return existing->id;
         const auto start = p.text.rfind(context, pos);
         if (start == std::string::npos || evidence.facts.size() >= 200)
             continue;
