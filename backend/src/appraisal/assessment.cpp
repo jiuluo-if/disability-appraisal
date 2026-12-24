@@ -414,6 +414,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 batches.insert(batches.begin() + batchIndex + 1, std::move(right));
                 continue;
             }
+            const Json initialProposal = answer;
+            Json reviewProposal = nullptr;
             if (evidenceDriven && answer.at("status") == "review" && answer.at("clauseId").is_string()) {
                 const auto requested = answer.at("clauseId").get<std::string>();
                 auto found = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
@@ -427,6 +429,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         "逐项填写conditionId、passageId、factIds、quote、rationale、unknownReason。"
                         "有明确证据才填satisfied，无法确认填unknown。全部必要条件成立才填grade，"
                         "否则填review或insufficient。additionalSelections填[]。", reviewContext.dump(), {requested}, grades, true);
+                    reviewProposal = answer;
                 }
             }
             const auto selected = answer.at("clauseId");
@@ -510,7 +513,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         appendUnique(exclusionQuotes, check.value("quote", std::string{}));
                 inputBatches.push_back({{"clauseIds", allowed}, {"modelClauseId", selected},
                                         {"status", answer.at("status")}, {"accepted", accepted},
-                                        {"checks", answer.at("checks")}, {"excluded", excluded}});
+                                        {"checks", answer.at("checks")}, {"excluded", excluded},
+                                        {"initialProposal", initialProposal}, {"reviewProposal", reviewProposal},
+                                        {"validation", {{"citationsInInput", citationsInInput},
+                                                        {"accepted", accepted}, {"excluded", excluded}}}});
                 inputBatches.back()["passageIds"] = Json::array();
                 for (const auto& p : context["sourcePassages"])
                     inputBatches.back()["passageIds"].push_back(Json(p.at("passageId")));
