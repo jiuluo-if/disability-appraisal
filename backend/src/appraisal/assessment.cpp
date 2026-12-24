@@ -287,20 +287,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         }
         Decision bestDecision = decision;
         Evidence bestEvidence = evidence;
-        bool haveAccepted = false;
+        struct ValidatedProposal {
+            Decision decision;
+            Evidence evidence;
+            Json independent;
+        };
+        std::vector<ValidatedProposal> proposals;
         bool allExcluded = !batches.empty();
         Strings exclusionQuotes;
         Json inputBatches = Json::array();
         Json separateConclusions = Json::array();
-        auto gradeRank = [&](const Json& grade) {
-            const Strings order = input.type == "injury"
-                ? Strings{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"}
-                : Strings{"一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残",
-                          "六级伤残", "七级伤残", "八级伤残", "九级伤残", "十级伤残"};
-            if (!grade.is_string())
-                return order.size();
-            return size_t(std::find(order.begin(), order.end(), grade.get<std::string>()) - order.begin());
-        };
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
             const auto candidates = batches[batchIndex];
             decision = baseDecision;
@@ -559,9 +555,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 inputBatches.back()["factIds"] = Json::array();
                 for (const auto& f : context["facts"])
                     inputBatches.back()["factIds"].push_back(Json(f.at("id")));
-                if (accepted && (!haveAccepted || gradeRank(decision.grade) < gradeRank(bestDecision.grade))) {
-                    bestDecision = decision;
-                    separateConclusions = Json::array();
+                if (accepted) {
+                    Json independentConclusions = Json::array();
                     std::set<std::string> used;
                     auto collectProof = [&](const Decision& d) {
                         for (const auto& ref : d.refs)
@@ -592,22 +587,70 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             continue;
                         trialEvidence = std::move(extraEvidence);
                         collectProof(independent);
-                        separateConclusions.push_back({{"clauseId", id}, {"grade", independent.grade},
-                                                       {"references", independent.refs},
-                                                       {"separationBasis", extra.at("separationBasis")},
-                                                       {"requiresReview", true}});
+                        independentConclusions.push_back({{"clauseId", id}, {"grade", independent.grade},
+                                                          {"references", independent.refs},
+                                                          {"separationBasis", extra.at("separationBasis")},
+                                                          {"requiresReview", true}});
                     }
-                    bestEvidence = std::move(trialEvidence);
-                    haveAccepted = true;
-                } else if (!haveAccepted) {
+                    proposals.push_back({decision, std::move(trialEvidence), std::move(independentConclusions)});
+                } else if (proposals.empty()) {
                     bestDecision = decision;
                 }
             }
             ++batchIndex;
         }
         if (evidenceDriven) {
+            const bool haveAccepted = !proposals.empty();
+            Json comparison = nullptr;
+            Json validatedProposals = Json::array();
+            for (const auto& proposal : proposals)
+                validatedProposals.push_back({{"grade", proposal.decision.grade}, {"references", proposal.decision.refs},
+                                               {"independent", proposal.independent}});
+            size_t chosen = 0;
+            bool comparisonValid = proposals.size() == 1;
+            if (proposals.size() > 1) {
+                OrderedJson choices = OrderedJson::array();
+                Strings ids, grades;
+                for (const auto& proposal : proposals) {
+                    const auto& ref = proposal.decision.refs.front();
+                    ids.push_back(ref.at("id").get<std::string>());
+                    appendUnique(grades, proposal.decision.grade.get<std::string>());
+                    OrderedJson conditions = OrderedJson::array();
+                    for (const auto& condition : ref.at("conditions")) {
+                        Strings entities;
+                        for (const auto& fid : condition.at("factIds"))
+                            for (const auto& fact : proposal.evidence.facts)
+                                if (fact.id == fid && !fact.injuryEntity.empty())
+                                    appendUnique(entities, fact.injuryEntity);
+                        conditions.push_back({{"condition", condition.at("condition")}, {"evidence", condition.at("evidence")},
+                                              {"injuryIds", entities}});
+                    }
+                    choices.push_back({{"clauseId", ref.at("id")}, {"grade", proposal.decision.grade},
+                                       {"text", ref.at("text")}, {"conditions", conditions}});
+                }
+                comparison = model.complete(Stage::Reference,
+                    "比较已核验的候选条例及其条件证据，判断哪些属于同一损伤的不同等级，哪些属于独立损伤。"
+                    "同一损伤选择证据支持的最高等级，独立损伤按标准确定主参考条例。"
+                    "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。",
+                    OrderedJson{{"assessmentType", input.type}, {"choices", choices}}.dump(), ids, grades);
+                const auto selected = comparison.value("clauseId", Json(nullptr));
+                auto found = std::find(ids.begin(), ids.end(), selected.is_string() ? selected.get<std::string>() : "");
+                if (found == ids.end()) {
+                    bestDecision = baseDecision;
+                    bestDecision.status = "needs_review";
+                    appendUnique(bestDecision.warnings, "多个已核验条例的整体适用关系需要复核。");
+                } else {
+                    chosen = size_t(found - ids.begin());
+                    comparisonValid = true;
+                }
+            }
+            if (comparisonValid) {
+                bestDecision = std::move(proposals[chosen].decision);
+                bestEvidence = std::move(proposals[chosen].evidence);
+                separateConclusions = std::move(proposals[chosen].independent);
+            }
             decision = std::move(bestDecision);
-            if (haveAccepted)
+            if (haveAccepted && decision.status == "preliminary")
                 evidence = std::move(bestEvidence);
             if (!haveAccepted && allExcluded && input.type == "injury") {
                 decision.status = "not_minor";
@@ -617,6 +660,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             decision.diagnostics.update(stages);
             decision.diagnostics["inputBatches"] = std::move(inputBatches);
+            decision.diagnostics["globalComparison"] = std::move(comparison);
+            decision.diagnostics["validatedProposals"] = std::move(validatedProposals);
             decision.diagnostics["modelInputClauseIds"] = allAllowed;
                 decision.diagnostics["independentConclusions"] = std::move(separateConclusions);
             decision.diagnostics["extractionCoverage"] = extractionCoverage;
