@@ -162,7 +162,7 @@ Json checkClauses(const Catalog& standard, const Strings& ids, const Material& m
 Json modelCandidates(const Catalog& standard, const Material& material, const Evidence& evidence,
                      const std::string& text, Strings& ids);
 Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids,
-                        Json* stages = nullptr);
+                        Json* stages = nullptr, Json* deferred = nullptr);
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven = false);
 bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks);

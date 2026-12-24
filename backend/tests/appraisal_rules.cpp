@@ -16,11 +16,18 @@ int main(int argc, char** argv) {
         Strings candidates;
         auto options = modelCandidates(standard, material, evidence, request.at("description").get<std::string>(), candidates);
         auto candidateChecks = checkClauses(standard, candidates, material, evidence);
+        Strings evidenceIds;
+        auto evidenceOptions = evidenceCandidates(standard, material, evidence, evidenceIds);
+        size_t reviewOnly = 0;
+        for (const auto& candidate : evidenceOptions)
+            reviewOnly += candidate.value("reviewOnly", false);
         Json facts = Json::array();
         for (const auto& fact : evidence.facts)
             facts.push_back(fact.json());
         std::cout << Json{{"checks", checks}, {"facts", facts}, {"candidateCount", candidates.size()},
-                          {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks}}.dump();
+                          {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks},
+                          {"evidenceCandidateIds", evidenceIds}, {"evidenceCandidateBytes", evidenceOptions.dump().size()},
+                          {"evidenceReviewOnlyCount", reviewOnly}}.dump();
         return 0;
     }
     int failures = 0;

@@ -264,10 +264,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         (input.type != "disability" || input.treatment == "stable")) {
         Strings allAllowed;
         Json stages = Json::object();
-        auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages)
+        Json deferredCandidates = Json::array();
+        auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages,
+                                                                 &deferredCandidates)
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
         std::vector<Json> batches;
         std::function<void(const Json&)> partition = [&](const Json& items) {
+            if (items.empty())
+                return;
             if (!evidenceDriven || items.size() <= 1 || model.tokenCount(compactClauses(items).dump()) <= 8500) {
                 batches.push_back(items);
                 return;
@@ -279,6 +283,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             partition(right);
         };
         partition(allCandidates);
+        bool categoryExpansion = false;
+        bool requestExpansion = false;
+        auto expandCategories = [&] {
+            for (const auto& candidate : deferredCandidates)
+                appendUnique(allAllowed, candidate.at("clauseId").get<std::string>());
+            partition(deferredCandidates);
+            deferredCandidates = Json::array();
+            categoryExpansion = true;
+        };
+        if (batches.empty() && !deferredCandidates.empty())
+            expandCategories();
         Decision baseDecision = decision;
         if (evidenceDriven) {
             baseDecision.grade = nullptr;
@@ -356,6 +371,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                    {"clauses", evidenceDriven ? compactClauses(candidates) : candidates},
                                    {"treatmentStatus", input.treatment}};
             if (evidenceDriven) {
+                if (!deferredCandidates.empty()) {
+                    Strings categories;
+                    for (const auto& candidate : deferredCandidates)
+                        appendUnique(categories, candidate.at("category").get<std::string>());
+                    context["otherCategories"] = categories;
+                }
                 context["conflicts"] = OrderedJson(evidence.conflicts);
                 // Retrieve original passages independently of extracted facts.
                 std::set<std::string> selectedIds(allowed.begin(), allowed.end());
@@ -421,6 +442,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     "quote逐字引用对应原文，factIds可为空。数值和时间阈值须有客观证据，locked条件不得推断。"
                     "不同injuryId的事实不得拼接成同一损伤的因果或遗留后果。证据不足保留unknown。"
                     "reviewOnly仅供复核。无法确认条例时clauseId填null，status填insufficient或review。"
+                    "otherCategories中若存在可能适用的损伤类别，填review并将clauseId置null以展开检索。"
                     "仅伤情且相关候选均有明确反证时可填not_minor，并列出必要排除条件及原文。"
                     "选中条例填grade。独立损伤可填additionalSelections并说明separationBasis，否则填[]。"
                     "reason简述依据，evidenceQuote无内容时填空字符串。" :
@@ -450,6 +472,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 continue;
             }
             const Json initialProposal = answer;
+            requestExpansion |= answer.at("status") == "review" && answer.at("clauseId").is_null();
             Json reviewProposal = nullptr;
             if (evidenceDriven && answer.at("status") == "review" && answer.at("clauseId").is_string()) {
                 const auto requested = answer.at("clauseId").get<std::string>();
@@ -601,6 +624,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             }
             ++batchIndex;
+            if (evidenceDriven && batchIndex == batches.size() && (proposals.empty() || requestExpansion) && !deferredCandidates.empty()) {
+                expandCategories();
+            }
         }
         if (evidenceDriven) {
             const bool haveAccepted = !proposals.empty();
@@ -665,7 +691,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics["inputBatches"] = std::move(inputBatches);
             decision.diagnostics["globalComparison"] = std::move(comparison);
             decision.diagnostics["validatedProposals"] = std::move(validatedProposals);
+            decision.diagnostics["categoryExpansion"] = categoryExpansion;
             decision.diagnostics["modelInputClauseIds"] = allAllowed;
+            decision.diagnostics["retainedClauseIds"] = allAllowed;
                 decision.diagnostics["independentConclusions"] = std::move(separateConclusions);
             decision.diagnostics["extractionCoverage"] = extractionCoverage;
             decision.diagnostics["workflow"] = "EVIDENCE";

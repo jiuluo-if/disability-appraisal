@@ -770,7 +770,7 @@ Json modelCandidates(const Catalog& standard, const Material& material, const Ev
 }
 
 Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids,
-                        Json* stages) {
+                        Json* stages, Json* deferred) {
     ids.clear();
     Json result = Json::array();
     std::map<size_t, double> scores;
@@ -812,6 +812,17 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     const auto ages = eventAges(evidence);
     Context ctx{evidence, material, ages};
     const auto& clauses = standard.document.at("clauses");
+    std::set<std::string> relevantCategories;
+    for (const auto& entry : ranked) {
+        relevantCategories.insert(clauses[entry.first].at("category").get<std::string>());
+        if (relevantCategories.size() == 4)
+            break;
+    }
+    std::function<bool(const Json&)> hasVerifiedCondition = [&](const Json& node) {
+        if (node.contains("children"))
+            return std::any_of(node.at("children").begin(), node.at("children").end(), hasVerifiedCondition);
+        return node.value("state", "") == "satisfied" && node.contains("factIds") && !node.at("factIds").empty();
+    };
     Json rawIds = Json::array(), retainedIds = Json::array(), filtered = Json::array();
     for (const auto& entry : ranked) {
         const auto& clause = clauses[entry.first];
@@ -841,10 +852,17 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
                      {"text", clause.at("text")}, {"state", "semantic_pending"}, {"locked", true},
                      {"factIds", Json::array()}};
         }
+        Json candidate = {{"clauseId", id}, {"grade", clause.at("grade")},
+                          {"category", clause.at("category")}, {"text", clause.at("text")},
+                          {"reviewOnly", opaque || index > 32}, {"logic", logic}};
+        if (!relevantCategories.count(clause.at("category").get<std::string>()) && !hasVerifiedCondition(logic)) {
+            if (deferred)
+                deferred->push_back(std::move(candidate));
+            continue;
+        }
         ids.push_back(id);
         retainedIds.push_back(id);
-        result.push_back({{"clauseId", id}, {"grade", clause.at("grade")},
-                          {"text", clause.at("text")}, {"reviewOnly", opaque || index > 32}, {"logic", logic}});
+        result.push_back(std::move(candidate));
     }
     if (stages) {
         (*stages)["candidateClauseIds"] = std::move(rawIds);
