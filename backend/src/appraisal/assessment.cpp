@@ -53,9 +53,23 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
 
 Json compactLogic(const Json& node, const std::string& clauseText) {
     if (node.contains("children")) {
+        const auto& original = node.at("children");
+        const bool any = node.at("op") == "any";
+        for (const auto& child : original)
+            if (!any && !child.contains("children") && child.value("locked", false) &&
+                child.value("state", "") == "contradicted" && !child.at("factIds").empty())
+                return compactLogic(child, clauseText);
         Json children = Json::array();
-        for (const auto& child : node.at("children"))
+        for (const auto& child : original) {
+            // An objectively false alternative needs no model work while
+            // another alternative is still open. The full tree is retained.
+            if (any && child.value("locked", false) && child.value("state", "") == "contradicted" &&
+                !child.at("factIds").empty() && std::any_of(original.begin(), original.end(), [](const Json& other) {
+                    return other.value("state", "") != "contradicted" || !other.value("locked", false);
+                }))
+                continue;
             children.push_back(compactLogic(child, clauseText));
+        }
         return {{"op", node.at("op")}, {"children", children}};
     }
     const bool resolved = node.contains("state") &&
