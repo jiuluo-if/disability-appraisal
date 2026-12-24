@@ -80,6 +80,31 @@ int main(int argc, char** argv) {
         ++failures;
     }
     {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次外伤后检查明确外伤性脑脓肿。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        const auto decision = confirmModelClause(standard, material, evidence, "5.1.2.j", Json::array(), true);
+        if (decision.status != "preliminary" || decision.refs.empty() ||
+            decision.refs.front().at("conditions").front().at("factIds").empty()) {
+            std::cerr << "Verified objective condition must retain its proof without model repetition\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("本次外伤后右膝软组织挫伤。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto checks = Json::array({{{"status", "satisfied"}, {"quote", "右膝软组织挫伤"},
+            {"conditionId", "5.2.5.e:0"}, {"passageId", material.passages.front().id()},
+            {"factIds", Json::array()}, {"rationale", "支持条款"}, {"unknownReason", "none"}}});
+        if (confirmModelClause(standard, material, evidence, "5.2.5.e", checks, true).status == "preliminary") {
+            std::cerr << "An authentic quote from a different anatomical region must not satisfy the condition\n";
+            ++failures;
+        }
+    }
+    {
         std::vector<Source> sources{{"description", normalize("右膝活动正常。左膝活动受限。")}};
         Material material(sources, "");
         Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {

@@ -605,11 +605,6 @@ Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const st
 }
 
 bool semanticSite(const std::string& condition, const std::string& quote) {
-    if (hasAny(condition, {"外伤性", "创伤性"}) &&
-        !hasAny(quote, {"外伤", "创伤", "受伤", "伤后", "撞击", "击打", "摔伤", "车祸"}))
-        return false;
-    if (contains(condition, "完全") && hasAny(quote, {"不完全", "部分", "未完全"}))
-        return false;
     if (hasAny(condition, {"双侧", "双眼", "双耳", "双下肢", "双上肢"}) &&
         !hasAny(quote, {"双", "两侧", "两眼", "两耳", "两下肢", "两上肢"}))
         return false;
@@ -630,15 +625,7 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
     if ((contains(condition, "左") && contains(quote, "右") && !contains(quote, "左")) ||
         (contains(condition, "右") && contains(quote, "左") && !contains(quote, "右")))
         return false;
-    // Require a shared clinical expression before accepting a model's semantic equivalence.
-    const auto size = length16(condition);
-    for (int i = 0; i + 2 <= size; ++i) {
-        auto word = slice16(condition, i, i + 2);
-        if (word != "损伤" && word != "外伤" && word != "功能" && word != "检查" && word != "明显" &&
-            word != "临床" && word != "伤后" && contains(quote, word))
-            return true;
-    }
-    return false;
+    return true;
 }
 
 bool possibleLogic(const Json& node, const Context& ctx, const std::vector<Match>& passages) {
@@ -872,7 +859,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         const size_t at = index++;
         auto known = tree(node, ctx);
         Check resolved;
-        if (known.met == false)
+        if (known.met.has_value())
             resolved = known;
         auto verdict = indexed.find(at);
         if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
@@ -907,7 +894,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             } else if (!known.met && !lockedCondition(node)) {
                 const auto quote = verdict->second.value("quote", std::string{});
                 const auto text = node.value("sourceText", std::string{});
-                if (evidenceDriven || semanticSite(text, quote)) {
+                if (semanticSite(text, quote)) {
                     auto factId = recordSemanticQuote(evidence, material, quote, evidenceDriven ? passageId : "");
                     auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
                                              [&](const Fact& f) { return f.id == factId && f.eligible; });
