@@ -362,8 +362,21 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (!material.inScope(p))
                         continue;
                     int score = 0;
-                    for (auto hit : standard.search(p.text, 12, {}, false))
+                    std::vector<Fact> passageFacts;
+                    for (const auto& fact : evidence.facts) {
+                        if (fact.source != p.source || (!fact.event.empty() && !p.event.empty() && fact.event != p.event))
+                            continue;
+                        const bool linked = std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
+                            return ref.value("passageId", std::string{}) == p.id();
+                        });
+                        if (linked || (!fact.evidence.empty() && contains(p.text, fact.evidence)))
+                            passageFacts.push_back(fact);
+                    }
+                    for (auto hit : standard.search(p.text, 12, passageFacts, false))
                         score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? 1 : 0;
+                    if (!passageFacts.empty())
+                        for (auto hit : standard.search("", 12, passageFacts))
+                            score += selectedIds.count(standard.document.at("clauses")[hit].at("id").get<std::string>()) ? 2 : 0;
                     ranked.emplace_back(score, i);
                 }
                 std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
