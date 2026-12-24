@@ -321,9 +321,95 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Strings allAllowed;
         Json stages = Json::object();
         Json deferredCandidates = Json::array();
+        bool globalRouted = false;
         auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages,
                                                                  &deferredCandidates)
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
+        // For a large pool, let the model compare the whole medical scope
+        // before asking it to prove conditions. Preserve the rest for fallback.
+        if (evidenceDriven && allCandidates.size() + deferredCandidates.size() > 24) {
+            OrderedJson summaries = OrderedJson::array(), passages = OrderedJson::array(), facts = OrderedJson::array();
+            Strings ids, grades;
+            auto summarize = [&](const Json& candidates) {
+                for (const auto& c : candidates) {
+                    if (c.value("reviewOnly", false))
+                        continue;
+                    const auto id = c.at("clauseId").get<std::string>();
+                    ids.push_back(id);
+                    appendUnique(grades, c.at("grade").get<std::string>());
+                    summaries.push_back({{"clauseId", id}, {"category", c.at("category")},
+                                         {"grade", c.at("grade")}, {"text", c.at("text")}});
+                }
+            };
+            summarize(allCandidates);
+            summarize(deferredCandidates);
+            for (const auto& p : material.passages)
+                if (material.inScope(p))
+                    passages.push_back({{"passageId", p.id()}, {"text", p.text}});
+            for (const auto& f : evidence.facts) {
+                if (!f.eligible && f.certainty != "excluded" && f.certainty != "uncertain" && f.certainty != "conflicted")
+                    continue;
+                OrderedJson item = {{"id", f.id}, {"field", f.field}, {"injuryId", f.injuryEntity}};
+                OrderedJson refs = OrderedJson::array();
+                for (const auto& ref : f.refs)
+                    if (ref.contains("passageId"))
+                        refs.push_back(OrderedJson(ref.at("passageId")));
+                if (refs.empty())
+                    item["evidence"] = f.evidence;
+                else
+                    item["passageIds"] = std::move(refs);
+                auto dimensions = f.dimensions();
+                dimensions.erase("provenance");
+                item["dimensions"] = OrderedJson(dimensions);
+                facts.push_back(std::move(item));
+            }
+            const auto context = OrderedJson{{"assessmentType", input.type}, {"candidates", summaries},
+                                             {"sourcePassages", passages}, {"facts", facts}}.dump();
+            if (!ids.empty() && model.tokenCount(context) <= 10000) {
+                Json routing;
+                try {
+                    routing = model.complete(Stage::Reference,
+                    "综合查看全部候选条例和原文，按真实损伤、部位、性质、程度及时间因果选择最可能适用的条例。"
+                    "同一损伤比较具体条件及等级，避免只选一般条款。此步仅选择待核验条例。"
+                    "status填grade，clauseId填首选，additionalSelections最多列两条重要竞争或独立条例，"
+                    "separationBasis说明关系。checks和各条checks填[]。无法选择时填review，clauseId填null。"
+                        "不得凭空补充事实。", context, ids, grades, true);
+                } catch (const Error& error) {
+                    if (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
+                        error.code != "MODEL_CONTEXT_EXCEEDED" && error.code != "INVALID_RESULT")
+                        throw;
+                }
+                stages["globalRouting"] = routing;
+                std::set<std::string> selected;
+                if (routing.is_object() && routing.at("status") == "grade" && routing.at("clauseId").is_string()) {
+                    const auto id = routing.at("clauseId").get<std::string>();
+                    if (std::find(ids.begin(), ids.end(), id) != ids.end())
+                        selected.insert(id);
+                    for (const auto& extra : routing.at("additionalSelections")) {
+                        if (selected.size() >= 3 || !extra.at("clauseId").is_string())
+                            continue;
+                        const auto other = extra.at("clauseId").get<std::string>();
+                        if (std::find(ids.begin(), ids.end(), other) != ids.end())
+                            selected.insert(other);
+                    }
+                }
+                if (!selected.empty()) {
+                    globalRouted = true;
+                    Json first = Json::array(), rest = Json::array();
+                    auto distribute = [&](const Json& candidates) {
+                        for (const auto& c : candidates)
+                            (selected.count(c.at("clauseId").get<std::string>()) ? first : rest).push_back(c);
+                    };
+                    distribute(allCandidates);
+                    distribute(deferredCandidates);
+                    allCandidates = std::move(first);
+                    deferredCandidates = std::move(rest);
+                    allAllowed.clear();
+                    for (const auto& c : allCandidates)
+                        allAllowed.push_back(c.at("clauseId").get<std::string>());
+                }
+            }
+        }
         std::vector<Json> batches;
         std::function<void(const Json&)> partition = [&](const Json& items) {
             if (items.empty())
@@ -489,7 +575,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                    {"clauses", evidenceDriven ? compactClauses(candidates) : candidates},
                                    {"treatmentStatus", input.treatment}};
             if (evidenceDriven) {
-                if (!deferredCandidates.empty()) {
+                if (!deferredCandidates.empty() && !globalRouted) {
                     Strings categories;
                     for (const auto& candidate : deferredCandidates)
                         appendUnique(categories, candidate.at("category").get<std::string>());
