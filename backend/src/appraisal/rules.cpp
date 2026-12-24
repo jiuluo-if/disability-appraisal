@@ -1018,6 +1018,10 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     const auto ages = eventAges(evidence);
     Context ctx{evidence, material, ages};
     const auto& clauses = standard.document.at("clauses");
+    std::set<size_t> measurementCandidates;
+    for (const auto& [anchor, indices] : standard.measurementAnchors)
+        if (contains(whole, anchor))
+            measurementCandidates.insert(indices.begin(), indices.end());
     std::set<std::string> relevantCategories;
     for (const auto& entry : ranked) {
         relevantCategories.insert(clauses[entry.first].at("category").get<std::string>());
@@ -1073,7 +1077,8 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         Json candidate = {{"clauseId", id}, {"grade", clause.at("grade")},
                           {"category", clause.at("category")}, {"text", clause.at("text")},
                           {"reviewOnly", opaque || index > 32}, {"logic", logic}};
-        if (!relevantCategories.count(clause.at("category").get<std::string>()) && !hasVerifiedCondition(logic)) {
+        if (!relevantCategories.count(clause.at("category").get<std::string>()) && !hasVerifiedCondition(logic) &&
+            !measurementCandidates.count(entry.first)) {
             if (deferred)
                 deferred->push_back(std::move(candidate));
             continue;

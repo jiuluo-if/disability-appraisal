@@ -38,6 +38,19 @@ int main(int argc, char** argv) {
     int failures = 0;
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("右膝皮肤挫伤。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        Strings ids;
+        auto candidates = evidenceCandidates(standard, material, evidence, ids);
+        if (std::find(ids.begin(), ids.end(), "5.11.4.a") == ids.end() ||
+            checkClause(standard, "5.11.4.a", material, evidence) == true) {
+            std::cerr << "A finding should retrieve its pending measurement without proving the threshold\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize(
             "外伤后胸痛3小时。2年前因跌倒致右侧肋骨骨折。此次左胸肋骨骨折。")}};
         Material material(sources, "");

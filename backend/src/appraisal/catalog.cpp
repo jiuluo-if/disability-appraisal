@@ -197,6 +197,18 @@ Catalog::Catalog(const std::string& type)
         if (annotation.at("annotation") == "explicit") {
             auto keys = logicFields(annotation.at("logic"));
             std::function<void(const Json&)> indexGroups = [&](const Json& node) {
+                if (node.contains("predicate")) {
+                    const auto text = node.value("sourceText", std::string{});
+                    const auto anchors = matches(text, R"(^([^,，。;；0-9]{2,24}?)(?:面积|长度|直径|深度|宽度)\s*[0-9])", 1);
+                    if (!anchors.empty()) {
+                        const auto phrase = normalize(anchors.front().group[1]);
+                        measurementAnchors[phrase].insert(i);
+                        if (length16(phrase) > 2 && !matches(phrase, R"([伤折裂痕口损孔断]$)", 1).empty()) {
+                            const auto finding = slice16(phrase, length16(phrase) - 2, length16(phrase));
+                            measurementAnchors[finding].insert(i);
+                        }
+                    }
+                }
                 for (const char* key : {"factMatch", "predicate", "confirmedBy"})
                     if (node.contains(key) && node.at(key).contains("evidenceGroups"))
                         keys.insert({"anatomical_site", "injury_type", "diagnosis", "imaging_finding",
@@ -226,8 +238,6 @@ Catalog::Catalog(const std::string& type)
 
 std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limit, const std::vector<Fact>& facts) const {
     const auto& clauses = document.at("clauses");
-    if (facts.empty())
-        return search(text, limit, {}, false);
     std::vector<double> scores(clauses.size(), 0);
     const auto lexical = search(text, clauses.size(), {}, false);
     for (size_t i = 0; i < lexical.size(); ++i)
@@ -235,6 +245,18 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
     // Count each field once per clause so repeated reports do not inflate rank.
     std::map<size_t, std::map<std::string, double>> support;
     std::set<size_t> strong;
+    // A finding can retrieve its measurement condition before the area or
+    // length has been extracted. This is retrieval evidence only.
+    for (const auto& [anchor, indices] : measurementAnchors) {
+        if (!contains(text, anchor) && std::none_of(facts.begin(), facts.end(), [&](const Fact& f) {
+                return contains(f.evidence, anchor);
+            }))
+            continue;
+        for (auto i : indices) {
+            scores[i] += 3.0;
+            strong.insert(i);
+        }
+    }
     for (const auto& fact : facts) {
         auto found = conditionFields.find(fact.field);
         if (found == conditionFields.end())
