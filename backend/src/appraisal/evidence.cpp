@@ -1282,11 +1282,16 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
             continue;
         const Fact* existing = nullptr;
         std::set<std::string> entities;
+        std::set<std::string> containedEntities;
         for (const auto& fact : evidence.facts) {
-            if (!fact.eligible || !contains(fact.evidence, quote) ||
+            if (!fact.eligible || fact.evidence.empty() ||
                 !std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
                     return ref.value("passageId", std::string{}) == p.id();
                 }))
+                continue;
+            if (contains(quote, fact.evidence) && !fact.injuryEntity.empty())
+                containedEntities.insert(fact.injuryEntity);
+            if (!contains(fact.evidence, quote))
                 continue;
             if (!fact.injuryEntity.empty())
                 entities.insert(fact.injuryEntity);
@@ -1294,6 +1299,7 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
                 (fact.injuryEntity == existing->injuryEntity && fact.evidence.size() < existing->evidence.size()))
                 existing = &fact;
         }
+        entities.insert(containedEntities.begin(), containedEntities.end());
         if (entities.size() > 1)
             return {};
         if (existing)
@@ -1303,6 +1309,10 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
             continue;
         auto& fact = add(evidence, p, "clinical_finding", quote, context, "reported",
                          length16(p.text.substr(0, start)), {}, {}, {}, -1, FactOrigin::Model);
+        // A longer quote may contain an already identified injury. Preserve
+        // that link only within one statement and when the entity is unique.
+        if (containedEntities.size() == 1 && !hasAny(quote, {"。", "；", ";", "另见", "另有", "分别"}))
+            fact.injuryEntity = *containedEntities.begin();
         return fact.eligible ? fact.id : std::string{};
     }
     return {};

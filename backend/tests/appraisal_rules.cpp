@@ -129,6 +129,12 @@ int main(int argc, char** argv) {
         fact.refs = Json::array({{{"passageId", material.passages.front().id()}}});
         evidence.facts.push_back(fact);
         const auto id = recordSemanticQuote(evidence, material, fact.evidence, material.passages.front().id());
+        Evidence expanded = evidence;
+        const auto longer = recordSemanticQuote(expanded, material, "本次检查左膝活动受限", material.passages.front().id());
+        if (longer.empty() || expanded.facts.back().injuryEntity != fact.injuryEntity) {
+            std::cerr << "A single linked injury must survive a longer source quotation\n";
+            ++failures;
+        }
         Fact other = fact;
         other.id = "F2";
         other.injuryEntity = "description:0:I2";
