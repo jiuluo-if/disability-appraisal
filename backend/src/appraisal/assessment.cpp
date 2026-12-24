@@ -147,7 +147,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     Json extracted = Json::array();
     Json extractionCoverage = Json::array();
     const std::string sourceText = input.description + "\n" + recognized;
-    const int extractionChunk = model.config.chunkChars ? model.config.chunkChars : (evidenceDriven ? 3000 : 0);
+    const int extractionChunk = model.config.chunkChars ? model.config.chunkChars : (evidenceDriven ? 5000 : 0);
     const bool splitSources = evidenceDriven || (extractionChunk && (model.config.chunkChars || length16(sourceText) > extractionChunk));
     if (!splitSources) {
         std::string prompt = evidenceDriven ? std::string(contract::evidenceFactPrompt)
@@ -206,7 +206,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     coverage("processed");
                     ++i;
                 } catch (const Error& e) {
-                    if (evidenceDriven && e.code == "OUTPUT_TRUNCATED" && length16(chunk) > 512) {
+                    const bool sizeLimit = e.code == "CONTEXT_TOO_LONG" || e.code == "MODEL_CONTEXT_EXCEEDED";
+                    const bool retryableSize = sizeLimit || e.code == "OUTPUT_TRUNCATED";
+                    if (evidenceDriven && retryableSize && length16(chunk) > 512) {
                         auto smaller = chunks(chunk, (length16(chunk) + 1) / 2);
                         parts.erase(parts.begin() + i);
                         parts.insert(parts.begin() + i, smaller.begin(), smaller.end());
@@ -218,19 +220,20 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         ++i;
                         continue;
                     }
-                    const bool sizeLimit = e.code == "CONTEXT_TOO_LONG";
-                    const int size = length16(chunk);
-                    if (!sizeLimit)
-                        throw;
-                    if (size <= 512) {
+                    if (sizeLimit) {
+                        const int size = length16(chunk);
+                        if (size > 512) {
+                            auto smaller = chunks(chunk, (size + 1) / 2);
+                            parts.erase(parts.begin() + i);
+                            parts.insert(parts.begin() + i, smaller.begin(), smaller.end());
+                            continue;
+                        }
                         coverage("context_exceeded");
-                        appendUnique(warnings, "部分材料的模型提取输出被截断，已继续核验原文，请核对遗漏。");
+                        appendUnique(warnings, "部分材料超过模型上下文限制，已继续核验原文，请核对遗漏。");
                         ++i;
                         continue;
                     }
-                    auto smaller = chunks(chunk, (size + 1) / 2);
-                    parts.erase(parts.begin() + i);
-                    parts.insert(parts.begin() + i, smaller.begin(), smaller.end());
+                    throw;
                 }
             }
         }
