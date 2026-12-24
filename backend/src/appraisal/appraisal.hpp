@@ -151,6 +151,8 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
                                 const std::string& passageId = "");
 std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage, const Json& predicate,
                                       const std::string& quote, double value, const std::string& parent);
+bool linkedFactForPassage(const Evidence& evidence, const std::string& factId, const std::string& passageId,
+                          const std::string& quote);
 Evidence verify(const Material& material, const std::vector<Source>& sources, const Json& extractions, bool compact,
                 const Catalog* literalCatalog = nullptr);
 

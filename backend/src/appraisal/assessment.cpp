@@ -139,11 +139,7 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             }))
             return false;
         for (const auto& fid : check.at("factIds"))
-            if (!std::any_of(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
-                    return f.id == fid && std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
-                        return ref.value("passageId", std::string{}) == passage;
-                    });
-                }))
+            if (!fid.is_string() || !linkedFactForPassage(evidence, fid.get<std::string>(), passage, quote))
                 return false;
         return !check.value("rationale", std::string{}).empty() && check.value("unknownReason", "") == "none";
     };
@@ -760,11 +756,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         auto& ids = check["factIds"];
                         for (auto it = ids.begin(); it != ids.end();) {
                             const bool linked = it->is_string() && factIds.count(it->get<std::string>()) &&
-                                std::any_of(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
-                                    return f.id == *it && std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
-                                        return ref.value("passageId", std::string{}) == passage;
-                                    });
-                                });
+                                linkedFactForPassage(evidence, it->get<std::string>(), passage, quote);
                             if (!linked) {
                                 it = ids.erase(it);
                                 ++removed;

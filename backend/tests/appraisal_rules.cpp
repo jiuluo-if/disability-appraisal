@@ -52,6 +52,32 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        Evidence evidence;
+        Fact diagnosis{};
+        diagnosis.id = "F1"; diagnosis.event = "E1"; diagnosis.injuryEntity = "I1";
+        diagnosis.eligible = true; diagnosis.evidence = "左膝骨折";
+        diagnosis.refs = Json::array({{{"passageId", "description@0"}}});
+        Fact examination = diagnosis;
+        examination.id = "F2"; examination.evidence = "左膝骨折后活动受限";
+        examination.refs = Json::array({{{"passageId", "image-1@0"}}});
+        evidence.facts = {diagnosis, examination};
+        if (!linkedFactForPassage(evidence, "F1", "image-1@0", "左膝骨折后活动受限")) {
+            std::cerr << "A linked injury may reference another report\n";
+            ++failures;
+        }
+        evidence.facts[1].injuryEntity = "I2";
+        if (linkedFactForPassage(evidence, "F1", "image-1@0", "左膝骨折后活动受限")) {
+            std::cerr << "Different injuries cannot link report evidence\n";
+            ++failures;
+        }
+        evidence.facts[1].injuryEntity = "I1";
+        evidence.facts[1].event = "E2";
+        if (linkedFactForPassage(evidence, "F1", "image-1@0", "左膝骨折后活动受限")) {
+            std::cerr << "Different events cannot link report evidence\n";
+            ++failures;
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("左侧肋骨骨折共两处。右股骨骨折共两处。")}};
         Material material(sources, "");

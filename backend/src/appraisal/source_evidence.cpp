@@ -4,6 +4,27 @@
 #include <unicode/unistr.h>
 
 namespace appraisal {
+bool linkedFactForPassage(const Evidence& evidence, const std::string& factId, const std::string& passageId,
+                          const std::string& quote) {
+    const auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                                   [&](const Fact& f) { return f.id == factId; });
+    if (fact == evidence.facts.end())
+        return false;
+    auto inPassage = [&](const Fact& f) {
+        return std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+            return ref.value("passageId", std::string{}) == passageId;
+        });
+    };
+    if (inPassage(*fact))
+        return true;
+    if (!fact->eligible || fact->injuryEntity.empty() || fact->event.empty() || fact->event.front() == 'U' || quote.empty())
+        return false;
+    return std::any_of(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& anchor) {
+        return anchor.eligible && anchor.injuryEntity == fact->injuryEntity && anchor.event == fact->event &&
+               inPassage(anchor) && !anchor.evidence.empty() &&
+               (contains(anchor.evidence, quote) || contains(quote, anchor.evidence));
+    });
+}
 namespace {
 bool boundary(UChar c) { return c == u'。' || c == u';' || c == u',' || c == u'\n'; }
 

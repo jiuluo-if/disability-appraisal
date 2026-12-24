@@ -1354,12 +1354,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                         reason = "invalid_fact_id";
                         return finish(resolved);
                     }
-                    auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
-                        return f.id == factId && std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
-                            return ref.value("passageId", std::string{}) == passageId;
-                        });
-                    });
-                    if (fact == evidence.facts.end()) {
+                    if (!linkedFactForPassage(evidence, factId.get<std::string>(), passageId, quote)) {
                         reason = "fact_not_linked_to_passage";
                         return finish(resolved);
                     }
