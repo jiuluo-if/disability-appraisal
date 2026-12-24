@@ -114,7 +114,7 @@ def main():
     parser.add_argument("--case-id", action="append", help="Restrict a diagnostic run to the named case; repeatable")
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--diagnostics", action="store_true",
-                        help="将逐批模型提议和校验记录写入本地结果文件，可能包含病例原文")
+                        help="将逐批提议、校验及事实证据写入本地结果文件，可能包含病例原文")
     args = parser.parse_args()
     if args.timeout < 1 or args.repeat < 1 or args.limit is not None and args.limit < 1:
         parser.error("timeout and limit must be positive")
@@ -299,6 +299,12 @@ def main():
                 }
             if args.diagnostics and diagnostics:
                 row["retrievalDiagnostics"] = diagnostics
+                row["evidenceSnapshot"] = {
+                    "facts": (result or {}).get("facts", []),
+                    "conflicts": (result or {}).get("conflicts", []),
+                    "references": (result or {}).get("references", []),
+                    "factAudit": (result or {}).get("factAudit", []),
+                }
             row["repeatIndex"] = repeat_index
             row.update(pipeline=args.pipeline, codeSha256=code_hash, dataSha256=data_hash, partition=args.partition,
                        repeatCount=args.repeat)
