@@ -81,6 +81,23 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
+        auto hearingThreshold = [&](const std::string& text) {
+            std::vector<Source> sources{{"description", normalize(text)}};
+            Material material(sources, "");
+            auto evidence = verify(material, sources, Json::array(), true, &standard);
+            auto checks = Json::array({{{"status", "satisfied"}, {"quote", material.passages.front().text},
+                {"conditionId", "5.3.4.c:0"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "单耳听力阈值"}, {"unknownReason", "none"}}});
+            return confirmModelClause(standard, material, evidence, "5.3.4.c", checks, true).status == "preliminary";
+        };
+        if (!hearingThreshold("左耳听力阈值45dBHL。") || hearingThreshold("左耳听力阈值35dBHL。") ||
+            hearingThreshold("左耳听力阈值约45dBHL。") || hearingThreshold("左耳听力阈值35～45dBHL。")) {
+            std::cerr << "Textual numeric thresholds must be checked against source measurements\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("本次检查左膝活动受限。")}};
         Material material(sources, "");
         Evidence evidence;

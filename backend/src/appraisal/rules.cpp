@@ -43,6 +43,8 @@ bool hasQuantifiedRequirement(const std::string& text) {
     return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚))", 1).empty();
 }
 
+constexpr char quantityPattern[] = R"((?<![0-9.])([0-9]{1,6}(?:\.[0-9]{1,4})?)\s*(dBHL|平方厘米|厘米|cm2|cm|mm|个月|周|天|日|月|年|级|度|%|％|分|处|根|枚))";
+
 bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) {
     if (fact.field.rfind("scoped_", 0) == 0 || fact.field == "measurement" || fact.field == "prior_injury")
         return false;
@@ -102,6 +104,44 @@ bool compare(double actual, const std::string& op, double target) {
     if (op == "lt")
         return actual < target;
     return op == "eq" && actual == target;
+}
+
+bool quantifiedSupport(const std::string& condition, const std::string& quote) {
+    const auto required = matches(condition, quantityPattern);
+    const auto measured = matches(quote, quantityPattern);
+    if (required.empty() || measured.empty())
+        return false;
+    auto operation = [](const std::string& text, const Match& match) {
+        const auto before = slice16(text, std::max(0, match.start - 3), match.start);
+        const auto after = slice16(text, match.end, std::min(length16(text), match.end + 3));
+        if (hasAny(before, {"≥", ">=", "不少于", "至少"}) || hasAny(after, {"以上"})) return std::string("gte");
+        if (hasAny(before, {"≤", "<=", "不超过"}) || hasAny(after, {"以下"})) return std::string("lte");
+        if (hasAny(before, {">", "超过"})) return std::string("gt");
+        if (hasAny(before, {"<", "低于"})) return std::string("lt");
+        return std::string("eq");
+    };
+    std::set<size_t> used;
+    for (const auto& target : required) {
+        bool supported = false;
+        for (size_t i = 0; i < measured.size(); ++i) {
+            const auto& actual = measured[i];
+            const auto before = slice16(quote, std::max(0, actual.start - 3), actual.start);
+            const auto after = slice16(quote, actual.end, std::min(length16(quote), actual.end + 3));
+            if (used.count(i) || target.group[2] != actual.group[2] || operation(quote, actual) != "eq")
+                continue;
+            if (hasAny(before, {"约", "近", "未达", "不足", "～", "至", "到", "±", "-", "~"}) ||
+                hasAny(after, {"左右", "上下", "余"}))
+                continue;
+            if (compare(std::stod(actual.group[1]), operation(condition, target), std::stod(target.group[1]))) {
+                used.insert(i);
+                supported = true;
+                break;
+            }
+        }
+        if (!supported)
+            return false;
+    }
+    return true;
 }
 
 struct EventAges {
@@ -578,7 +618,8 @@ std::map<std::string, EventAges> eventAges(const Evidence& evidence) {
 bool lockedCondition(const Json& node) {
     const auto text = node.value("sourceText", std::string{});
     return node.contains("predicate") || node.value("op", "") == "not" || node.contains("ageAdjustment") ||
-           !matches(text, R"([0-9ⅠⅡⅢⅣⅤⅥ一二两三四五六七八九十]+\s*(?:周|天|日|月|年|级|度|厘米|cm|mm|%|％|分|处|根|枚|只|侧))", 1).empty();
+           (matches(text, quantityPattern, 1).empty() &&
+            !matches(text, R"([0-9ⅠⅡⅢⅣⅤⅥ一二两三四五六七八九十]+\s*(?:周|天|日|月|年|级|度|厘米|cm|mm|%|％|分|处|根|枚|只|侧))", 1).empty());
 }
 
 Json modelLogic(const Json& node, const Context& ctx, size_t& index) {
@@ -930,7 +971,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                         }
                 const bool traumaSupported = !hasAny(text, {"外伤性", "创伤性"}) ||
                     hasAny(clinicalContext, {"外伤", "创伤", "受伤", "伤后", "撞击", "击打", "摔伤", "车祸"});
-                if (traumaSupported && semanticSite(text, quote)) {
+                const bool quantitySupported = !hasQuantifiedRequirement(text) || quantifiedSupport(text, quote);
+                if (traumaSupported && quantitySupported && semanticSite(text, quote)) {
                     auto factId = recordSemanticQuote(evidence, material, quote, evidenceDriven ? passageId : "");
                     auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
                                              [&](const Fact& f) { return f.id == factId && f.eligible; });
