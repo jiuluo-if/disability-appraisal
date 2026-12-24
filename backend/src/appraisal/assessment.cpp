@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
+#include <limits>
 
 namespace appraisal {
 namespace {
@@ -410,7 +411,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         Json inputBatches = Json::array();
         Json separateConclusions = Json::array();
+        Json pendingReview = Json::array();
+        Json reviewRequests = Json::object();
+        std::set<std::string> pendingReviewIds;
+        size_t reviewStart = std::numeric_limits<size_t>::max();
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
+            const bool reviewBatch = batchIndex >= reviewStart;
             const auto candidates = batches[batchIndex];
             auto splitBatch = [&] {
                 Json left = Json::array(), right = Json::array();
@@ -505,6 +511,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             OrderedJson context = {{"assessmentType", input.type}, {"facts", facts},
                                    {"clauses", evidenceDriven ? compactClauses(candidates) : candidates},
                                    {"treatmentStatus", input.treatment}};
+            if (reviewBatch) {
+                context["reviewRequests"] = OrderedJson::array();
+                for (const auto& candidate : candidates) {
+                    const auto id = candidate.at("clauseId").get<std::string>();
+                    if (reviewRequests.contains(id))
+                        context["reviewRequests"].push_back(OrderedJson(reviewRequests.at(id)));
+                }
+            }
             std::set<size_t> requiredPassageIndexes;
             if (evidenceDriven) {
                 if (!deferredCandidates.empty()) {
@@ -586,8 +600,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             Json answer;
             try {
-                answer = model.complete(Stage::Reference,
-                evidenceDriven ?
+                answer = model.complete(reviewBatch ? Stage::Review : Stage::Reference,
+                reviewBatch ? "集中复核reviewRequests中的候选，优先解决validation指出的未成立条件。"
+                    "依据原文核对医学语义和数值，选择全部必要条件成立的最高适用等级。"
+                    "已核实条件无需重复引用。其他已成立的候选放入additionalSelections并说明关系，"
+                    "供程序全局比较。无法确认时填insufficient。" : evidenceDriven ?
                     "综合比较候选条例，选择本次损伤证据支持的最高适用等级。先核对部位、侧别、事件、因果及条件关系。"
                     "all要求全部成立，any要求任一成立。伤情由重到轻为重伤一级、重伤二级、轻伤一级、轻伤二级、轻微伤。"
                     "伤残一级最重，十级最轻。确认条例时status填grade。"
@@ -628,23 +645,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             const Json initialProposal = answer;
             requestExpansion |= answer.at("status") == "review" && answer.at("clauseId").is_null();
-            Json reviewProposal = nullptr;
-            if (evidenceDriven && answer.at("status") == "review" && answer.at("clauseId").is_string()) {
-                const auto requested = answer.at("clauseId").get<std::string>();
-                auto found = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
-                    return c.at("clauseId") == requested && !c.value("reviewOnly", false);
-                });
-                if (found != candidates.end()) {
-                    auto reviewContext = context;
-                    reviewContext["clauses"] = OrderedJson::array({OrderedJson(compactClause(*found))});
-                    answer = model.complete(Stage::Review,
-                        "独立核对该条例的必要条件、冲突与事件归属。仅使用给出的原文句段。"
-                        "逐项填写conditionId、passageId、factIds、quote、rationale、unknownReason。"
-                        "有明确证据才填satisfied，无法确认填unknown。全部必要条件成立才填grade，"
-                        "否则填review或insufficient。additionalSelections填[]。", reviewContext.dump(), {requested}, grades, true);
-                    reviewProposal = answer;
-                }
-            }
+            Json reviewProposal = reviewBatch ? answer : Json(nullptr);
             const auto selected = answer.at("clauseId");
             std::set<std::string> passageIds, factIds;
             if (evidenceDriven) {
@@ -702,47 +703,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), checks, evidenceDriven);
                 if (evidenceDriven)
                     conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
-                const bool unresolved = !gradingCitationsInInput || std::any_of(
-                    conditionValidation.begin(), conditionValidation.end(), [](const Json& item) {
-                        const auto reason = item.value("reason", std::string{});
-                        return reason != "objective_satisfied" && reason != "objective_contradicted" &&
-                               reason != "semantic_supported" && reason != "measurement_verified";
-                    });
-                if (evidenceDriven && confirmed.status != "preliminary" && reviewProposal.is_null() && unresolved) {
-                    const auto id = selected.get<std::string>();
-                    const auto candidate = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
-                        return c.at("clauseId") == id && !c.value("reviewOnly", false);
-                    });
-                    if (candidate != candidates.end()) {
-                        auto reviewContext = context;
-                        reviewContext["clauses"] = OrderedJson::array({OrderedJson(compactClause(*candidate))});
-                        reviewContext.erase("otherCategories");
-                        reviewContext["validation"] = OrderedJson(conditionValidation);
-                        try {
-                            reviewProposal = model.complete(Stage::Review,
-                                "只复核该条例尚未成立的必要条件。按validation定位证据，数值保留实测原文，"
-                                "医学语义核对部位、性质、事件及因果。已核实条件无需重复。"
-                                "全部必要条件成立才填grade，否则填review或insufficient。additionalSelections填[]。",
-                                reviewContext.dump(), {id}, grades, true);
-                            answer = reviewProposal;
-                            if (answer.at("status") == "grade" && answer.at("clauseId") == id) {
-                                const auto repaired = unresolvedChecks(id, answer.at("checks"));
-                                gradingCitationsInInput = citationsValid(repaired);
-                                trialEvidence = evidence;
-                                if (gradingCitationsInInput)
-                                    confirmed = confirmModelClause(standard, material, trialEvidence, id, repaired, true);
-                                else
-                                    confirmed = Decision{};
-                                conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
-                            } else
-                                confirmed = Decision{};
-                        } catch (const Error& error) {
-                            if (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
-                                error.code != "MODEL_CONTEXT_EXCEEDED" && error.code != "INVALID_RESULT")
-                                throw;
-                        }
-                    }
-                }
                 if (confirmed.status == "preliminary") {
                     decision = std::move(confirmed);
                     accepted = true;
@@ -882,9 +842,32 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     bestDecision = decision;
                 }
             }
+            if (evidenceDriven && !reviewBatch && !accepted && selected.is_string() &&
+                (answer.at("status") == "grade" || answer.at("status") == "review")) {
+                const auto id = selected.get<std::string>();
+                const bool unresolved = answer.at("status") == "review" || !gradingCitationsInInput ||
+                    std::any_of(conditionValidation.begin(), conditionValidation.end(), [](const Json& item) {
+                        const auto reason = item.value("reason", std::string{});
+                        return reason != "objective_satisfied" && reason != "objective_contradicted" &&
+                               reason != "semantic_supported" && reason != "measurement_verified";
+                    });
+                auto candidate = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
+                    return c.at("clauseId") == id && !c.value("reviewOnly", false);
+                });
+                if (unresolved && candidate != candidates.end() && pendingReviewIds.insert(id).second) {
+                    pendingReview.push_back(*candidate);
+                    reviewRequests[id] = {{"clauseId", id}, {"validation", conditionValidation}};
+                }
+            }
             ++batchIndex;
-            if (evidenceDriven && batchIndex == batches.size() && (proposals.empty() || requestExpansion) && !deferredCandidates.empty()) {
+            if (evidenceDriven && !reviewBatch && batchIndex == batches.size() &&
+                (proposals.empty() || requestExpansion || !pendingReview.empty()) && !deferredCandidates.empty()) {
                 expandCategories();
+            }
+            if (evidenceDriven && batchIndex == batches.size() && reviewStart == std::numeric_limits<size_t>::max() &&
+                !pendingReview.empty()) {
+                reviewStart = batches.size();
+                partition(pendingReview);
             }
         }
         if (evidenceDriven) {
