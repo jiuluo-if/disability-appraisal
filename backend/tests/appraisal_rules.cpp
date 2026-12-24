@@ -37,6 +37,22 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"左侧第2前肋骨折", false}, {"腰椎骨折", true}}) {
+            std::vector<Source> sources{{"description", normalize(quote)}};
+            Material material(sources, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
+                {"conditionId", "5.9.4.d:0"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "核对骨折部位"}, {"unknownReason", "none"}}});
+            if ((confirmModelClause(standard, material, evidence, "5.9.4.d", checks, true).status == "preliminary") != expected) {
+                std::cerr << "Fracture evidence must establish the required anatomical site\n";
+                ++failures;
+            }
+        }
+    }
+    {
         std::vector<Source> sources{{"description", normalize("血压128/90mmHg，体温36.9°C。右前臂创口长2cm。")}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true);

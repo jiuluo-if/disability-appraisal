@@ -750,6 +750,7 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
         !hasAny(quote, {"双", "两侧", "两眼", "两耳", "两下肢", "两上肢"}))
         return false;
     static const std::vector<Strings> sites = {
+        {"椎骨", "脊椎", "脊柱", "椎体", "椎弓", "横突", "棘突", "颈椎", "胸椎", "腰椎", "骶椎", "尾椎"},
         {"眼球", "眼部", "眼挫", "眼钝挫"}, {"眼眶", "眶壁", "眶内壁", "眶底"},
         {"眼睑", "上睑", "下睑"}, {"鼓膜", "耳膜"}, {"耳廓", "耳郭"},
         {"颅骨", "颞骨", "额骨", "顶骨", "枕骨", "颅底"}, {"鼻骨", "鼻部"},
@@ -798,7 +799,11 @@ bool groundedCondition(const Json& node, const std::string& quote) {
     // Require a shared informative term or a catalogued evidence alias.
     static const std::set<std::string> common = {
         "本次", "此次", "患者", "受检", "检查", "复查", "发现", "显示", "提示", "存在", "相关", "情况", "程度",
-        "损伤", "外伤", "受伤", "治疗", "功能", "明显", "以上", "以下", "或者", "以及", "导致", "所致", "不能"};
+        "损伤", "外伤", "受伤", "治疗", "功能", "明显", "以上", "以下", "或者", "以及", "导致", "所致", "不能",
+        "骨折", "破裂", "脱位", "断裂", "挫伤", "擦伤", "临床", "事实"};
+    const auto sourceText = node.value("sourceText", std::string{});
+    if (!sourceText.empty() && contains(quote, normalize(sourceText)))
+        return true;
     auto grams = [&](const std::string& text) {
         std::set<std::string> result;
         for (const auto& run : matches(normalize(text), R"([\p{Han}]{2,})")) {
