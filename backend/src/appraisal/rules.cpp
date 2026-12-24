@@ -751,6 +751,13 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
         return false;
     static const std::vector<Strings> sites = {
         {"椎骨", "脊椎", "脊柱", "椎体", "椎弓", "横突", "棘突", "颈椎", "胸椎", "腰椎", "骶椎", "尾椎"},
+        {"肩关节", "肩关节腔"}, {"肘关节", "肘关节腔"}, {"腕关节", "腕关节腔"},
+        {"髋关节", "髋关节腔"}, {"膝关节", "膝关节腔"}, {"踝关节", "踝关节腔"},
+        {"指骨", "手指骨"},
+        {"拇指", "第1指", "第一指"}, {"食指", "第2指", "第二指"}, {"中指", "第3指", "第三指"},
+        {"环指", "第4指", "第四指"}, {"小指", "第5指", "第五指"},
+        {"趾骨", "足趾骨"}, {"掌骨", "手掌骨"}, {"跖骨", "足跖骨"},
+        {"脾脏", "脾"}, {"胰腺", "胰"}, {"胆囊"}, {"胃壁", "胃"}, {"小肠"}, {"结肠"},
         {"眼球", "眼部", "眼挫", "眼钝挫"}, {"眼眶", "眶壁", "眶内壁", "眶底"},
         {"眼睑", "上睑", "下睑"}, {"鼓膜", "耳膜"}, {"耳廓", "耳郭"},
         {"颅骨", "颞骨", "额骨", "顶骨", "枕骨", "颅底"}, {"鼻骨", "鼻部"},
@@ -763,6 +770,19 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
             return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(text, term); });
         };
         if (has(condition) && !has(quote))
+            return false;
+    }
+    for (const auto& ordinal : matches(condition, R"(第\s*([0-9一二两三四五六七八九十]+)\s*(指|趾|肋|椎|掌骨|跖骨))")) {
+        bool found = false;
+        for (const auto& actual : matches(quote, R"(第\s*([0-9一二两三四五六七八九十]+)\s*(指|趾|肋|椎|掌骨|跖骨))"))
+            found |= quantityValue(ordinal.group[1]) == quantityValue(actual.group[1]) && ordinal.group[2] == actual.group[2];
+        if (ordinal.group[2] == "指") {
+            const Strings fingers = {"拇指", "食指", "中指", "环指", "小指"};
+            const auto n = quantityValue(ordinal.group[1]);
+            if (n >= 1 && n <= fingers.size() && contains(quote, fingers[size_t(n) - 1]))
+                found = true;
+        }
+        if (!found)
             return false;
     }
     if ((contains(condition, "左") && contains(quote, "右") && !contains(quote, "左")) ||
