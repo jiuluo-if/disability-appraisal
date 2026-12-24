@@ -67,6 +67,8 @@ struct Catalog {
     std::array<FieldIndex, 2> fields;
     std::map<std::string, std::vector<size_t>> conditionFields;
     std::map<std::string, std::set<size_t>> measurementAnchors;
+    std::map<std::string, size_t> clauseIndices;
+    const Json* findClause(const std::string& id) const;
     std::vector<size_t> search(const std::string& text, size_t limit, const std::vector<Fact>& facts = {},
                                bool includeRuleMatches = true) const;
     std::vector<size_t> searchEvidence(const std::string& text, size_t limit, const std::vector<Fact>& facts) const;

@@ -503,10 +503,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             for (const auto& candidate : candidates) {
                 const auto id = candidate.at("clauseId").get<std::string>();
                 collectIds(candidate.at("logic"));
-                auto clause = std::find_if(standard.document.at("clauses").begin(),
-                                           standard.document.at("clauses").end(),
-                                           [&](const Json& item) { return item.at("id") == id; });
-                if (clause == standard.document.at("clauses").end()) {
+                const auto* clause = standard.findClause(id);
+                if (!clause) {
                     broadEvidence = true;
                     continue;
                 }

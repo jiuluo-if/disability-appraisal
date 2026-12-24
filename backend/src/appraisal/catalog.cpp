@@ -193,6 +193,7 @@ Catalog::Catalog(const std::string& type)
     const auto& clauses = document.at("clauses");
     for (size_t i = 0; i < clauses.size(); ++i) {
         const auto& clause = clauses[i];
+        clauseIndices.emplace(clause.at("id").get<std::string>(), i);
         const auto& annotation = clause.at("conditionLogic");
         if (annotation.at("annotation") == "explicit") {
             auto keys = logicFields(annotation.at("logic"));
@@ -234,6 +235,11 @@ Catalog::Catalog(const std::string& type)
     }
     for (auto& field : fields)
         field.averageLength /= clauses.size();
+}
+
+const Json* Catalog::findClause(const std::string& id) const {
+    const auto found = clauseIndices.find(id);
+    return found == clauseIndices.end() ? nullptr : &document.at("clauses").at(found->second);
 }
 
 std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limit, const std::vector<Fact>& facts) const {

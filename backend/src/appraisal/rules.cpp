@@ -1211,9 +1211,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     if (evidenceDriven)
         decision.diagnostics["conditionValidation"] = trace;
     evidence.facts.reserve(200);
-    const auto& clauses = standard.document.at("clauses");
-    auto found = std::find_if(clauses.begin(), clauses.end(), [&](const Json& c) { return c.at("id") == id; });
-    if (found == clauses.end() || found->at("conditionLogic").at("annotation") != "explicit" || !checks.is_array())
+    const auto* found = standard.findClause(id);
+    if (!found || found->at("conditionLogic").at("annotation") != "explicit" || !checks.is_array())
         return decision;
     std::map<size_t, Json> indexed;
     for (const auto& check : checks) {
