@@ -305,10 +305,22 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
         throw Error(503, "VISION_UNAVAILABLE", "当前 llama-server 只接受文本，请提交病历文字或配置视觉模型。");
     const char* names[] = {"medical_report_transcription", "fact_extraction", "assessment_result", "reference_grade"};
     const bool compact = config.chunkChars > 0;
-    auto spec = schema(stage == Stage::Review && structuredAssessment ? Stage::Reference : stage, compact);
     const char* workflow = std::getenv("APPRAISAL_WORKFLOW");
     const bool evidenceDriven = workflow && std::string(workflow) == "EVIDENCE";
+    auto spec = schema(stage == Stage::Review && structuredAssessment ? Stage::Reference : stage,
+                       compact || (evidenceDriven && stage == Stage::Extract));
     if (stage == Stage::Extract && evidenceDriven) {
+        auto& facts = spec["properties"]["facts"];
+        facts["maxItems"] = 200;
+        auto& fact = facts["items"];
+        fact["properties"]["id"] = OrderedJson(str(24));
+        fact["properties"]["eventId"] = OrderedJson{{"type", {"string", "null"}}, {"maxLength", 24}};
+        fact["properties"]["value"] = OrderedJson{{"anyOf", {{{"type", "string"}, {"maxLength", 240}},
+                                                           {{"type", "number"}}, {{"type", "boolean"}},
+                                                           {{"type", "array"}, {"items", {{"type", "integer"}}},
+                                                            {"maxItems", 32}}}}};
+        fact["properties"]["evidence"] = OrderedJson(str(1000));
+        fact["required"].push_back("id");
         Json dimensions = {{"type", "object"}, {"properties", Json::object()},
                            {"required", Json::array()}, {"additionalProperties", false}};
         for (const char* key : {"anatomy", "injury", "magnitude", "function", "temporal", "causality"})

@@ -194,14 +194,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     prompt += "\n可能涉及的字段：\n" + hints;
                 try {
                     OrderedJson body = {{"description", chunk}, {"recognizedText", ""}};
+                    if (evidenceDriven) {
+                        body["sourceKind"] = source.id == "description" ? "description" : "image";
+                        body["sourceId"] = source.id;
+                    }
                     if (evidenceDriven && !input.date.empty()) {
                         body["assessmentContext"] = {{"selectedInjuryDate", input.date}};
-                        if (!model.config.chunkChars)
-                            prompt += "\n\n" + std::string(contract::selectedDatePrompt);
+                        prompt += "\n\n" + std::string(contract::selectedDatePrompt);
                     }
-                    auto batch = evidenceDriven && !model.config.chunkChars
-                                     ? model.complete(Stage::Extract, prompt, body.dump())
-                                     : model.complete(Stage::Extract, prompt, chunk);
+                    auto batch = evidenceDriven ? model.complete(Stage::Extract, prompt, body.dump())
+                                                : model.complete(Stage::Extract, prompt, chunk);
                     extracted.push_back({{"sourceId", source.id}, {"output", std::move(batch)}});
                     coverage("processed");
                     ++i;

@@ -69,6 +69,9 @@ bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) 
     if (values != spec.end() && std::find(values->begin(), values->end(), fact.value) != values->end()) {
         if (!fact.value.is_string())
             return true;
+        if (hasAny(fact.value.get<std::string>(), {"外伤性", "创伤性"}) &&
+            !hasAny(fact.evidence, {"外伤", "创伤", "受伤", "伤后", "撞击", "击打", "摔伤", "车祸"}))
+            return false;
         if (fact.value == "rib_fracture")
             return contains(fact.evidence, "肋骨") && contains(fact.evidence, "骨折");
         if (fact.certainty == "derived" && fact.value == "外伤性鼓膜穿孔6周不能自行愈合")
@@ -900,7 +903,16 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             } else if (!known.met && !lockedCondition(node)) {
                 const auto quote = verdict->second.value("quote", std::string{});
                 const auto text = node.value("sourceText", std::string{});
-                if (semanticSite(text, quote)) {
+                std::string clinicalContext = quote;
+                if (evidenceDriven)
+                    for (const auto& p : material.passages)
+                        if (p.id() == passageId && material.inScope(p)) {
+                            clinicalContext = p.text;
+                            break;
+                        }
+                const bool traumaSupported = !hasAny(text, {"外伤性", "创伤性"}) ||
+                    hasAny(clinicalContext, {"外伤", "创伤", "受伤", "伤后", "撞击", "击打", "摔伤", "车祸"});
+                if (traumaSupported && semanticSite(text, quote)) {
                     auto factId = recordSemanticQuote(evidence, material, quote, evidenceDriven ? passageId : "");
                     auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
                                              [&](const Fact& f) { return f.id == factId && f.eligible; });

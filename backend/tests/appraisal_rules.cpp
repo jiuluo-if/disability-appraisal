@@ -135,6 +135,19 @@ int main(int argc, char** argv) {
         }
     }
     {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("检查左耳鼓膜穿孔。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto checks = Json::array({{{"status", "satisfied"}, {"quote", "左耳鼓膜穿孔"},
+            {"conditionId", "5.3.5.a:0"}, {"passageId", material.passages.front().id()},
+            {"factIds", Json::array()}, {"rationale", "鼓膜穿孔"}, {"unknownReason", "none"}}});
+        if (confirmModelClause(standard, material, evidence, "5.3.5.a", checks, true).status == "preliminary") {
+            std::cerr << "A perforation without trauma evidence must not establish traumatic perforation\n";
+            ++failures;
+        }
+    }
+    {
         std::vector<Source> sources{{"description", normalize("本次右膝活动受限。复查右膝屈曲80度。")}};
         Material material(sources, "");
         const auto& standard = catalog("disability");
