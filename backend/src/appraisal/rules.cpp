@@ -502,6 +502,10 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
     for (auto* first : checks.front().proof) {
         bool common = std::all_of(checks.begin() + 1, checks.end(), [&](const Check& c) {
             return std::any_of(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
+                // A shared event does not make two explicitly distinct injuries one injury.
+                if (!first->injuryEntity.empty() && !f->injuryEntity.empty() &&
+                    first->injuryEntity != f->injuryEntity)
+                    return false;
                 if (linkedInjury && first != f) {
                     const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
                     const bool sameStatement = first->source == f->source && first->evidence == f->evidence;

@@ -214,9 +214,15 @@ int main(int argc, char** argv) {
         consequence.evidence = normalize(consequence.value.get<std::string>());
         evidence.facts = {injury, consequence};
         const bool linked = checkClause(standard, "5.6.1.a", material, evidence) == true;
+        auto neutralWording = standard;
+        for (auto& clause : neutralWording.document["clauses"])
+            if (clause.at("id") == "5.6.1.a")
+                clause["conditionLogic"]["logic"]["children"][1]["sourceText"] = "心功能不全";
+        const bool neutralLinked = checkClause(neutralWording, "5.6.1.a", material, evidence) == true;
         evidence.facts[1].injuryEntity = "description:0:I2";
         const bool separated = checkClause(standard, "5.6.1.a", material, evidence) != true;
-        if (!linked || !separated) {
+        const bool neutralSeparated = checkClause(neutralWording, "5.6.1.a", material, evidence) != true;
+        if (!linked || !separated || !neutralLinked || !neutralSeparated) {
             std::cerr << "Linked injury consequences must not combine distinct injuries\n";
             ++failures;
         }
