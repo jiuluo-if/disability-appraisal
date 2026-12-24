@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     // A source-grounded medical paraphrase may have no shared clinical bigram.
     const auto paraphrase = [&]() {
         const auto& standard = catalog("injury");
-        std::vector<Source> sources{{"description", normalize("本次外伤后检查发现颅内感染形成脓腔。")}};
+        std::vector<Source> sources{{"description", normalize("本次外伤致颅内感染形成脓腔。")}};
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);
         auto checks = Json::array({{{"status", "satisfied"}, {"quote", "颅内感染形成脓腔"},
@@ -78,6 +78,19 @@ int main(int argc, char** argv) {
     if (!paraphrase()) {
         std::cerr << "Source-grounded semantic paraphrase rejected\n";
         ++failures;
+    }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("外伤后检查左耳鼓膜穿孔。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        auto checks = Json::array({{{"status", "satisfied"}, {"quote", "左耳鼓膜穿孔"},
+            {"conditionId", "5.3.5.a:0"}, {"passageId", material.passages.front().id()},
+            {"factIds", Json::array()}, {"rationale", "外伤后发现"}, {"unknownReason", "none"}}});
+        if (confirmModelClause(standard, material, evidence, "5.3.5.a", checks, true).status == "preliminary") {
+            std::cerr << "Temporal sequence must not establish traumatic causation\n";
+            ++failures;
+        }
     }
     {
         const auto& standard = catalog("injury");

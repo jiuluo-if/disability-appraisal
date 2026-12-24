@@ -43,6 +43,27 @@ bool hasQuantifiedRequirement(const std::string& text) {
     return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚))", 1).empty();
 }
 
+bool traumaCausationSupported(const std::string& quote, const std::string& context) {
+    const auto position = context.find(quote);
+    if (quote.empty() || position == std::string::npos)
+        return false;
+    const int start = length16(context.substr(0, position));
+    const auto local = slice16(context, std::max(0, start - 24),
+                               std::min(length16(context), start + length16(quote) + 16));
+    for (const auto& part : matches(local, R"([^,，。;；\n]+)")) {
+        const auto at = part.group[0].find(quote);
+        if (at == std::string::npos)
+            continue;
+        const auto before = part.group[0].substr(0, at);
+        const auto after = part.group[0].substr(at + quote.size());
+        if (hasAny(quote, {"外伤性", "创伤性"}) ||
+            !matches(before, R"((?:外伤性|创伤性|(?:外伤|创伤|受伤|撞击|击打|摔伤|车祸)(?:导致|引起|造成|致)(?:了)?)$)", 1).empty() ||
+            !matches(after, R"(^(?:系|由|因)(?:本次)?(?:外伤|创伤)(?:所致|导致|引起)?)", 1).empty())
+            return true;
+    }
+    return false;
+}
+
 constexpr char quantityPattern[] = R"((?<![0-9.])([0-9]{1,6}(?:\.[0-9]{1,4})?)\s*(dBHL|平方厘米|厘米|cm2|cm|mm|个月|周|天|日|月|年|级|度|%|％|分|处|根|枚))";
 
 bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) {
@@ -75,14 +96,18 @@ bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) 
     if (values != spec.end() && std::find(values->begin(), values->end(), fact.value) != values->end()) {
         if (!fact.value.is_string())
             return true;
-        if (hasAny(fact.value.get<std::string>(), {"外伤性", "创伤性"}) &&
-            !hasAny(fact.evidence, {"外伤", "创伤", "受伤", "伤后", "撞击", "击打", "摔伤", "车祸"}))
-            return false;
-        if (fact.value == "rib_fracture")
-            return contains(fact.evidence, "肋骨") && contains(fact.evidence, "骨折");
         if (fact.certainty == "derived" && fact.value == "外伤性鼓膜穿孔6周不能自行愈合")
             return true;
         auto value = fact.value.get<std::string>();
+        if (hasAny(value, {"外伤性", "创伤性"})) {
+            const auto prefix = value.find("外伤性") != std::string::npos ? "外伤性" : "创伤性";
+            auto finding = value;
+            finding.erase(finding.find(prefix), std::string(prefix).size());
+            if (!traumaCausationSupported(normalize(finding), fact.evidence))
+                return false;
+        }
+        if (fact.value == "rib_fracture")
+            return contains(fact.evidence, "肋骨") && contains(fact.evidence, "骨折");
         if (hasQuantifiedRequirement(value) && !contains(fact.evidence, normalize(value)))
             return false;
         const int size = length16(value);
@@ -973,7 +998,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                             break;
                         }
                 const bool traumaSupported = !hasAny(text, {"外伤性", "创伤性"}) ||
-                    hasAny(clinicalContext, {"外伤", "创伤", "受伤", "伤后", "撞击", "击打", "摔伤", "车祸"});
+                    traumaCausationSupported(quote, clinicalContext);
                 const bool quantitySupported = !hasQuantifiedRequirement(text) || quantifiedSupport(text, quote);
                 if (traumaSupported && quantitySupported && semanticSite(text, quote)) {
                     auto factId = recordSemanticQuote(evidence, material, quote, evidenceDriven ? passageId : "");
