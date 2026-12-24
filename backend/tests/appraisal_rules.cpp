@@ -53,6 +53,30 @@ int main(int argc, char** argv) {
     int failures = 0;
     {
         const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("左侧肋骨骨折共两处。右股骨骨折共两处。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact rib{};
+        rib.id = "F1"; rib.field = "injury_type"; rib.value = "rib_fracture";
+        rib.evidence = "左侧肋骨骨折"; rib.source = "description"; rib.event = "E1";
+        rib.certainty = "reported"; rib.eligible = true;
+        Fact count = rib;
+        count.id = "F2"; count.field = "fracture_site_count"; count.value = 2;
+        count.number = 2; count.unit = "处"; count.evidence = "右股骨骨折共两处";
+        evidence.facts = {rib, count};
+        if (checkClause(standard, "5.6.4.b", material, evidence) == true) {
+            std::cerr << "An event alone cannot link a rib fracture to another injury's count\n";
+            ++failures;
+        }
+        evidence.facts[0].evidence = "左侧肋骨骨折共两处";
+        evidence.facts[1].evidence = evidence.facts[0].evidence;
+        if (checkClause(standard, "5.6.4.b", material, evidence) != true) {
+            std::cerr << "A count in the same fracture statement must remain usable\n";
+            ++failures;
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                  {"肋骨骨折共四处", true}, {"肋骨骨折共一处", false}, {"肋骨骨折约四处", false}}) {
             std::vector<Source> sources{{"description", normalize(quote)}};

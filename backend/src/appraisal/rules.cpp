@@ -514,28 +514,35 @@ bool requiresInjuryLink(const Json& node) {
 bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedInjury) {
     if (checks.empty())
         return false;
-    for (auto* first : checks.front().proof) {
-        bool common = std::all_of(checks.begin() + 1, checks.end(), [&](const Check& c) {
+    const auto eventFact = [](const Fact* fact) {
+        return fact->field == "age_at_injury_years" || fact->field == "age_at_assessment_years" ||
+               fact->field == "injury_date";
+    };
+    auto anchor = std::find_if(checks.begin(), checks.end(), [&](const Check& check) {
+        return std::any_of(check.proof.begin(), check.proof.end(), [&](const Fact* f) { return !eventFact(f); });
+    });
+    if (anchor == checks.end())
+        anchor = checks.begin();
+    for (auto* first : anchor->proof) {
+        if (eventFact(first) && std::any_of(anchor->proof.begin(), anchor->proof.end(),
+                                           [&](const Fact* f) { return !eventFact(f); }))
+            continue;
+        bool common = std::all_of(checks.begin(), checks.end(), [&](const Check& c) {
+            if (&c == &*anchor)
+                return true;
             return std::any_of(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
                 // A shared event does not make two explicitly distinct injuries one injury.
                 if (!first->injuryEntity.empty() && !f->injuryEntity.empty() &&
                     first->injuryEntity != f->injuryEntity)
                     return false;
-                const auto targetedCount = [](const Fact* fact) {
-                    return fact->origin == FactOrigin::Model && fact->field == "fracture_site_count";
-                };
-                if (first != f && (targetedCount(first) || targetedCount(f)) &&
-                    (first->injuryEntity.empty() || f->injuryEntity.empty()) &&
-                    (first->source != f->source ||
-                     !(contains(first->evidence, f->evidence) || contains(f->evidence, first->evidence))))
+                const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
+                const bool sameStatement = first->source == f->source && first->evidence == f->evidence;
+                // Event membership alone cannot connect two injury findings.
+                if (first != f && !sameEntity && !sameStatement && !eventFact(first) && !eventFact(f))
                     return false;
-                if (linkedInjury && first != f) {
-                    const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
-                    const bool sameStatement = first->source == f->source && first->evidence == f->evidence;
-                    const bool distinctEntities = !first->injuryEntity.empty() && !f->injuryEntity.empty() && !sameEntity;
-                    if (distinctEntities || (!sameEntity && !sameStatement))
-                        return false;
-                }
+                if (linkedInjury && first != f && !sameEntity && !eventFact(first) && !eventFact(f) &&
+                    !hasAny(first->evidence, {"致", "所致", "遗留", "后遗", "继发"}))
+                    return false;
                 return (!first->event.empty() && first->event == f->event) ||
                        (first->event == f->event && first->source == f->source && first->evidence == f->evidence) ||
                        (sharedFact && first == f);
