@@ -113,6 +113,7 @@ def main():
     parser.add_argument("--partition", choices=("all", "development", "holdout"), default="all")
     parser.add_argument("--assessment-type", choices=("all", "injury", "disability"), default="all")
     parser.add_argument("--sample-per-label", type=int, help="Select this many cases per historical label by stable hash")
+    parser.add_argument("--case-id", action="append", help="Restrict a diagnostic run to the named case; repeatable")
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--diagnostics", action="store_true",
                         help="将逐批模型提议和校验记录写入本地结果文件，可能包含病例原文")
@@ -139,6 +140,11 @@ def main():
                                                      data_hash, args.partition, args.repeat)
     if args.assessment_type != "all":
         cases = [c for c in cases if c["assessmentType"] == args.assessment_type]
+    if args.case_id:
+        wanted = set(args.case_id)
+        cases = [c for c in cases if c["caseId"] in wanted]
+        if {c["caseId"] for c in cases} != wanted:
+            parser.error("requested case IDs are missing from the selected dataset or assessment type")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.partition != "all":
         if any(not c.get("clusterId") for c in cases):

@@ -24,13 +24,21 @@ Json compactLogic(const Json& node, const std::string& clauseText) {
             children.push_back(compactLogic(child, clauseText));
         return {{"op", node.at("op")}, {"children", children}};
     }
-    Json result = {{"conditionId", node.at("conditionId")}};
+    const bool resolved = node.contains("state") &&
+        (node.at("state") == "satisfied" || node.at("state") == "contradicted");
+    Json result = Json::object();
+    // Only unresolved leaves need a model response identifier. The validator
+    // retains the complete tree and the proof identifiers for resolved leaves.
+    if (!resolved)
+        result["conditionId"] = node.at("conditionId");
     if (node.at("text") != clauseText)
         result["text"] = node.at("text");
     if (node.at("state") != "not_extracted")
         result["state"] = node.at("state");
-    if (node.at("locked") == true)
+    if (!resolved && node.at("locked") == true)
         result["locked"] = true;
+    if (!resolved && node.value("measurementPending", false))
+        result["measurementPending"] = true;
     if (!node.at("factIds").empty())
         result["factIds"] = node.at("factIds");
     return result;
@@ -364,14 +372,37 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     (evidenceDriven ? broadEvidence || relevantIds.count(f.id) || relevantFields.count(f.field)
                                     : length16(scoped) > 4000 || relevantIds.count(f.id)) &&
                     (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
-                    OrderedJson item = {{"id", f.id}, {"evidence", f.evidence}};
+                    OrderedJson item = {{"id", f.id}};
                     if (evidenceDriven) {
+                        Strings linkedPassages;
+                        for (const auto& p : material.passages) {
+                            if (!material.inScope(p) || f.evidence.empty() || !contains(p.text, f.evidence))
+                                continue;
+                            const bool linked = std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+                                return ref.value("passageId", std::string{}) == p.id();
+                            });
+                            if (linked)
+                                appendUnique(linkedPassages, p.id());
+                        }
+                        if (linkedPassages.empty())
+                            item["evidence"] = f.evidence;
+                        else
+                            item["passageIds"] = linkedPassages;
+                        item["field"] = f.field;
                         if (!f.injuryEntity.empty())
                             item["injuryId"] = f.injuryEntity;
                         auto dims = f.dimensions();
                         dims.erase("provenance");
+                        // The passage already carries verbatim findings. Keep normalized
+                        // attributes and measurements that add information to the quote.
+                        for (auto& dimension : dims.items()) {
+                            auto& value = dimension.value();
+                            if (value.is_object() && value.contains("finding") && value["finding"] == f.evidence)
+                                value.erase("finding");
+                        }
                         item["dimensions"] = dims;
-                    }
+                    } else
+                        item["evidence"] = f.evidence;
                     facts.push_back(item);
                 }
             OrderedJson context = {{"assessmentType", input.type}, {"facts", facts},
@@ -438,7 +469,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     "伤残一级最重，十级最轻。确认条例时status填grade。"
                     "state为satisfied或contradicted的条件已由程序核验，直接复用，checks无需重复。"
                     "只对选中条例尚未解决的医学条件填写checks，包含conditionId、passageId、factIds、quote、rationale、unknownReason。"
-                    "quote逐字引用对应原文，factIds可为空。数值和时间阈值须有客观证据，locked条件不得推断。"
+                    "facts的passageIds指向sourcePassages中的原文，quote逐字引用对应原文，factIds可为空。"
+                    "measurementPending表示数值待核，请定位包含部位、指标和实测值的连续原文，"
+                    "在checks中给出quote及passageId，程序核算阈值。数值和时间阈值不得推断。"
                     "不同injuryId的事实不得拼接成同一损伤的因果或遗留后果。证据不足保留unknown。"
                     "reviewOnly仅供复核。无法确认条例时clauseId填null，status填insufficient或review。"
                     "otherCategories中若存在可能适用的损伤类别，填review并将clauseId置null以展开检索。"

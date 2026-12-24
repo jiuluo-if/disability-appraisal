@@ -680,6 +680,8 @@ Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const st
     if (checked.met)
         logic["locked"] = true;
     if (!checked.met) {
+        if (node.contains("predicate") && node.at("predicate").contains("evidenceGroups"))
+            logic["measurementPending"] = true;
         bool related = false;
         if (node.contains("factMatch"))
             for (const auto& fact : ctx.evidence.facts)
@@ -713,6 +715,47 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
         (contains(condition, "右") && contains(quote, "左") && !contains(quote, "右")))
         return false;
     return true;
+}
+
+// A model can locate an omitted measurement. Only an exact, single reading
+// with the predicate's own site/indicator groups and unit may be calculated.
+std::optional<double> quotedMeasurement(const Json& node, const std::string& quote, const Passage& passage,
+                                        const std::vector<Fact>& facts) {
+    if (!node.contains("predicate") || !node.at("predicate").contains("evidenceGroups"))
+        return {};
+    const auto& predicate = node.at("predicate");
+    if (predicate.value("sides", "") == "both" ||
+        hasAny(quote, {"约", "余", "左右", "以上", "以下", "不足", "超过", "至", "~", "～", "±", "-", "×"}))
+        return {};
+    auto readings = matches(quote, R"((?<![0-9.])([0-9]{1,6}(?:\.[0-9]{1,4})?)\s*(平方厘米|平方毫米|cm2|mm2|厘米|毫米|cm|mm|%|％|°)(?![a-z0-9]))");
+    const auto pos = passage.text.find(quote);
+    if (readings.size() != 1 || pos == std::string::npos)
+        return {};
+    const auto surrounding = slice16(passage.text, std::max(0, length16(passage.text.substr(0, pos)) - 4),
+                                     std::min(length16(passage.text), length16(passage.text.substr(0, pos + quote.size())) + 4));
+    if (hasAny(surrounding, {"约", "左右", "以上", "以下", "不足", "超过", "至", "~", "～", "±", "×"}))
+        return {};
+    double value = std::stod(readings[0].group[1]);
+    auto unit = readings[0].group[2];
+    if (unit == "毫米" || unit == "mm") { value /= 10; unit = "cm"; }
+    if (unit == "厘米") unit = "cm";
+    if (unit == "平方毫米" || unit == "mm2") { value /= 100; unit = "cm2"; }
+    if (unit == "平方厘米") unit = "cm2";
+    if (unit == "％") unit = "%";
+    const auto field = predicate.at("field").get<std::string>();
+    if ((contains(field, "length") && !hasAny(quote, {"长", "长度"})) ||
+        (contains(field, "width") && !contains(quote, "宽")) ||
+        (contains(field, "angulation") && !contains(quote, "成角")) ||
+        (field.rfind("aggregate_", 0) == 0 && !hasAny(quote, {"累计", "合计", "总长", "共长", "总面积"})))
+        return {};
+    Fact measurement{};
+    measurement.field = field;
+    measurement.evidence = quote;
+    measurement.number = value;
+    measurement.unit = unit;
+    if (!fitsMeasurement(predicate, measurement, facts))
+        return {};
+    return value;
 }
 
 bool possibleLogic(const Json& node, const Context& ctx, const std::vector<Match>& passages) {
@@ -1027,6 +1070,41 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
             if (known.met == true) {
                 resolved = known;
+            } else if (evidenceDriven && !known.met && node.contains("predicate")) {
+                const auto passage = std::find_if(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                    return p.id() == passageId && p.source == "description" && material.inScope(p);
+                });
+                if (passage != material.passages.end()) {
+                    const auto value = quotedMeasurement(node, normalize(quote), *passage, evidence.facts);
+                    if (value) {
+                        const auto factId = recordSemanticQuote(evidence, material, quote, passageId);
+                        auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                                                 [&](const Fact& f) { return f.id == factId && f.eligible; });
+                        if (fact != evidence.facts.end()) {
+                            const auto age = ages.find(fact->event);
+                            const bool ageKnown = !node.contains("ageAdjustment") ||
+                                (age != ages.end() && age->second.injury.has_value());
+                            const auto target = threshold(node, age == ages.end() ? EventAges{} : age->second);
+                            const auto& predicate = node.at("predicate");
+                            const bool conflicting = target && std::any_of(evidence.facts.begin(), evidence.facts.end(),
+                                [&](const Fact& other) {
+                                    return other.eligible && other.event == fact->event &&
+                                           (other.side.empty() || fact->side.empty() || other.side == fact->side) &&
+                                           (other.injuryEntity.empty() || fact->injuryEntity.empty() ||
+                                            other.injuryEntity == fact->injuryEntity) &&
+                                           fitsMeasurement(predicate, other, evidence.facts) &&
+                                           !compare(*other.number, predicate.at("operator"), *target);
+                                });
+                            if (ageKnown && target && !conflicting && compare(*value, predicate.at("operator"), *target)) {
+                                resolved.met = true;
+                                resolved.proof.push_back(&*fact);
+                                reason = "measurement_verified";
+                            } else
+                                reason = "measurement_threshold_unconfirmed";
+                        }
+                    } else
+                        reason = "measurement_not_verified";
+                }
             } else if (!known.met && !lockedCondition(node)) {
                 const auto quote = verdict->second.value("quote", std::string{});
                 const auto text = node.value("sourceText", std::string{});

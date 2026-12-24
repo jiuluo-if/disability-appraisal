@@ -294,6 +294,25 @@ int main(int argc, char** argv) {
         }
     }
     {
+        const auto& standard = catalog("injury");
+        for (const auto& [text, quote, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
+                 {"左眼眶内壁骨折致眼球内陷0.6cm。", "左眼眶内壁骨折致眼球内陷0.6cm", true},
+                 {"左眼眶内壁骨折致眼球内陷0.3cm。", "左眼眶内壁骨折致眼球内陷0.3cm", false},
+                 {"左眼眶内壁骨折致眼球内陷约0.6cm。", "左眼眶内壁骨折致眼球内陷约0.6cm", false}}) {
+            std::vector<Source> sources{{"description", normalize(text)}};
+            Material material(sources, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
+                {"conditionId", "5.2.2.h:0"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "眼球内陷测量"}, {"unknownReason", "none"}}});
+            const bool accepted = confirmModelClause(standard, material, evidence, "5.2.2.h", checks, true).status == "preliminary";
+            if (accepted != expected) {
+                std::cerr << "Targeted measurement verification failed\n";
+                ++failures;
+            }
+        }
+    }
+    {
         std::vector<Source> sources{{"description", normalize("左眼球损伤。")}};
         Material material(sources, "");
         Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
