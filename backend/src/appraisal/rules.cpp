@@ -1640,7 +1640,7 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
                                const std::string& clinicalContext) {
     const auto relation = check.value("relation", std::string{});
     const auto rationale = normalize(check.value("rationale", std::string{}));
-    if (rationale.empty())
+    if (rationale.empty() && relation != "direct")
         return false;
     const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
     // A positive verdict cannot use a rationale that explicitly denies or
@@ -2678,7 +2678,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             const auto passageId = check.value("passageId", std::string{});
             if (evidenceDriven) {
                 if (check.value("conditionId", std::string{}) != id + ":" + std::to_string(at) ||
-                    passageId.empty() || quote.empty() || check.value("rationale", std::string{}).empty() ||
+                    passageId.empty() || quote.empty() ||
                     !hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"}) ||
                     !check.contains("factIds") || !check.at("factIds").is_array()) {
                     reason = "incomplete_semantic_evidence";

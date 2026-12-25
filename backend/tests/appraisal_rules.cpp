@@ -224,6 +224,27 @@ int main(int argc, char** argv) {
             for (auto& clause : standard.document["clauses"])
                 if (clause.at("id") == "5.3.4.b")
                     clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                        {"op", "condition"}, {"sourceText", "右肋骨骨折"}, {"conditionText", "右肋骨骨折"},
+                        {"factMatch", {{"field", "unextracted_finding"}, {"values", Json::array({"右肋骨骨折"})}}}}}};
+            Material material(std::vector<Source>{{"description", normalize("右肋骨骨折。")}}, "");
+            Json checks = Json::array({{{"conditionId", "5.3.4.b:0"}, {"quote", "右肋骨骨折"},
+                {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                {"relation", "direct"}, {"status", "satisfied"}, {"rationale", ""}}});
+            Evidence evidence;
+            const auto result = confirmModelClause(standard, material, evidence, "5.3.4.b", checks, true);
+            const auto trace = result.diagnostics.value("conditionValidation", Json::array());
+            if (result.status != "preliminary" || std::none_of(trace.begin(), trace.end(), [](const Json& item) {
+                    return item.value("reason", std::string{}) == "semantic_supported";
+                })) {
+                std::cerr << "Exact direct evidence must not require a redundant rationale\n";
+                return 1;
+            }
+        }
+        {
+            auto standard = catalog("injury");
+            for (auto& clause : standard.document["clauses"])
+                if (clause.at("id") == "5.3.4.b")
+                    clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
                         {"op", "condition"}, {"sourceText", "神经系统症状和体征"},
                         {"conditionText", "神经系统症状和体征"},
                         {"factMatch", {{"field", "clinical_finding"},
