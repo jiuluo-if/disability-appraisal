@@ -2,15 +2,29 @@
 """Summarize model comparisons with clause-cluster bootstrap intervals."""
 
 import argparse
+import hashlib
 import json
 import random
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
 BOOTSTRAPS = 10000
+
+
+def configuration(row):
+    return tuple(str(row.get(key) or "") for key in
+                 ("modelId", "pipeline", "codeSha256", "dataSha256", "partition")) + (
+                     json.dumps(row.get("inferenceConfig"), sort_keys=True, ensure_ascii=False),)
+
+
+def configuration_label(key):
+    model, pipeline, code, data, partition, inference = key
+    settings = "unknown-settings" if inference == "null" else hashlib.sha256(inference.encode()).hexdigest()[:12]
+    return " / ".join((model, pipeline or "legacy", code[:12] or "unknown-code",
+                       data[:12] or "unknown-data", partition or "all", settings))
 
 
 def percentile(values, probability):
@@ -68,9 +82,37 @@ def bootstrap_weighted_accuracy(rows, seed):
 
 
 def paired_difference(rows_a, rows_b, seed):
-    a = {row["caseId"]: row for row in rows_a}
-    b = {row["caseId"]: row for row in rows_b}
-    common = sorted(set(a) & set(b))
+    def index(rows):
+        result = {}
+        for row in rows:
+            key = (row["caseId"], row.get("repeatIndex", 0))
+            if key in result:
+                raise ValueError(f"重复评测记录 {key}")
+            result[key] = row
+        return result
+
+    # Pair only the same data and evaluation partition. Repeated runs of a
+    # case are averaged before resampling so they do not become extra cases.
+    for field in ("dataSha256", "partition"):
+        if {r.get(field) for r in rows_a} != {r.get(field) for r in rows_b}:
+            return None
+    if {r["modelId"] for r in rows_a} == {r["modelId"] for r in rows_b}:
+        settings = lambda rows: {json.dumps(r.get("inferenceConfig"), sort_keys=True) for r in rows}
+        if settings(rows_a) != settings(rows_b):
+            return None
+    indexed_a, indexed_b = index(rows_a), index(rows_b)
+    paired = defaultdict(list)
+    for key in sorted(indexed_a.keys() & indexed_b.keys()):
+        left, right = indexed_a[key], indexed_b[key]
+        for field in ("assessmentType", "expectedGrade", "expectedStatus", "clusterId", "samplingWeight"):
+            if left.get(field) != right.get(field):
+                raise ValueError(f"配对病例的 {field} 不一致，无法比较")
+        paired[key[0]].append((left, right))
+    a, b = {}, {}
+    for case_id, pairs in paired.items():
+        a[case_id] = dict(pairs[0][0], exactMatch=statistics.mean(p[0]["exactMatch"] for p in pairs))
+        b[case_id] = dict(pairs[0][1], exactMatch=statistics.mean(p[1]["exactMatch"] for p in pairs))
+    common = sorted(a)
     if not common:
         return None
     if all(a[case_id].get("gradingMode") == "grade_only" and b[case_id].get("gradingMode") == "grade_only" for case_id in common):
@@ -80,7 +122,7 @@ def paired_difference(rows_a, rows_b, seed):
             key = (left["expectedGrade"], left["clusterId"])
             strata[key[0]][key[1]].append((left, right))
         weight = lambda pair: float(pair[0]["samplingWeight"])
-        difference = lambda pair: int(pair[1]["exactMatch"]) - int(pair[0]["exactMatch"])
+        difference = lambda pair: float(pair[1]["exactMatch"]) - float(pair[0]["exactMatch"])
         denominator = sum(weight((a[case_id], b[case_id])) for case_id in common)
         observed = sum(weight((a[case_id], b[case_id])) * difference((a[case_id], b[case_id])) for case_id in common) / denominator
         rng = random.Random(seed)
@@ -122,12 +164,14 @@ def pipeline_metrics(rows):
         cases[row["caseId"]].append(row)
     graded = [r for r in rows if r.get("expectedGrade") in rank]
     comparable = [r for r in graded if r.get("actualGrade") in rank]
+    wrong_grades = sum(r["actualGrade"] != r["expectedGrade"] for r in comparable)
+    refusals = sum(not r.get("actualGrade") and not r.get("errorCode") and
+                   r.get("actualStatus") in ("insufficient", "needs_review", "review") for r in graded)
     candidates = [r for r in graded if r.get("candidateHit") is not None]
     retained = [r for r in candidates if r.get("retainedHit") is not None]
     usage = [r["executionMetrics"] for r in rows if r.get("executionMetrics")]
     times = [r["elapsedSeconds"] for r in rows if not r.get("errorCode")]
     complete = [group for group in cases.values() if len(group) == group[0].get("repeatCount", 3)]
-    model_checked = [r for r in graded if r.get("retainedHit") == 1 and r.get("modelInvoked")]
     rejected = [r for r in graded if r.get("correctModelRejected") is not None]
     evidence = [r["factEvidenceRecall"] for r in rows if r.get("factEvidenceRecall") is not None]
     input_hits = [r["modelInputHit"] for r in graded if r.get("modelInputHit") is not None]
@@ -135,6 +179,12 @@ def pipeline_metrics(rows):
     coverage = [r["conditionEvidenceCoverage"] for r in rows if r.get("conditionEvidenceCoverage") is not None]
     dimensions = defaultdict(list)
     precision = [r["dimensionPrecisionCounts"] for r in rows if r.get("dimensionPrecisionCounts") is not None]
+    stage_hits = {}
+    for stage, field in (("retrieved", "candidateHit"), ("retained", "retainedHit"),
+                         ("batchInput", "batchModelInputHit"), ("globalInput", "globalModelInputHit"),
+                         ("programConfirmed", "programConfirmedHit"), ("final", "finalClauseHit")):
+        known = [r[field] for r in graded if r.get(field) is not None]
+        stage_hits[stage] = [sum(known), len(known)]
     for row in rows:
         for dimension, score in (row.get("dimensionRecall") or {}).items():
             dimensions[dimension].append(score)
@@ -142,14 +192,29 @@ def pipeline_metrics(rows):
         "runs": len(rows), "cases": len(cases), "correct": sum(r["exactMatch"] for r in rows),
         "candidateHits": [sum(r["candidateHit"] for r in candidates), len(candidates)],
         "retainedHits": [sum(r["retainedHit"] for r in retained), len(retained)],
-        "overGrade": (sum(rank[r["actualGrade"]] < rank[r["expectedGrade"]] for r in comparable)
-                      + sum(r.get("expectedStatus") == "not_minor" and r.get("actualGrade") in rank for r in rows)),
+        "clauseStageHits": stage_hits,
+        "gradableCases": len(graded),
+        "gradedCases": len(comparable),
+        "wrongGradeCases": wrong_grades,
+        "gradeCoverage": len(comparable) / len(graded) if graded else None,
+        "correctGradeCoverage": (len(comparable) - wrong_grades) / len(graded) if graded else None,
+        "wrongGradeRateAmongGraded": wrong_grades / len(comparable) if comparable else None,
+        "wrongGradeRateAmongGradable": wrong_grades / len(graded) if graded else None,
+        "refusalRateAmongGradable": refusals / len(graded) if graded else None,
+        "gradeOnInsufficientOrNotMinor": sum(r.get("expectedStatus") in ("insufficient", "not_minor")
+                                             and r.get("actualGrade") in rank for r in rows),
+        "failedRequests": sum(bool(r.get("errorCode")) for r in rows),
+        "falseNotMinor": sum(r.get("actualStatus") == "not_minor" and
+                             (r.get("expectedGrade") in rank or r.get("expectedStatus") == "insufficient") for r in rows),
+        "overGrade": sum(rank[r["actualGrade"]] < rank[r["expectedGrade"]] for r in comparable),
         "underGrade": sum(rank[r["actualGrade"]] > rank[r["expectedGrade"]] for r in comparable),
-        "falseReject": sum(not r.get("actualGrade") and not r.get("errorCode") for r in graded),
+        "falseGradeOnNotMinor": sum(r.get("expectedStatus") == "not_minor" and r.get("actualGrade") in rank
+                                    for r in rows),
+        "falseReject": refusals,
+        "failureStages": dict(Counter(r["failureStage"] for r in rows if r.get("failureStage"))),
         "completedCases": len(complete),
         "repeatConsistent": sum(len({(r.get("actualStatus"), r.get("actualGrade"), r.get("errorCode"))
                                      for r in group}) == 1 for group in complete),
-        "modelGradeWhenRetained": [sum(r["modelGrade"] == r["expectedGrade"] for r in model_checked), len(model_checked)],
         "correctModelRejected": [sum(r["correctModelRejected"] for r in rejected), len(rejected)],
         "factEvidenceRecall": statistics.mean(evidence) if evidence else None,
         "dimensionRecall": {key: statistics.mean(values) for key, values in dimensions.items()},
@@ -182,11 +247,12 @@ def main():
         parser.error(f"results file not found: {args.input}")
     if args.pipeline_metrics:
         groups = defaultdict(list)
-        for line in args.input.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                row = json.loads(line)
-                if not args.model_ids or row["modelId"] in args.model_ids:
-                    groups[(row["modelId"], row.get("assessmentType"), row.get("pipeline"), row.get("partition"))].append(row)
+        with args.input.open(encoding="utf-8") as source:
+            for line in source:
+                if line.strip():
+                    row = json.loads(line)
+                    if not args.model_ids or row["modelId"] in args.model_ids:
+                        groups[configuration(row) + (row.get("assessmentType") or "",)].append(row)
         for key, rows in sorted(groups.items()):
             print(json.dumps({"group": key, **pipeline_metrics(rows)}, ensure_ascii=False))
         return
@@ -198,9 +264,9 @@ def main():
             if not line.strip():
                 continue
             row = json.loads(line)
-            model = row["modelId"]
-            if args.model_ids and model not in args.model_ids:
+            if args.model_ids and row["modelId"] not in args.model_ids:
                 continue
+            model = configuration(row)
             if model not in by_model:
                 model_order.append(model)
             by_model[model].append(row)
@@ -230,6 +296,7 @@ def main():
         ]
     for index, model in enumerate(model_order):
         rows = by_model[model]
+        label = configuration_label(model)
         groups = cluster_groups(rows)
         interval = bootstrap_weighted_accuracy(rows, 1200 + index) if grade_only else bootstrap_mean(groups, "exactMatch", 1200 + index)
         ci = f"{interval[0]:.1%}–{interval[1]:.1%}" if interval else "—"
@@ -249,13 +316,13 @@ def main():
                 for grade, (correct, total) in sorted(grade_counts.items())
             )
             lines.append(
-                f"| {model} | {len(rows)} | {sum(int(row['exactMatch']) for row in rows)}/{len(rows)} "
+                f"| {label} | {len(rows)} | {sum(int(row['exactMatch']) for row in rows)}/{len(rows)} "
                 f"({format_accuracy(accuracy(rows))}) | {format_accuracy(weighted_accuracy(rows))} | {ci} | {errors} | {lat_median} | {lat_p95} |"
             )
-            lines.append(f"\n{model} 分等级：{grade_detail}。")
+            lines.append(f"\n{label} 分等级：{grade_detail}。")
         else:
             lines.append(
-                f"| {model} | {len(rows)} | {sum(int(row['exactMatch']) for row in rows)}/{len(rows)} "
+                f"| {label} | {len(rows)} | {sum(int(row['exactMatch']) for row in rows)}/{len(rows)} "
                 f"({format_accuracy(accuracy(rows))}) | {ci} "
                 f"| {format_accuracy(subtype(lambda row: row['assessmentType'] == 'injury'))} "
                 f"| {format_accuracy(subtype(lambda row: row['assessmentType'] == 'disability'))} "
@@ -263,7 +330,8 @@ def main():
                 f"| {format_accuracy(subtype(lambda row: row['caseKind'] == 'uncertain'))} "
                 f"| {errors} | {lat_median} | {lat_p95} |"
             )
-    lines.extend(["", "## 成对模型差异", "", "正值表示后一模型更准确；差值按同一批 caseId 配对，并按 cluster bootstrap。", ""])
+    lines.extend(["", "## 成对模型差异", "", "正值表示后一模型更符合历史标签。按同一病例配对并按簇重采样。",
+                  "unknown-settings 表示未记录推理配置，无法据此确认同配置对照。配置记录由运行者提供。", ""])
     lines.append("| 对比 | 加权等级准确率差 | 95% CI | 配对样本/簇 |" if grade_only else "| 对比 | 完全一致率差 | 95% CI | 配对样本/簇 |")
     lines.append("|---|---:|---:|---:|")
     for index, left in enumerate(model_order):
@@ -271,7 +339,7 @@ def main():
             difference = paired_difference(by_model[left], by_model[right], 4200 + index)
             if difference:
                 observed, low, high, cases, clusters = difference
-                lines.append(f"| {left} → {right} | {observed:+.1%} | {low:+.1%}–{high:+.1%} | {cases}/{clusters} |")
+                lines.append(f"| {configuration_label(left)} → {configuration_label(right)} | {observed:+.1%} | {low:+.1%}–{high:+.1%} | {cases}/{clusters} |")
     args.output.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Wrote {args.output}")
 

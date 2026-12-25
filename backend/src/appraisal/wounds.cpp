@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 namespace appraisal {
 namespace {
@@ -66,7 +67,8 @@ bool excludedMeasurement(const std::string& text, int at) {
     if (!matches(before, R"((?:多[处个条]|(?:[两二三四五六七八九十百]|[2-9]\d*|1\d+)\s*[处道条])[^。;\n]*$)", 1)
              .empty() &&
         hasAny(before, {"创口", "伤口", "创痕", "裂口", "裂创", "裂伤", "瘢痕", "疤痕"}) &&
-        !matches(before, R"((?:总长度?|累计长度?|长度合计|长度累计)\s*(?:约|为|达)?\s*$)", 1).empty())
+        !matches(before, R"((?:总长度?|累计长度?|长度合计|长度累计)\s*(?:约|为|达)?\s*$)", 1).empty() &&
+        matches(before, R"((?:各(?:长|为|约)|每(?:处|道)(?:长|为|约)|均(?:长|为|约))\s*(?:约|为|达)?\s*$)", 1).empty())
         return true;
     auto local = slice16(text, std::max(0, at - 24), at + 40);
     auto cues = matches(slice16(text, std::max(0, at - 32), at + 32), lesion);
@@ -231,10 +233,12 @@ const std::string sides = "(?:双侧|两侧|左侧|右侧|左|右)";
 bool test(const std::string& text, const std::string& pattern) { return !matches(text, pattern, 1).empty(); }
 int multiplicity(const Fact& f) {
     const auto& text = f.evidence;
-    if (!test(text, lesion) || test(text, "[×xX*]|分别|各"))
+    if (!test(text, lesion) || test(text, "[×xX*]|分别") ||
+        !test(text, R"((?:各(?:长|为|约)|每(?:处|道)|均(?:长|为|约)))"))
         return 1;
     const auto counts = matches(text, woundCount, 1), measures = matches(text, amount + unit, 2);
-    if (counts.empty() || measures.size() != 1 || test(slice16(text, counts[0].end, measures[0].start), amount))
+    if (counts.empty() || measures.size() != 1 || counts[0].end > measures[0].start ||
+        test(slice16(text, counts[0].end, measures[0].start), amount))
         return 1;
     double count = valueOf(counts[0].group[1]);
     return count >= 2 && count <= 12 ? static_cast<int>(count) : 1;
@@ -245,6 +249,36 @@ std::string scalpSite(const std::string& text) {
         return {};
     const auto sites = matches(text, sides + "?(?:" + scalpSites + ")", 1);
     return sites.empty() ? std::string{} : sites.front().group[0];
+}
+
+bool overlappingSites(const std::set<std::string>& sites, const std::string& quote,
+                      const Strings& broad, const Strings& landmarks) {
+    for (const auto& first : sites) {
+        for (const auto& second : sites) {
+            if (first == second)
+                continue;
+            const bool opposite = (contains(first, "左") && contains(second, "右")) ||
+                                  (contains(first, "右") && contains(second, "左"));
+            const bool overlap = std::any_of(broad.begin(), broad.end(), [&](const auto& region) {
+                    return contains(first, region) || contains(second, region);
+                }) ||
+                std::any_of(landmarks.begin(), landmarks.end(),
+                            [&](const auto& region) { return contains(first, region) && contains(second, region); });
+            if (!overlap || opposite)
+                continue;
+            const auto a = quote.find(first), b = quote.find(second);
+            if (a == std::string::npos || b == std::string::npos)
+                return true;
+            const auto earlier = a < b ? a : b, later = a < b ? b : a;
+            const auto between = quote.substr(earlier, later - earlier);
+            if (!hasAny(between, {"另见", "另有", "另一", "分别"}))
+                return true;
+        }
+    }
+    return false;
+}
+bool overlappingScalpSites(const std::set<std::string>& sites, const std::string& quote) {
+    return overlappingSites(sites, quote, {"头皮"}, {"顶", "枕", "颞", "额"});
 }
 std::string measurementExcerpt(const std::string& text, const Fact& f) {
     const auto& quote = f.evidence;
@@ -343,7 +377,7 @@ void appendTotal(std::vector<WoundTotal>& totals, const Wounds& group, const Mat
     }
     auto quote = region == "face" ? join(quotes, "；") : trimInput(sentence.group[0]);
     totals.push_back(
-        {quote, group.front().fact->event, region, std::move(parents), std::round(value * 100) / 100, sentence.start});
+        {quote, group.front().fact->event, region, std::move(parents), value, sentence.start});
 }
 
 void scalpTotal(std::vector<WoundTotal>& out, const std::string& text, const Match& sentence, const Wounds& candidates,
@@ -371,6 +405,8 @@ void scalpTotal(std::vector<WoundTotal>& out, const std::string& text, const Mat
             ++g.second;
         }
     }
+    if (overlappingScalpSites(sites, quote))
+        return;
     bool complete =
         std::all_of(counted.begin(), counted.end(), [](const auto& g) { return g.second.first == g.second.second; });
     auto scarList =
@@ -427,6 +463,12 @@ void facialTotal(std::vector<WoundTotal>& out, const std::string& text, const Ma
             count += w.count;
         }
     }
+    std::set<std::string> sites;
+    for (const auto& wound : selected)
+        sites.insert(wound.site);
+    if (overlappingSites(sites, sentence.group[0], {"面部", "脸部"},
+                         {"颊", "额", "眉", "眼", "睑", "鼻", "唇", "颌", "颧"}))
+        return;
     if (count >= 2 && (groups.size() >= 2 || sameSite))
         appendTotal(out, selected, sentence, "face");
 }
@@ -546,12 +588,12 @@ bool woundMatchesPredicate(const Fact& fact, const Json& groups) {
                 record(m);
         if (contexts.empty())
             continue;
-        const bool supported = std::all_of(groups.begin(), groups.end(), [&](const Json& group) {
-            bool regional =
-                std::any_of(group.begin(), group.end(), [&](const Json& alias) { return test(alias, siteTerms); });
-            if (regional && fact.unit == "cross_region")
-                return false;
-            return std::any_of(contexts.begin(), contexts.end(), [&](const auto& ctx) {
+        const bool supported = std::any_of(contexts.begin(), contexts.end(), [&](const auto& ctx) {
+            return std::all_of(groups.begin(), groups.end(), [&](const Json& group) {
+                const bool regional = std::any_of(group.begin(), group.end(), [&](const Json& alias) {
+                    return test(alias, siteTerms);
+                });
+                if (regional && fact.unit == "cross_region") return false;
                 return std::any_of(group.begin(), group.end(), [&](const Json& alias) {
                     const auto& term = alias.get_ref<const std::string&>();
                     const auto& text = regional ? ctx.first : ctx.second;
@@ -569,8 +611,10 @@ bool woundMatchesPredicate(const Fact& fact, const Json& groups) {
 
 bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts) {
     std::set<std::string> sites;
+    std::set<std::string> parents;
     double sum = 0;
     for (const auto& id : total.parents) {
+        if (!parents.insert(id).second) return false;
         auto f = std::find_if(facts.begin(), facts.end(), [&](const Fact& fact) { return fact.id == id; });
         if (f == facts.end() || !f->eligible || !f->number || f->event != total.event)
             return false;
@@ -595,14 +639,17 @@ bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts)
         if (site.empty())
             return false;
         sites.insert(site);
-        sum += *f->number;
+        sum += *f->number * multiplicity(*f);
     }
     const bool separate =
         sites.size() == total.parents.size() ||
         test(total.evidence, woundCount + "|另有|另见|多处|分别|各有|两道|多道|[0-9零〇一二两三四五六七八九十百]+\\s*["
                                           "条道].{0,24}(?:瘢痕|疤痕)") ||
         test(total.evidence, "(?:" + amount + unit + "\\s*[、,]\\s*)+" + amount + unit + ".{0,8}(?:瘢痕|疤痕)");
-    return separate && std::round(sum * 100) / 100 == *total.number;
+    const double tolerance = 8 * std::numeric_limits<double>::epsilon() *
+                             std::max({1.0, std::abs(sum), std::abs(*total.number)});
+    return separate && !overlappingScalpSites(sites, total.evidence) &&
+           std::abs(sum - *total.number) <= tolerance;
 }
 
 } // namespace appraisal

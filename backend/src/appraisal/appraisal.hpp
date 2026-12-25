@@ -67,6 +67,7 @@ struct Catalog {
     std::array<FieldIndex, 2> fields;
     std::map<std::string, std::vector<size_t>> conditionFields;
     std::vector<std::string> conditionTexts;
+    std::set<std::string> literalFindings;
     std::map<std::string, std::set<size_t>> measurementAnchors;
     std::map<std::string, size_t> clauseIndices;
     const Json* findClause(const std::string& id) const;
@@ -76,6 +77,8 @@ struct Catalog {
     std::string hints(const std::vector<size_t>& candidates) const;
 };
 const Catalog& catalog(const std::string& type);
+bool literalAliasComplete(const Json& condition, const std::string& alias);
+std::optional<std::pair<std::string, std::string>> explicitInjurySite(const std::string& finding);
 const std::string& rulesVersion();
 std::set<std::string> logicFields(const Json& node);
 
@@ -98,7 +101,7 @@ struct Material {
     Material(const std::vector<Source>& sources, const std::string& date);
     bool inScope(const Passage& passage) const;
 };
-enum class FactOrigin { Parser, Model, Audit };
+enum class FactOrigin { Parser, Model };
 struct Fact {
     std::string id, field, evidence, source, event, certainty;
     Json value, refs;
@@ -115,11 +118,11 @@ struct Fact {
     bool eventFromExtraction = false;
     Strings unpositionedQuotes;
     Json attributes = Json::object();
-    Json concepts = Json::array(), auxiliary = Json::object();
     std::string injuryEntity = {};
     Json dimensions() const;
     Json json() const;
 };
+Json modelFact(const Fact& fact, const Strings& passageIds, bool exactPassage = false);
 struct Evidence {
     std::vector<Fact> facts;
     Json audit = Json::array(), conflicts = Json::array();
@@ -129,6 +132,7 @@ struct Evidence {
 void resolveSourceReferences(Evidence& evidence, const std::vector<Source>& sources);
 std::optional<Evidence> filterQuotedEvidence(const Evidence& extracted, const std::vector<Source>& sources);
 void mergeClinicalFindings(Evidence& evidence);
+const std::vector<Strings>& injuryTypeGroups();
 void linkSourceEvents(Evidence& evidence, const Material& material, const Source& source);
 struct WoundReading {
     int position, start;
@@ -149,7 +153,8 @@ OrderedJson extractedFact(const Fact& fact);
 std::string factsDigest(const Evidence& evidence);
 void finalizeEvidence(Evidence& evidence);
 std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& quote,
-                                const std::string& passageId = "");
+                                const std::string& passageId = "", std::string* failureReason = nullptr,
+                                bool functionalAbsence = false);
 std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage, const Json& predicate,
                                       const std::string& quote, double value, const std::string& parent);
 bool linkedFactForPassage(const Evidence& evidence, const std::string& factId, const std::string& passageId,
@@ -173,9 +178,14 @@ Json modelCandidates(const Catalog& standard, const Material& material, const Ev
                      const std::string& text, Strings& ids);
 Json evidenceCandidates(const Catalog& standard, const Material& material, const Evidence& evidence, Strings& ids,
                         Json* stages = nullptr, Json* deferred = nullptr);
+Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const Json& checks,
+                            const Material& material, const Evidence& evidence);
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven = false);
-bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks, const Evidence* evidence);
+bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks, const Evidence* evidence,
+                       bool globalCoverage = false, Json* validation = nullptr);
+bool gradeSelectionConsistent(const Strings& order, const std::string& selected, const Strings& validated);
+bool unresolvedGradeProposal(const Json& validation, bool emptyPrimary);
 Json exclusionScope(const Json& candidates, const Json& checks);
 
 struct Config {

@@ -1,6 +1,7 @@
 #include "appraisal.hpp"
 #include "model_contract.hpp"
 #include "httplib.h"
+#include <algorithm>
 #include <cstdlib>
 #include <condition_variable>
 #include <mutex>
@@ -173,6 +174,21 @@ void normalizeExtraction(Json& value) {
         }
     }
 }
+
+void normalizeAssessmentChecks(Json& value) {
+    auto normalizeChecks = [](Json& checks) {
+        if (!checks.is_array()) return;
+        for (auto& check : checks) {
+            const auto relation = check.value("relation", std::string{});
+            check["status"] = relation == "contradiction" ? "contradicted" :
+                (relation == "direct" || relation == "synonym" || relation == "subtype" || relation == "causal")
+                    ? "satisfied" : "unknown";
+        }
+    };
+    normalizeChecks(value["checks"]);
+    for (auto& selection : value["additionalSelections"])
+        normalizeChecks(selection["checks"]);
+}
 [[noreturn]] void timeout() {
     throw Error(504, "ANALYSIS_TIMEOUT", "评估超时，请稍后重试。");
 }
@@ -339,9 +355,6 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
         for (const char* key : {"anatomy", "injury", "magnitude", "function", "temporal", "causality"})
             dimensions["properties"][key] = str(240);
         spec["properties"]["facts"]["items"]["properties"]["dimensions"] = OrderedJson(dimensions);
-        auto& properties = spec["properties"]["facts"]["items"]["properties"];
-        properties["concepts"] = OrderedJson(array(object({{"term", str(120)}, {"related", str(120)},
-            {"relation", enumeration({"synonym", "is_a", "related"})}}), 8));
     }
     if ((stage == Stage::Reference || stage == Stage::Review) && structuredAssessment) {
         auto ids = OrderedJson::array();
@@ -361,13 +374,51 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             spec["properties"]["checks"]["maxItems"] = 256;
             auto& check = spec["properties"]["checks"]["items"];
             check["properties"].erase("index");
+            check["properties"].erase("status");
             check["properties"]["conditionId"] = OrderedJson(str(80));
             check["properties"]["passageId"] = OrderedJson(str(100));
             check["properties"]["factIds"] = OrderedJson(array(str(24), 12));
+            // Constrain references to the evidence actually supplied in this
+            // batch. Empty references remain valid for unknown conditions.
+            const auto context = user.is_string()
+                ? OrderedJson::parse(user.get_ref<const std::string&>(), nullptr, false) : user;
+            if (context.is_object()) {
+                std::set<std::string> conditions, passages, facts;
+                std::function<void(const OrderedJson&)> collect = [&](const OrderedJson& node) {
+                    if (node.contains("conditionId") && node.at("conditionId").is_string())
+                        conditions.insert(node.at("conditionId").get<std::string>());
+                    if (node.contains("children"))
+                        for (const auto& child : node.at("children")) collect(child);
+                };
+                for (const char* key : {"clauses", "exclusionCandidates"})
+                    if (context.contains(key) && context.at(key).is_array())
+                        for (const auto& clause : context.at(key))
+                            if (clause.contains("logic")) collect(clause.at("logic"));
+                for (const auto& p : context.value("sourcePassages", OrderedJson::array()))
+                    if (p.contains("passageId")) passages.insert(p.at("passageId").get<std::string>());
+                for (const auto& f : context.value("facts", OrderedJson::array()))
+                    if (f.contains("id")) facts.insert(f.at("id").get<std::string>());
+                auto enumerationFor = [](const std::set<std::string>& values, bool emptyAllowed) {
+                    OrderedJson valuesJson = OrderedJson::array();
+                    for (const auto& value : values) valuesJson.push_back(value);
+                    if (emptyAllowed) valuesJson.push_back("");
+                    return OrderedJson{{"enum", valuesJson}};
+                };
+                // One verdict per supplied condition is sufficient. A conflict
+                // belongs in the verdict, rather than repeated check objects.
+                spec["properties"]["checks"]["maxItems"] = std::min<size_t>(256, conditions.size());
+                if (!conditions.empty())
+                    check["properties"]["conditionId"] = enumerationFor(conditions, false);
+                check["properties"]["passageId"] = enumerationFor(passages, true);
+                if (facts.empty())
+                    check["properties"]["factIds"]["maxItems"] = 0;
+                else
+                    check["properties"]["factIds"]["items"] = enumerationFor(facts, false);
+            }
             check["properties"]["rationale"] = OrderedJson(str(100));
             check["properties"]["relation"] = OrderedJson(enumeration(
                 {"direct", "synonym", "subtype", "causal", "contradiction", "unknown", "missing", "conflict"}));
-            check["required"] = OrderedJson{"conditionId", "status", "quote", "passageId", "factIds",
+            check["required"] = OrderedJson{"conditionId", "quote", "passageId", "factIds",
                                             "rationale", "relation"};
         }
         spec["properties"]["reason"]["maxLength"] = 120;
@@ -462,8 +513,11 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
                 auto parsed = Json::parse(reply, nullptr, false);
                 if (stage == Stage::Extract)
                     normalizeExtraction(parsed);
-                if (!parsed.is_discarded() && conforms(parsed, spec))
+                if (!parsed.is_discarded() && conforms(parsed, spec)) {
+                    if (evidenceDriven && structuredAssessment)
+                        normalizeAssessmentChecks(parsed);
                     return parsed;
+                }
             }
         }
         if (!structuredPrompt && body.contains("choices") && body["choices"].is_array() && !body["choices"].empty()) {

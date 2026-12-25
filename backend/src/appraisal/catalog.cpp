@@ -141,13 +141,7 @@ DimensionTerms dimensionTerms(const Fact& fact) {
     return result;
 }
 
-double conditionAffinity(const Json& node, const Fact& fact, const DimensionTerms& dimensions) {
-    if (node.contains("children")) {
-        double best = 0;
-        for (const auto& child : node.at("children"))
-            best = std::max(best, conditionAffinity(child, fact, dimensions));
-        return best;
-    }
+double leafAffinity(const Json& node, const Fact& fact, const DimensionTerms& dimensions) {
     double best = 0;
     for (const char* key : {"factMatch", "predicate", "confirmedBy"}) {
         if (!node.contains(key))
@@ -199,6 +193,33 @@ double conditionAffinity(const Json& node, const Fact& fact, const DimensionTerm
     }
     return best + std::min<size_t>(matchedDimensions, 2);
 }
+
+struct RetrievalObservation {
+    const Fact* fact;
+    DimensionTerms dimensions;
+};
+
+double conditionAffinity(const Json& node, const std::vector<const RetrievalObservation*>& observations) {
+    if (!node.contains("children")) {
+        double best = 0;
+        for (const auto* observation : observations)
+            best = std::max(best, leafAffinity(node, *observation->fact, observation->dimensions) *
+                                  (observation->fact->eligible ? 1.0 : 0.6));
+        return best;
+    }
+    double best = 0, coverage = 0;
+    const auto& children = node.at("children");
+    for (const auto& child : children) {
+        const double affinity = conditionAffinity(child, observations);
+        best = std::max(best, affinity);
+        coverage += std::min(affinity / 4.0, 1.0);
+    }
+    // Each condition contributes once, even when several fields or reports
+    // describe the same finding. This score is only for retrieval.
+    if (node.value("op", "") == "all" && children.size() > 1)
+        best += 0.75 * std::max(0.0, coverage - std::min(best / 4.0, 1.0)) / double(children.size() - 1);
+    return best;
+}
 } // namespace
 
 std::set<std::string> logicFields(const Json& node) {
@@ -244,6 +265,24 @@ Catalog::Catalog(const std::string& type)
             std::function<void(const Json&)> indexGroups = [&](const Json& node) {
                 for (const char* key : {"sourceText", "conditionText"})
                     conditionTexts[i] += normalize(node.value(key, std::string{})) + "\n";
+                if (node.value("op", "") == "condition" && node.contains("factMatch")) {
+                    const auto& spec = node.at("factMatch");
+                    if (spec.value("field", "") == "clinical_finding" && spec.contains("values"))
+                        for (const auto& value : spec.at("values"))
+                            if (value.is_string() && length16(value.get<std::string>()) >= 3)
+                                literalFindings.insert(value.get<std::string>());
+                    const auto condition = node.value("conditionText", std::string{});
+                    if (length16(condition) >= 4)
+                        for (const char* key : {"values", "valueIncludes", "evidenceAliases"})
+                            if (spec.contains(key) && std::find(spec.at(key).begin(), spec.at(key).end(),
+                                Json(condition)) != spec.at(key).end())
+                                literalFindings.insert(condition);
+                    for (const char* key : {"valueIncludes", "evidenceAliases"})
+                        if (spec.contains(key))
+                            for (const auto& alias : spec.at(key))
+                                if (alias.is_string() && literalAliasComplete(node, alias.get<std::string>()))
+                                    literalFindings.insert(alias.get<std::string>());
+                }
                 if (node.contains("predicate")) {
                     const auto text = node.value("sourceText", std::string{});
                     const auto anchors = matches(text, R"(^([^,，。;；0-9]{2,24}?)(?:面积|长度|直径|深度|宽度)\s*[0-9])", 1);
@@ -296,7 +335,9 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
         scores[lexical[i]] = 2.0 / (1.0 + i);
     // Score fields within one injury. Unlinked observations stay independent
     // until their relationship has been established by the evidence layer.
-    std::map<size_t, std::map<std::string, std::map<std::string, double>>> support;
+    std::map<size_t, std::map<std::string, std::vector<const RetrievalObservation*>>> support;
+    std::vector<RetrievalObservation> observations;
+    observations.reserve(facts.size());
     std::map<std::string, std::vector<size_t>> dimensionMatches;
     std::set<size_t> strong;
     std::set<size_t> anchored;
@@ -314,7 +355,9 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
         strong.insert(i);
     }
     for (const auto& fact : facts) {
-        const auto dimensions = dimensionTerms(fact);
+        observations.push_back({&fact, dimensionTerms(fact)});
+        const auto& observation = observations.back();
+        const auto& dimensions = observation.dimensions;
         auto found = conditionFields.find(fact.field);
         std::set<size_t> candidates;
         if (found != conditionFields.end())
@@ -336,22 +379,21 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
         for (size_t rank = 0; rank < std::min<size_t>(lexical.size(), 40); ++rank)
             candidates.insert(lexical[rank]);
         for (auto i : candidates) {
-            const auto affinity = conditionAffinity(clauses[i].at("conditionLogic").at("logic"), fact, dimensions);
-            if (affinity >= 4 && fact.eligible)
-                strong.insert(i);
-            const double weight = fact.eligible ? 1.0 : 0.6;
             const auto entity = fact.injuryEntity.empty() ? "quote:" + fact.source + ":" + fact.evidence
                                                           : "injury:" + fact.injuryEntity;
-            auto& saved = support[i][entity][fact.field];
-            saved = std::max(saved, affinity * weight);
+            support[i][entity].push_back(&observation);
         }
     }
     for (const auto& [i, entities] : support) {
         double best = 0;
-        for (const auto& [entity, fields] : entities) {
-            double score = 0;
-            for (const auto& [field, affinity] : fields)
-                score += affinity;
+        for (const auto& [entity, findings] : entities) {
+            const auto& logic = clauses[i].at("conditionLogic").at("logic");
+            const double score = conditionAffinity(logic, findings);
+            std::vector<const RetrievalObservation*> eligible;
+            for (const auto* finding : findings)
+                if (finding->fact->eligible) eligible.push_back(finding);
+            if (!eligible.empty() && conditionAffinity(logic, eligible) >= 4.0)
+                strong.insert(i);
             best = std::max(best, score);
         }
         scores[i] += best;

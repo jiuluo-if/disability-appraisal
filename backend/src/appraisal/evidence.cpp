@@ -22,7 +22,7 @@ bool uncertain(const std::string& s) {
 }
 bool negative(const std::string& s) {
     return hasAny(s, {"未见", "未发现", "未显示", "未提示", "无明显", "排除", "否认", "未发生", "没有", "已否定"}) ||
-           !matches(s, R"((?:^|[,:]|提示|显示|诊断|复查|查体)无(?!既往))", 1).empty();
+           !matches(s, R"((?:^|[,:]|提示|显示|诊断|复查|查体)无(?!既往|名))", 1).empty();
 }
 bool reliable(const std::string& certainty) {
     return certainty == "observed" || certainty == "reported" || certainty == "derived";
@@ -55,6 +55,19 @@ std::string contextAt(const std::string& s, size_t start, size_t end) {
     auto right = s.find(',', end);
     left = left == std::string::npos ? 0 : left + 1;
     return s.substr(left, right == std::string::npos ? right : right - left);
+}
+
+// A quoted diagnosis may be embedded in a statement about future risk.
+// Check the words immediately following the finding so an unrelated risk
+// elsewhere in the same sentence does not erase an established diagnosis.
+bool riskQualified(const std::string& context, const std::string& finding) {
+    if (contains(finding, "风险") || contains(finding, "可能性"))
+        return true;
+    const auto at = context.find(finding);
+    if (at == std::string::npos)
+        return false;
+    const auto after = context.substr(at + finding.size());
+    return !matches(after, R"(^(?:的|发生|形成|出现|发生的|形成的|增加的|较高的|较大的){0,3}(?:风险|可能性|倾向))", 1).empty();
 }
 
 Match sourceClause(const Passage& p, const Match& observation) { return quotedClause(p.text, observation); }
@@ -174,7 +187,7 @@ Fact& add(Evidence& e, const Passage& p, const std::string& field, const Json& v
           const std::string& side = "", int measurementAt = -1, FactOrigin origin = FactOrigin::Parser) {
     auto citation = ref(p, quote, at);
     for (auto& fact : e.facts) {
-        if (origin == FactOrigin::Audit || fact.origin == FactOrigin::Audit || fact.field != field ||
+        if (fact.field != field ||
             fact.value != value || fact.evidence != quote || fact.event != p.event ||
             (fact.source == "description") != (p.source == "description") || fact.certainty != certainty ||
             fact.side != side || fact.number != number || fact.measurementAt != measurementAt)
@@ -239,7 +252,7 @@ struct Observation {
         if (historic(context))
             return;
         bool corrected = hasAny(p.text, {"仍待核实", "均待核", "数值有误", "计数有误", "结果有误"});
-        auto certainty = (uncertain(context) || corrected) ? "uncertain"
+        auto certainty = (uncertain(context) || riskQualified(context, m.group[0]) || corrected) ? "uncertain"
                          : negative(context)               ? "excluded"
                                                            : "reported";
         const bool scoped = field.rfind("scoped_", 0) == 0;
@@ -434,7 +447,7 @@ std::string ribCertainty(const std::string& context) {
     return "reported";
 }
 
-bool supportsDiagnosis(const std::string& value, const std::string& quote) {
+bool supportsDiagnosisInStatement(const std::string& value, const std::string& quote) {
     static const std::vector<Strings> sites = {{"左眼", "右眼", "双眼", "两眼", "眼球"},
                                                {"眼眶", "眶壁", "眶"},
                                                {"左鼻骨", "右鼻骨", "鼻骨", "鼻部"},
@@ -486,10 +499,32 @@ bool supportsDiagnosis(const std::string& value, const std::string& quote) {
         if (a && b != 3 && a != b)
             return false;
     }
-    for (const auto* marker :
-         {"外伤性", "骨折", "挫裂伤", "挫伤", "撕裂", "裂伤",   "裂创", "损伤",   "弱视", "屈光不正", "玻璃体积血",
-          "积血",   "血肿", "出血",   "脱位", "断裂", "青光眼", "破裂", "穿通伤", "缺损", "损害"})
-        if (hasSite && contains(value, marker) && contains(quote, marker))
+    if (!hasSite) return false;
+    bool finding = false;
+    for (const auto& group : injuryTypeGroups()) {
+        auto has = [&](const std::string& text) {
+            return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(text, term); });
+        };
+        if (!has(value)) continue;
+        if (!has(quote)) return false;
+        finding = true;
+    }
+    for (const auto* marker : {"挫裂伤", "撕裂", "裂伤", "裂创", "弱视", "屈光不正", "玻璃体积血",
+                               "积血", "血肿", "出血", "青光眼", "穿通伤", "缺损", "损害"})
+        if (contains(value, marker)) {
+            if (!contains(quote, marker)) return false;
+            finding = true;
+        }
+    if (hasAny(value, {"外伤性", "创伤性"}) && !hasAny(quote, {"外伤性", "创伤性", "外伤所致", "创伤所致"}))
+        return false;
+    return finding || (contains(value, "损伤") && contains(quote, "损伤"));
+}
+
+bool supportsDiagnosis(const std::string& value, const std::string& quote) {
+    // A site and an injury in separate coordinated statements cannot support
+    // one normalized diagnosis.
+    for (const auto& statement : matches(quote, R"((?:(?!伴有|合并|另见|另有|伴)[^,，、。;；\n])+)"))
+        if (supportsDiagnosisInStatement(value, statement.group[0]))
             return true;
     return false;
 }
@@ -655,7 +690,8 @@ void Observation::diagnoses() const {
     auto finding = [&](const Match& m, const std::string& field, const std::string& value) {
         auto pos = firstChars(p.text, m.start).size();
         auto local = contextAt(p.text, pos, pos + m.group[0].size());
-        if (historic(local) || negative(local) || uncertain(local) || (value == "昏迷" && contains(local, "无昏迷")))
+        if (historic(local) || negative(local) || uncertain(local) || riskQualified(local, m.group[0]) ||
+            (value == "昏迷" && contains(local, "无昏迷")))
             return;
         if (field == "diagnosis" || field == "imaging_finding" || field == "symptom") {
             const auto cite = quotedClause(source.text, {{m.group[0]}, p.start + m.start, p.start + m.end});
@@ -711,7 +747,7 @@ void Observation::diagnoses() const {
         std::set<std::string> affirmed;
         for (const auto& symptom : symptoms) {
             auto prefix = slice16(p.text, std::max(0, symptom.start - 80), symptom.start);
-            auto cues = matches(prefix, "无|没有|未见|否认|未诉|不伴(?:有)?|未出现");
+            auto cues = matches(prefix, "无(?!名)|没有|未见|否认|未诉|不伴(?:有)?|未出现");
             if (cues.empty() ||
                 hasAny(slice16(prefix, cues.back().end, length16(prefix)),
                        {"但", "然而", "不过", "而有", "而伴", "伴有", "出现", "另诉", "主诉", "同时有"}))
@@ -1284,31 +1320,78 @@ bool Material::inScope(const Passage& p) const {
 }
 
 std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& rawQuote,
-                                const std::string& passageId) {
+                                const std::string& passageId, std::string* failureReason, bool functionalAbsence) {
+    auto fail = [&](const char* reason) {
+        if (failureReason) *failureReason = reason;
+        return std::string{};
+    };
     const auto quote = normalize(rawQuote);
-    if (length16(quote) < 2 || length16(quote) > 240 || !material.reviewReason.empty())
-        return {};
+    const bool explicitAbsence = functionalAbsence &&
+        !matches(quote, R"((?:未见|未发现|未提示|无明显|无)(?:关节)?(?:功能障碍|功能受损|活动受限|活动障碍))", 1).empty();
+    if (functionalAbsence && !explicitAbsence)
+        return fail("functional_absence_unconfirmed");
+    if (length16(quote) < 2 || length16(quote) > 240)
+        return fail("quote_length_invalid");
+    if (!material.reviewReason.empty())
+        return fail("event_scope_unresolved");
+    if (failureReason) *failureReason = "quote_not_found";
     for (const auto& p : material.passages) {
         if (!passageId.empty() && p.id() != passageId)
             continue;
         if (!material.inScope(p) || p.priorHistoryStart >= 0 ||
-            (!material.selectedEvent.empty() && p.event != material.selectedEvent))
+            (!material.selectedEvent.empty() && p.event != material.selectedEvent)) {
+            if (failureReason) *failureReason = "quote_out_of_scope";
             continue;
+        }
         const auto pos = p.text.find(quote);
         if (pos == std::string::npos)
             continue;
         bool disputed = false;
-        for (const auto& f : evidence.facts)
-            if (f.certainty == "conflicted" && (contains(f.evidence, quote) || contains(quote, f.evidence)) &&
-                std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& r) {
+        for (const auto& f : evidence.facts) {
+            if (f.certainty != "conflicted" || !(contains(f.evidence, quote) || contains(quote, f.evidence)) ||
+                !std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& r) {
                     return r.value("passageId", std::string{}) == p.id();
                 }))
-                disputed = true;
-        if (disputed)
+                continue;
+            const bool linkedConflict = std::any_of(evidence.conflicts.begin(), evidence.conflicts.end(), [&](const Json& c) {
+                return c.contains("factIds") && std::find(c.at("factIds").begin(), c.at("factIds").end(), Json(f.id)) != c.at("factIds").end();
+            });
+            // An unlinked model conflict on a whole passage does not identify
+            // which assertion is disputed. Recheck a strictly narrower quote
+            // against every in-scope occurrence before accepting it separately.
+            if (!linkedConflict && f.evidence != quote && contains(f.evidence, quote)) {
+                bool opposing = false;
+                for (const auto& other : material.passages) {
+                    if (!material.inScope(other)) continue;
+                    // Without a linked conflict the disputed concept is unknown.
+                    // Any explicit uncertainty or negation can be a paraphrased
+                    // counterstatement, so retain review in that case.
+                    opposing |= negative(other.text) || uncertain(other.text);
+                    for (auto at = other.text.find(quote); at != std::string::npos; at = other.text.find(quote, at + quote.size())) {
+                        const auto local = contextAt(other.text, at, at + quote.size());
+                        opposing |= negative(local) || uncertain(local) || historic(local) || otherSubject(local) || restrictedScope(local);
+                    }
+                }
+                if (!opposing) continue;
+            }
+            disputed = true;
+        }
+        if (disputed) {
+            if (failureReason) *failureReason = "quote_conflicted";
             continue;
+        }
         const auto context = contextAt(p.text, pos, pos + quote.size());
-        if (historic(context) || negative(context) || uncertain(context) || otherSubject(context) || restrictedScope(context))
+        if (historic(context) || (negative(context) && !explicitAbsence) ||
+            (explicitAbsence && hasAny(context, {"并非", "不能说", "不能排除", "不排除", "无法排除",
+                                                 "未见无", "未发现无", "未提示无", "不能认为无"})) ||
+            uncertain(context) || riskQualified(context, quote) ||
+            otherSubject(context) || restrictedScope(context)) {
+            if (failureReason)
+                *failureReason = historic(context) ? "quote_historical" : negative(context) ? "quote_negative" :
+                    (uncertain(context) || riskQualified(context, quote)) ? "quote_uncertain" :
+                    otherSubject(context) ? "quote_other_subject" : "quote_out_of_scope";
             continue;
+        }
         const Fact* existing = nullptr;
         std::set<std::string> entities;
         std::set<std::string> containedEntities;
@@ -1331,7 +1414,7 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
                 containedEntities.insert(fact.injuryEntity);
                 appendUnique(parents, fact.id);
             }
-            if (fact.evidence == quote) {
+            if (fact.evidence == quote && (!explicitAbsence || fact.field == "functional_absence")) {
                 if (!fact.injuryEntity.empty())
                     entities.insert(fact.injuryEntity);
                 if (!existing || (!fact.injuryEntity.empty() && existing->injuryEntity.empty()))
@@ -1340,21 +1423,25 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         }
         entities.insert(containedEntities.begin(), containedEntities.end());
         if (entities.size() > 1)
-            return {};
+            return fail("quote_multiple_injuries");
         if (existing)
             return existing->id;
-        if (evidence.facts.size() >= 200)
+        if (evidence.facts.size() >= 200) {
+            if (failureReason) *failureReason = "fact_limit";
             continue;
+        }
         if (containedEntities.size() != 1)
             parents.clear();
-        auto& fact = add(evidence, p, "clinical_finding", quote, quote, "reported",
+        auto& fact = add(evidence, p, explicitAbsence ? "functional_absence" : "clinical_finding", quote, quote, "reported",
                          length16(p.text.substr(0, pos)), {}, {}, {}, -1, FactOrigin::Model);
         fact.parents = std::move(parents);
         // A longer quote may contain an already identified injury. Preserve
         // that link only within one statement and when the entity is unique.
         if (containedEntities.size() == 1 && !hasAny(quote, {"。", "；", ";", "另见", "另有", "分别"}))
             fact.injuryEntity = *containedEntities.begin();
-        return fact.eligible ? fact.id : std::string{};
+        if (!fact.eligible)
+            return fail("quote_not_grade_eligible");
+        return fact.id;
     }
     return {};
 }
@@ -1387,28 +1474,9 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
     std::map<std::string, const Source*> bySource;
     for (const auto& source : sources)
         bySource.emplace(source.id, &source);
-    // Recover literal clinical findings omitted by extraction using the local standard's explicit leaves.
-    // Only source wording is recorded. Qualifiers and event scope remain subject to verification.
-    std::set<std::string> literalFindings;
-    if (literalCatalog) {
-        std::function<void(const Json&)> collect = [&](const Json& node) {
-            if (node.value("op", "") == "condition" && node.contains("factMatch")) {
-                const auto& spec = node.at("factMatch");
-                if (spec.value("field", "") == "clinical_finding" && spec.contains("values"))
-                    for (const auto& value : spec.at("values"))
-                        if (value.is_string() && length16(value.get<std::string>()) >= 3)
-                            literalFindings.insert(value.get<std::string>());
-            }
-            if (node.contains("children"))
-                for (const auto& child : node.at("children"))
-                    collect(child);
-        };
-        for (const auto& clause : literalCatalog->document.at("clauses")) {
-            const auto& logic = clause.at("conditionLogic");
-            if (logic.at("annotation") == "explicit")
-                collect(logic.at("logic"));
-        }
-    }
+    // The catalog indexes complete literal findings once at load time.
+    const std::set<std::string> noLiterals;
+    const auto& literalFindings = literalCatalog ? literalCatalog->literalFindings : noLiterals;
     for (const auto& p : material.passages) {
         const auto& source = *bySource.at(p.source);
         Observation observation{p, out, source};
@@ -1416,8 +1484,22 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
             observation.ribs();
             continue;
         }
-        if (!literalFindings.empty() && p.priorHistoryStart < 0 && !restrictedScope(p.text))
-            for (const auto& term : literalFindings) {
+        if (!literalFindings.empty() && p.priorHistoryStart < 0 && !restrictedScope(p.text)) {
+            // Probe only terms beginning at a character in this passage.
+            // Preserve catalog order when recording the matches.
+            std::set<std::string> present;
+            for (size_t pos = 0; pos < p.text.size();) {
+                size_t end = pos + 1;
+                while (end < p.text.size() && (static_cast<unsigned char>(p.text[end]) & 0xc0) == 0x80)
+                    ++end;
+                const auto prefix = p.text.substr(pos, end - pos);
+                for (auto it = literalFindings.lower_bound(prefix);
+                     it != literalFindings.end() && it->compare(0, prefix.size(), prefix) == 0; ++it)
+                    if (p.text.compare(pos, it->size(), *it) == 0)
+                        present.insert(*it);
+                pos = end;
+            }
+            for (const auto& term : present) {
                 for (auto pos = p.text.find(term); pos != std::string::npos; pos = p.text.find(term, pos + term.size())) {
                     const auto context = contextAt(p.text, pos, pos + term.size());
                     if (historic(context) || negative(context) || uncertain(context) || otherSubject(context))
@@ -1425,10 +1507,11 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                     const auto start = p.text.rfind(context, pos);
                     if (start != std::string::npos &&
                         matches(p.text.substr(start, pos - start),
-                                R"((?:无|非|未见|未发现|否认|排除|不伴|不支持)(?:明显|明确|相关|任何|确切|证据|提示|发现|见|有){0,3}$)", 1).empty())
+                                R"((?:无(?!名)|非|未见|未发现|否认|排除|不伴|不支持)(?:明显|明确|相关|任何|确切|证据|提示|发现|见|有){0,3}$)", 1).empty())
                         add(out, p, "clinical_finding", term, context, "reported", length16(p.text.substr(0, start)));
                 }
             }
+        }
         if (length16(p.text) <= 1000 && !restrictedScope(p.text) &&
             !hasAny(p.text, {"另一次", "另一起", "不同次", "再次受伤"}) &&
             matches(p.text,
@@ -1490,7 +1573,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
             bool ownedField = field.rfind("scoped_", 0) == 0 || field == "measurement";
             Strings ids;
             std::string reason = "evidence_not_found";
-            const Passage* fallbackSource = nullptr;
             bool invalidEvidence = false;
             // Passages omit the final full stop. Keep the submitted quotation in the audit and the source link.
             while (quote.size() >= 3 && quote.compare(quote.size() - 3, 3, "。") == 0)
@@ -1512,7 +1594,7 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                             slice16(sourceText, quoteAt, quoteAt + length16(fullQuote)) != fullQuote)
                             continue;
                         auto context = contextAt(p.text, pos, pos + quote.size());
-                        if (!p.current || historic(context)) {
+                        if (!p.current || historic(context) || otherSubject(context) || restrictedScope(context)) {
                             reason = "out_of_scope";
                             continue;
                         }
@@ -1523,6 +1605,15 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                             state = "excluded";
                         else if (certainty == "excluded")
                             state = "uncertain";
+                        else if (certainty == "unknown" && raw["value"].is_string() &&
+                                 !normalize(raw["value"].get<std::string>()).empty() &&
+                                 contains(quote, normalize(raw["value"].get<std::string>())) &&
+                                 !otherSubject(context) && !restrictedScope(context) &&
+                                 matches(context, R"((?:若|假如|如有|拟|计划|建议|待|非))", 1).empty()) {
+                            // The source explicitly reports the literal value.
+                            // Preserve the model's uncertainty separately.
+                            state = "reported";
+                        }
                         static const std::set<std::string> clinicalFields = {"clinical_finding",
                                                                              "diagnosis",
                                                                              "treatment",
@@ -1574,8 +1665,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                             if (!supportsDiagnosis(normalize(value), cite.group[0])) {
                                 invalidEvidence = true;
                                 reason = "canonicalization_rejected";
-                                if (!fallbackSource)
-                                    fallbackSource = &p;
                                 continue;
                             }
                         } else if (!contains(quote, normalize(value)) && field != "diagnosis" &&
@@ -1598,6 +1687,8 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                         }
                         const auto before = out.facts.size();
                         auto& fact = add(out, linked, name, value, excerpt, state, at);
+                        if (certainty == "unknown" && state == "reported")
+                            fact.assertedCertainty = certainty;
                         if (raw.contains("dimensions") && raw["dimensions"].is_object()) {
                             static const std::set<std::string> dimensions = {
                                 "anatomy", "injury", "magnitude", "function", "temporal", "causality"};
@@ -1608,31 +1699,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                                         fact.attributes[item.key()] = text;
                                 }
                         }
-                        if (raw.contains("auxiliary") && raw["auxiliary"].is_object()) {
-                            static const std::set<std::string> keys = {"subject", "examination", "treatment", "documentType"};
-                            for (const auto& item : raw["auxiliary"].items())
-                                if (keys.count(item.key()) && item.value().is_string()) {
-                                    auto text = normalize(item.value().get<std::string>());
-                                    if (!text.empty() && contains(fact.evidence, text))
-                                        fact.auxiliary[item.key()] = text;
-                                }
-                        }
-                        if (raw.contains("concepts") && raw["concepts"].is_array())
-                            for (const auto& linkConcept : raw["concepts"]) {
-                                if (!linkConcept.is_object() || !linkConcept.contains("term") || !linkConcept["term"].is_string() ||
-                                    !linkConcept.contains("related") || !linkConcept["related"].is_string() ||
-                                    !linkConcept.contains("relation") || !linkConcept["relation"].is_string())
-                                    continue;
-                                const auto term = normalize(linkConcept["term"].get<std::string>());
-                                const auto related = normalize(linkConcept["related"].get<std::string>());
-                                const auto relation = linkConcept["relation"].get<std::string>();
-                                if (!term.empty() && !related.empty() && contains(fact.evidence, term) &&
-                                    (relation == "synonym" || relation == "is_a" || relation == "related")) {
-                                    Json link = {{"term", term}, {"related", related}, {"relation", relation}};
-                                    if (std::find(fact.concepts.begin(), fact.concepts.end(), link) == fact.concepts.end())
-                                        fact.concepts.push_back(link);
-                                }
-                            }
                         if (out.facts.size() > before) {
                             fact.origin = FactOrigin::Model;
                             fact.eventFromExtraction = !p.event.empty() && p.event.front() != 'U';
@@ -1648,20 +1714,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                                     appendUnique(ids, item.id);
                     }
                 }
-            if (ids.empty() && fallbackSource && reliable(certainty) && out.facts.size() < 200 &&
-                raw["value"].is_string() && !trimInput(raw["value"]).empty() &&
-                matches(
-                    raw["value"].get<std::string>() + fullQuote,
-                    R"(未(?:见|发现|出现|提示|查见|检查出|诉|提及|记录|记载|描述|说明)|没有|不存在|否认|阴性|排除|不(?:伴|存在|是|属于)|并非|无)",
-                    1)
-                    .empty()) {
-                auto linked = *fallbackSource;
-                const auto at = length16(
-                    bySource.at(linked.source)->text.substr(0, bySource.at(linked.source)->text.find(fullQuote)));
-                auto& fallback = add(out, linked, "clinical_finding", raw["value"], proposedQuote, certainty,
-                                     at - linked.start, {}, {}, {}, -1, FactOrigin::Audit);
-                ids.push_back(fallback.id);
-            }
             bool eligible = std::any_of(out.facts.begin(), out.facts.end(), [&](const Fact& f) {
                 return f.eligible && std::find(ids.begin(), ids.end(), f.id) != ids.end();
             });
@@ -1711,10 +1763,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
             appendUnique(out.warnings, "模型提示复核，未提供可关联的矛盾事实。");
     }
     resolveSourceReferences(out, sources);
-    const auto firstAudit = std::stable_partition(out.facts.begin(), out.facts.end(),
-                                                  [](const Fact& f) { return f.origin != FactOrigin::Audit; });
-    std::vector<Fact> auditFacts(std::make_move_iterator(firstAudit), std::make_move_iterator(out.facts.end()));
-    out.facts.erase(firstAudit, out.facts.end());
     for (const auto& source : sources)
         linkSourceEvents(out, material, source);
     if (!material.selectedEvent.empty()) {
@@ -1740,8 +1788,6 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
             }
     }
     mergeClinicalFindings(out);
-    out.facts.insert(out.facts.end(), std::make_move_iterator(auditFacts.begin()),
-                     std::make_move_iterator(auditFacts.end()));
     finalizeEvidence(out);
     return out;
 }

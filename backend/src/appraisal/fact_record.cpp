@@ -159,6 +159,50 @@ Json Fact::dimensions() const {
     return result;
 }
 
+Json modelFact(const Fact& fact, const Strings& passageIds, bool exactPassage) {
+    Json result = {{"id", fact.id}, {"field", fact.field}};
+    if (passageIds.empty())
+        result["evidence"] = fact.evidence;
+    else
+        result["passageIds"] = passageIds;
+    if (!fact.injuryEntity.empty())
+        result["injuryId"] = fact.injuryEntity;
+
+    auto dimensions = fact.dimensions();
+    dimensions.erase("provenance");
+    if (dimensions.at("assertion") != "reported")
+        result["assertion"] = dimensions.at("assertion");
+    dimensions.erase("assertion");
+    auto moveAttribute = [&](const char* group, const char* key, const char* target) {
+        if (!dimensions.contains(group) || !dimensions.at(group).is_object() ||
+            !dimensions.at(group).contains(key))
+            return;
+        const auto value = dimensions.at(group).at(key);
+        if (result.contains(target) && result.at(target) != value)
+            return;
+        if (!(std::string(key) == "finding" && value == fact.evidence && result.contains("evidence")))
+            result[target] = value;
+        dimensions[group].erase(key);
+        if (dimensions.at(group).empty())
+            dimensions.erase(group);
+    };
+    moveAttribute("anatomy", "site", "site");
+    moveAttribute("anatomy", "side", "side");
+    moveAttribute("injury", "finding", "finding");
+    moveAttribute("function", "finding", "finding");
+    moveAttribute("magnitude", "value", "number");
+    moveAttribute("magnitude", "unit", "unit");
+    moveAttribute("temporal", "eventId", "eventId");
+    moveAttribute("temporal", "record", "record");
+    // A whole-passage quotation is already present in sourcePassages.
+    // Keep narrower quotations when the passage contains other findings.
+    if (!passageIds.empty() && !exactPassage && (!result.contains("finding") || result.at("finding") != fact.evidence))
+        result["quote"] = fact.evidence;
+    if (!dimensions.empty())
+        result["attributes"] = std::move(dimensions);
+    return result;
+}
+
 Json Fact::json() const {
     bool image = source != "description";
     // For a scoped field the public fact attests to the quotation. Its clinical polarity is evaluated by the rule.
@@ -184,10 +228,6 @@ Json Fact::json() const {
         result["sourceFactIds"] = sourceFactIds;
     if (!assertedCertainty.empty())
         result["assertedCertainty"] = assertedCertainty;
-    if (!auxiliary.empty())
-        result["auxiliary"] = auxiliary;
-    if (!concepts.empty())
-        result["retrievalConcepts"] = concepts;
     return result;
 }
 
@@ -239,23 +279,6 @@ OrderedJson extractedFact(const Fact& fact) {
                 entry["positionsComplete"] = ref.at("positionsComplete").get<bool>();
         }
         refs.push_back(std::move(entry));
-    }
-    if (fact.origin == FactOrigin::Audit) {
-        Ordered record = {{"id", fact.id},
-                          {"field", fact.field},
-                          {"value", snapshotValue(fact.value)},
-                          {"certainty", fact.certainty},
-                          {"source", fields["source"]},
-                          {"evidence", fact.evidence},
-                          {"verification", "quoted"},
-                          {"sourceRefs", std::move(refs)}};
-        if (!fact.event.empty())
-            record["eventId"] = fact.event;
-        if (!fact.injuryEntity.empty())
-            record["injuryId"] = fact.injuryEntity;
-        record["finding"] = fields["finding"];
-        record["sourceFactIds"] = fact.sourceFactIds;
-        return record;
     }
     // Proposed and parser-generated records are constructed in a different order in the extraction contract.
     if (fact.origin == FactOrigin::Model)
@@ -328,9 +351,6 @@ void finalizeEvidence(Evidence& out) {
     UErrorCode status = U_ZERO_ERROR;
     std::unique_ptr<icu::Collator> order(icu::Collator::createInstance(icu::Locale::getEnglish(), status));
     std::stable_sort(facts.begin(), facts.end(), [&](const Fact& a, const Fact& b) {
-        // The audit can retain a quoted model proposal after the normalizer assigns its fact IDs.
-        if (a.origin == FactOrigin::Audit || b.origin == FactOrigin::Audit)
-            return a.origin != FactOrigin::Audit;
         if (U_FAILURE(status) || !order)
             return keys.at(a.id) < keys.at(b.id);
         return order->compareUTF8(keys.at(a.id), keys.at(b.id), status) == UCOL_LESS;
