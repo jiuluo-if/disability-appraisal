@@ -1641,6 +1641,23 @@ int main(int argc, char** argv) {
             std::cerr << "A partially supported injury must remain in exclusion scope\n";
             ++failures;
         }
+        candidates[1]["logic"] = {{"op", "any"}, {"children", Json::array({
+            Json{{"conditionId", "B:0"}, {"locked", true}, {"state", "satisfied"}, {"factIds", Json::array({"F1"})}},
+            Json{{"op", "all"}, {"children", Json::array({
+                Json{{"conditionId", "B:1"}, {"locked", true}, {"state", "satisfied"}, {"factIds", Json::array({"F2"})}},
+                Json{{"conditionId", "B:2"}, {"locked", false}, {"state", "semantic_pending"}}
+            })}}
+        })}};
+        if (exclusionScope(candidates, checks, &evidence).size() != 2) {
+            std::cerr << "Medical support on an incomplete alternative cannot prove another path\n";
+            ++failures;
+        }
+        auto& last = candidates[1]["logic"]["children"][1]["children"][1];
+        last["locked"] = true; last["state"] = "satisfied"; last["factIds"] = Json::array({"F2"});
+        if (!exclusionScope(candidates, checks, &evidence).empty()) {
+            std::cerr << "A complete medical alternative must prevent exclusion\n";
+            ++failures;
+        }
     }
     {
         std::vector<Source> sources{{"description", normalize("本次右膝活动正常。")}};

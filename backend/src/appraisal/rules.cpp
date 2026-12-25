@@ -2129,15 +2129,28 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
         return scoped;
     std::map<std::string, size_t> owners;
     std::set<size_t> selected;
-    std::function<bool(const Json&)> proven = [&](const Json& node) {
+    // Track completeness and medical support on the same proof path.
+    using ProofState = std::pair<bool, bool>;
+    std::function<ProofState(const Json&)> proven = [&](const Json& node) -> ProofState {
         if (node.contains("children")) {
             const auto& children = node.at("children");
-            auto test = [&](const Json& child) { return proven(child); };
-            return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), test)
-                                          : !children.empty() && std::all_of(children.begin(), children.end(), test);
+            const bool any = node.at("op") == "any";
+            bool complete = !any && !children.empty(), medical = false;
+            for (const auto& child : children) {
+                const auto [childComplete, childMedical] = proven(child);
+                complete = any ? complete || childComplete : complete && childComplete;
+                medical |= childMedical;
+            }
+            return {complete, complete && medical};
         }
-        return node.value("locked", false) && node.value("state", "") == "satisfied" &&
-               node.contains("factIds") && !node.at("factIds").empty();
+        const bool complete = node.value("locked", false) && node.value("state", "") == "satisfied" &&
+                              node.contains("factIds") && !node.at("factIds").empty();
+        if (!complete) return {false, false};
+        if (!evidence) return {true, true};
+        for (const auto& id : node.at("factIds"))
+            for (const auto& fact : evidence->facts)
+                if (fact.id == id && medicalFact(fact)) return {true, true};
+        return {true, false};
     };
     std::function<bool(const Json&)> supported = [&](const Json& node) {
         if (node.contains("children"))
@@ -2155,7 +2168,7 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
         const auto& logic = candidates[i].at("logic");
         // Age and event dates can satisfy many unrelated clauses. They do not
         // establish an injury that must be excluded from the negative result.
-        if (proven(logic) && supported(logic))
+        if (proven(logic).second)
             return scoped;
         // A partially supported alternative remains relevant even if the model
         // omitted it from its proposed exclusions.
