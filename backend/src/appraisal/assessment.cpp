@@ -1628,6 +1628,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& proposal : proposals) {
                     const auto& ref = proposal.decision.refs.front();
                     const auto clauseId = ref.at("id").get<std::string>();
+                    std::map<std::string, const Fact*> factsById;
+                    for (const auto& fact : proposal.evidence.facts)
+                        factsById.emplace(fact.id, &fact);
                     appendUnique(ids, clauseId);
                     appendUnique(grades, proposal.decision.grade.get<std::string>());
                     Json paths = Json::array({ref.at("conditions")});
@@ -1639,54 +1642,56 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         Strings quotes;
                         OrderedJson measurements = OrderedJson::array();
                         const auto requirement = condition.value("verifiedRequirement", Json::object());
-                        for (const auto& fid : condition.at("factIds"))
-                            for (const auto& fact : proposal.evidence.facts)
-                                if (fact.id == fid) {
-                                    auto key = std::make_tuple(fact.source, fact.event, fact.injuryEntity, fact.evidence);
-                                    auto [entry, inserted] = evidenceIds.emplace(key, "Q" + std::to_string(evidenceIds.size() + 1));
-                                    if (inserted) {
-                                        OrderedJson item = {{"id", entry->second}, {"quote", fact.evidence},
-                                            {"sourceId", fact.source}, {"eventId", fact.event}, {"injuryId", fact.injuryEntity}};
-                                        OrderedJson locations = OrderedJson::array();
-                                        for (const auto& passage : material.passages) {
-                                            if (fact.evidence.empty() || !material.inScope(passage) || passage.source != fact.source ||
-                                                (!fact.event.empty() && !passage.event.empty() && fact.event != passage.event) ||
-                                                passage.text == fact.evidence || !contains(passage.text, fact.evidence)) continue;
-                                            locations.push_back(passage.id());
-                                            if (includedPassages.insert(passage.id()).second)
-                                                proofPassages.push_back({{"passageId", passage.id()}, {"sourceId", passage.source},
-                                                    {"eventId", passage.event}, {"text", passage.text}});
-                                        }
-                                        if (fact.field == "joint_function_loss_percent" && fact.attributes.contains("anatomy")) {
-                                            item["anatomy"] = fact.attributes.at("anatomy");
-                                            for (const auto& ref : fact.refs) {
-                                                const auto pid = ref.value("passageId", std::string{});
-                                                const auto quote = ref.value("evidence", std::string{});
-                                                if (quote.empty() || quote == fact.evidence) continue;
-                                                for (const auto& passage : material.passages)
-                                                    if (passage.id() == pid && material.inScope(passage) && contains(passage.text, quote)) {
-                                                        item["scopeReferences"].push_back({{"passageId", pid}, {"quote", quote}});
-                                                        if (includedPassages.insert(pid).second)
-                                                            proofPassages.push_back({{"passageId", pid}, {"sourceId", passage.source},
-                                                                {"eventId", passage.event}, {"text", passage.text}});
-                                                    }
-                                            }
-                                        }
-                                        if (!locations.empty()) item["passageIds"] = std::move(locations);
-                                        comparisonEvidence.push_back(std::move(item));
+                        for (const auto& fid : condition.at("factIds")) {
+                            const auto foundFact = factsById.find(fid.get<std::string>());
+                            if (foundFact != factsById.end()) {
+                                const auto& fact = *foundFact->second;
+                                auto key = std::make_tuple(fact.source, fact.event, fact.injuryEntity, fact.evidence);
+                                auto [entry, inserted] = evidenceIds.emplace(key, "Q" + std::to_string(evidenceIds.size() + 1));
+                                if (inserted) {
+                                    OrderedJson item = {{"id", entry->second}, {"quote", fact.evidence},
+                                        {"sourceId", fact.source}, {"eventId", fact.event}, {"injuryId", fact.injuryEntity}};
+                                    OrderedJson locations = OrderedJson::array();
+                                    for (const auto& passage : material.passages) {
+                                        if (fact.evidence.empty() || !material.inScope(passage) || passage.source != fact.source ||
+                                            (!fact.event.empty() && !passage.event.empty() && fact.event != passage.event) ||
+                                            passage.text == fact.evidence || !contains(passage.text, fact.evidence)) continue;
+                                        locations.push_back(passage.id());
+                                        if (includedPassages.insert(passage.id()).second)
+                                            proofPassages.push_back({{"passageId", passage.id()}, {"sourceId", passage.source},
+                                                {"eventId", passage.event}, {"text", passage.text}});
                                     }
-                                    appendUnique(quotes, entry->second);
-                                    if (fact.number) {
-                                        OrderedJson measurement = {{"evidenceId", entry->second}, {"field", fact.field},
-                                            {"value", *fact.number}, {"unit", fact.unit}};
-                                        if (!requirement.empty() && fact.field == "fractured_rib_count" &&
-                                            requirement.value("field", "") == "fracture_site_count" &&
-                                            requirement.value("operator", "") == "gte")
-                                            measurement["verifiedMinimum"] = {{"field", "fracture_site_count"},
-                                                {"value", *fact.number}, {"unit", "处"}};
-                                        measurements.push_back(std::move(measurement));
+                                    if (fact.field == "joint_function_loss_percent" && fact.attributes.contains("anatomy")) {
+                                        item["anatomy"] = fact.attributes.at("anatomy");
+                                        for (const auto& ref : fact.refs) {
+                                            const auto pid = ref.value("passageId", std::string{});
+                                            const auto quote = ref.value("evidence", std::string{});
+                                            if (quote.empty() || quote == fact.evidence) continue;
+                                            for (const auto& passage : material.passages)
+                                                if (passage.id() == pid && material.inScope(passage) && contains(passage.text, quote)) {
+                                                    item["scopeReferences"].push_back({{"passageId", pid}, {"quote", quote}});
+                                                    if (includedPassages.insert(pid).second)
+                                                        proofPassages.push_back({{"passageId", pid}, {"sourceId", passage.source},
+                                                            {"eventId", passage.event}, {"text", passage.text}});
+                                                }
+                                        }
                                     }
+                                    if (!locations.empty()) item["passageIds"] = std::move(locations);
+                                    comparisonEvidence.push_back(std::move(item));
                                 }
+                                appendUnique(quotes, entry->second);
+                                if (fact.number) {
+                                    OrderedJson measurement = {{"evidenceId", entry->second}, {"field", fact.field},
+                                        {"value", *fact.number}, {"unit", fact.unit}};
+                                    if (!requirement.empty() && fact.field == "fractured_rib_count" &&
+                                        requirement.value("field", "") == "fracture_site_count" &&
+                                        requirement.value("operator", "") == "gte")
+                                        measurement["verifiedMinimum"] = {{"field", "fracture_site_count"},
+                                            {"value", *fact.number}, {"unit", "处"}};
+                                    measurements.push_back(std::move(measurement));
+                                }
+                            }
+                        }
                         OrderedJson verified = {{"condition", condition.at("condition")}, {"state", "satisfied"},
                                                 {"evidenceIds", quotes}};
                         if (!requirement.empty()) verified["requirement"] = OrderedJson(requirement);
