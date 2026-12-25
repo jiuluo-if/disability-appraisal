@@ -71,7 +71,26 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if nonunion == "negative_review":
+                    if nonunion == "partial_proof":
+                        clause = clauses.get("5.9.2.c")
+                        if clause:
+                            nodes = [n for n in leaves(clause["logic"]) if "conditionId" in n]
+                            requests = context.get("reviewRequests", [])
+                            reviewing = any(r["clauseId"] == "5.9.2.c" for r in requests)
+                            partial_quote = "右正中神经肘上段损伤遗留右手肌瘫(肌力2级)"
+                            passage = next(p for p in context["sourcePassages"] if partial_quote in p["text"])
+                            node = next(n for n in nodes if ("正中神经" if not reviewing else "肌瘫") in n.get("text", ""))
+                            if reviewing:
+                                request = next(r for r in requests if r["clauseId"] == "5.9.2.c")
+                                if not request.get("verifiedChecks"):
+                                    raise AssertionError("复核请求须携带已核验条件")
+                                steps.append("partial_review")
+                            else:
+                                steps.append("partial_initial")
+                            output.update(status="grade" if reviewing else "review", clauseId="5.9.2.c", checks=[{
+                                "conditionId": node["conditionId"], "quote": partial_quote, "passageId": passage["passageId"],
+                                "factIds": [], "relation": "synonym", "rationale": "核对临床损伤及肌力记录"}])
+                    elif nonunion == "negative_review":
                         if "exclusionCandidates" in context:
                             steps.append("global_negative")
                         elif "5.9.2.l" in clauses:
@@ -202,7 +221,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.fail("鉴定服务启动失败")
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
-            if nonunion is True:
+            if nonunion == "partial_proof":
+                description = "右正中神经肘上段损伤遗留右手肌瘫（肌力2级）。"
+            elif nonunion is True:
                 description += "右股骨骨折不愈合。"
             elif nonunion in ("excluded", "negative_review"):
                 description += "未见右股骨骨折不愈合。未见右股骨骨折假关节。未见右股骨骨折慢性骨髓炎。"
@@ -240,6 +261,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                 return result
             if nonunion == "negative_review":
                 self.assertIn("global_negative", steps)
+                return result
+            if nonunion == "partial_proof":
+                self.assertIn("partial_review", steps, (steps, result["status"]))
                 return result
             if nonunion is False:
                 self.assertNotIn("global", steps)
@@ -304,6 +328,13 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_global_comparison_reuses_verified_rib_count(self):
         self.run_case(True, ribs=True)
+
+    def test_review_reuses_verified_semantic_condition(self):
+        result = self.run_case("partial_proof")
+        self.assertEqual(result["status"], "preliminary", [
+            (b.get("modelClauseId"), b.get("validation")) for b in
+            result["retrievalDiagnostics"].get("inputBatches", []) if b.get("modelClauseId") == "5.9.2.c"])
+        self.assertEqual(result["grade"], "重伤二级")
 
 
 

@@ -17,6 +17,7 @@ constexpr char imagePrompt[] =
 const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
     return reviewBatch ? "集中复核reviewRequests中的候选，优先解决validation指出的未成立条件。"
                     "priorChecks是待核实的旧提议，须重新对照sourcePassages。"
+                    "verifiedChecks为已核验条件，无需重复输出；保留与其明确冲突的原文。"
                     "逐一处理本批请求。可成立时必须给出未解决条件的原文定位，无法成立时保留未知或明确反证。"
                     "单个已核实事实可用factId定位，quote和passageId可留空由程序回查。"
                     "依据原文核对医学语义和数值，选择全部必要条件成立的最高适用等级。"
@@ -549,6 +550,37 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool reviewOnly;
         };
         std::map<std::string, PendingCandidate> pendingCandidates;
+        // Keep only independently validated semantic checks. The evidence
+        // produced during a failed proposal lives in a trial copy, so carry
+        // its source checks forward and validate them again in the next trial.
+        std::map<std::string, Json> supportedChecks;
+        auto rememberChecks = [&](const std::string& id, const Json& checks, const Decision& result) {
+            const auto trace = result.diagnostics.value("conditionValidation", Json::array());
+            for (const auto& item : trace) {
+                const auto reason = item.value("reason", std::string{});
+                if (reason != "semantic_supported" && reason != "measurement_verified") continue;
+                const auto cid = item.value("conditionId", std::string{});
+                for (const auto& check : checks)
+                    if (check.value("conditionId", std::string{}) == cid &&
+                        check.value("status", std::string{}) == "satisfied") {
+                        auto& saved = supportedChecks[id];
+                        if (!saved.is_object()) saved = Json::object();
+                        saved[cid] = check;
+                    }
+            }
+        };
+        auto restoreChecks = [&](const std::string& id, Json checks) {
+            const auto saved = supportedChecks.find(id);
+            if (saved == supportedChecks.end()) return checks;
+            for (const auto& [cid, check] : saved->second.items()) {
+                auto current = std::find_if(checks.begin(), checks.end(), [&](const Json& item) {
+                    return item.value("conditionId", std::string{}) == cid;
+                });
+                if (current == checks.end()) checks.push_back(check);
+                else if (current->value("status", std::string{}) == "unknown") *current = check;
+            }
+            return checks;
+        };
         auto hasPotential = [&](const std::string& id) {
             const auto found = pendingCandidates.find(id);
             return found != pendingCandidates.end() && !found->second.reviewOnly;
@@ -998,6 +1030,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     }
                 }
                 reviewRequests[id] = {{"clauseId", id}, {"validation", pendingValidation}, {"priorChecks", prior}};
+                if (auto saved = supportedChecks.find(id); saved != supportedChecks.end())
+                    reviewRequests[id]["verifiedChecks"] = saved->second;
                 reviewOrigins[id] = inputBatches.size() - 1;
             };
             auto rememberPotential = [&](const std::string& id, const Json& validation, const Json& checks,
@@ -1042,8 +1076,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 const auto checks = unresolvedChecks(selected.get<std::string>(), answer.at("checks"));
                 Decision confirmed;
                 gradingCitationsInInput = citationsValid(checks);
-                if (gradingCitationsInInput)
-                    confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), checks, evidenceDriven);
+                if (gradingCitationsInInput) {
+                    const auto restored = restoreChecks(selected.get<std::string>(), checks);
+                    confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), restored, evidenceDriven);
+                    rememberChecks(selected.get<std::string>(), restored, confirmed);
+                }
                 if (evidenceDriven) {
                     conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
                     conditionRebindings = confirmed.diagnostics.value("conditionRebindings", Json::array());
@@ -1078,7 +1115,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     const auto checks = unresolvedChecks(id, answer.at("checks"));
                     gradingCitationsInInput = citationsValid(checks);
                     if (gradingCitationsInInput && !checks.empty()) {
-                        auto reviewed = confirmModelClause(standard, material, trialEvidence, id, checks, true);
+                        const auto restored = restoreChecks(id, checks);
+                        auto reviewed = confirmModelClause(standard, material, trialEvidence, id, restored, true);
+                        rememberChecks(id, restored, reviewed);
                         conditionValidation = reviewed.diagnostics.value("conditionValidation", Json::array());
                         rememberPotential(id, conditionValidation, checks);
                     }
@@ -1245,7 +1284,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                                                 {"reason", "citation_outside_input"}}}));
                             continue;
                         }
-                        auto independent = confirmModelClause(standard, material, extraEvidence, id, checks, true);
+                        const auto restored = restoreChecks(id, checks);
+                        auto independent = confirmModelClause(standard, material, extraEvidence, id, restored, true);
+                        rememberChecks(id, restored, independent);
                         inputBatches.back()["additionalValidation"].push_back({{"clauseId", id},
                             {"accepted", independent.status == "preliminary"}, {"validation", independent.diagnostics}});
                         if (independent.status != "preliminary") {
@@ -1600,6 +1641,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             "比较已核验的choices与仍待核的clauses。待核条例仅在全部必要条件有原文支持时才可选。"
                             "若选择待核条例，checks填写其未解决条件的逐字原文、passageId、relation和rationale。"
                             "已核验条件直接复用。确定主参考条例时status填grade且clauseId填该条例编号。"
+                            "reviewRequests中的verifiedChecks无需重复引用，程序将重新核验。"
                             "choices中state为satisfied的条件及measurements数值已核验，结合原文归属比较适用关系。"
                             "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                             "sourcePassages提供已引用证据的原文语境。"
@@ -1631,7 +1673,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (candidate != pending.end()) {
                                 auto trial = evidence;
                                 auto checks = selectUnresolvedChecks(pending, id, comparison.at("checks"), material, trial);
-                                auto verified = confirmModelClause(standard, material, trial, id, checks, true);
+                                const auto restored = restoreChecks(id, checks);
+                                auto verified = confirmModelClause(standard, material, trial, id, restored, true);
                                 comparison["pendingValidation"] = verified.diagnostics;
                                 if (verified.status == "preliminary") {
                                     appendUnique(programConfirmedIds, id);
