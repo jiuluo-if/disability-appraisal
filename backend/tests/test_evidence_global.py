@@ -18,7 +18,8 @@ def leaves(node):
 
 class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
-                 budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False):
+                 budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
+                 cross_checks=False):
         steps = []
         comparison_tokenizations = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
@@ -162,14 +163,14 @@ class GlobalAssessmentTest(unittest.TestCase):
                         steps.append("global")
                         if padding == "overflow":
                             output = {"clauseId": "5.9.2.l", "reason": "比较已核验条例"}
-                        elif (global_conflict or nonunion == "bare_with_evidence") and context.get("selectionConflict"):
+                        elif (global_conflict or nonunion == "bare_with_evidence" or cross_checks) and context.get("selectionConflict"):
                             steps.append("reconsidered")
                             output = {"clauseId": None if unresolved_recheck else "5.9.2.l", "reason": "核实不愈合条件"}
                         elif global_conflict:
                             lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
                             output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
                         else:
-                            output = {"clauseId": "5.9.2.l" if nonselected_proof else "5.9.3.e", "reason": "比较已核验条例"}
+                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks else "5.9.3.e", "reason": "比较已核验条例"}
                     elif "choices" in context and "clauses" in context:
                         steps.append("global")
                         if context.get("sourcePassagesScoped"):
@@ -259,6 +260,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 "passageId": passage["passageId"], "factIds": [],
                                 "relation": "subtype", "rationale": "明确不愈合，整体待核"
                             }])
+                            if cross_checks:
+                                steps.append("cross_checks")
+                                output.update(status="review", clauseId=None)
                     elif "5.9.3.e" in clauses:
                         steps.append("low")
                         leaf = next(l for l in leaves(clauses["5.9.3.e"]["logic"])
@@ -389,6 +393,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 self.assertTrue(comparison_tokenizations)
                 self.assertEqual(len(comparison_tokenizations), len(set(comparison_tokenizations)),
                                  "同一全局比较包不应重复请求分词")
+            if cross_checks:
+                self.assertIn("cross_checks", steps)
             if ribs:
                 self.assertIn("rib_minimum", steps)
             if global_conflict:
@@ -509,6 +515,11 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_global_comparison_retains_nonselected_complete_proof(self):
         result = self.run_case(True, nonselected_proof=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_initial_batch_retains_other_candidate_checks(self):
+        result = self.run_case(True, cross_checks=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 

@@ -40,7 +40,7 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
                     "facts以passageIds定位原文，未列assertion表示reported，number和unit为实测值及单位。"
                     "retrievalInjuryId仅为检索线索，需依原文核实损伤关系。"
                     "条件中的factIds是可选见证，结合facts中的injuryId选择同一损伤的证据；仅标准允许时跨损伤累计。"
-                    "只对选中条例尚未解决的医学条件填写checks，包含conditionId、passageId、factIds、quote、rationale、relation。"
+                    "checks填写选中条例及其他可能改变等级的候选的未解决条件，包含conditionId、passageId、factIds、quote、rationale、relation。"
                     "all分支需覆盖每个未解决的必要条件，any分支只需证明一条成立路径。"
                     "relation说明原文与条件的关系。direct直接记载，synonym同义，subtype医学下位类型，"
                     "causal明确因果，contradiction明确矛盾，unknown未知，missing缺材料，conflict冲突。"
@@ -1276,6 +1276,31 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         rememberChecks(id, restored, reviewed);
                         conditionValidation = reviewed.diagnostics.value("conditionValidation", Json::array());
                         rememberPotential(id, conditionValidation, checks);
+                    }
+                }
+            }
+            if (evidenceDriven && !reviewBatch && !answer.at("checks").empty()) {
+                const auto bound = bindCitations(answer.at("checks"));
+                for (const auto& candidate : candidates) {
+                    const auto id = candidate.at("clauseId").get<std::string>();
+                    if (selected == id || candidate.value("reviewOnly", false)) continue;
+                    Json scoped = Json::array();
+                    for (const auto& check : bound)
+                        if (check.value("conditionId", std::string{}).rfind(id + ":", 0) == 0)
+                            scoped.push_back(check);
+                    if (scoped.empty() || !citationsValid(scoped)) continue;
+                    auto trial = evidence;
+                    auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, scoped, material, trial));
+                    auto verified = confirmModelClause(standard, material, trial, id, restored, true);
+                    rememberChecks(id, restored, verified);
+                    if (verified.status == "preliminary") {
+                        proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                        additionalNeedsComparison = true;
+                        clearPotential(id);
+                    } else {
+                        const auto validation = verified.diagnostics.value("conditionValidation", Json::array());
+                        rememberPotential(id, validation, scoped);
+                        if (hasPotential(id)) queueReview(id, scoped, validation);
                     }
                 }
             }
