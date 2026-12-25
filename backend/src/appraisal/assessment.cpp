@@ -621,6 +621,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     return item.value("conditionId", std::string{}) == cid;
                 });
                 if (current == checks.end()) checks.push_back(check);
+                else if (current->value("status", std::string{}) == "satisfied" &&
+                         current->value("relation", std::string{}) == "causal") {
+                    // Keep the new causal witness as well as the verified leaf.
+                    if (*current != check) checks.push_back(check);
+                }
                 else if (current->value("status", std::string{}) != "contradicted") *current = check;
                 else {
                     // Keep the verified support alongside a new contradiction
@@ -1052,7 +1057,30 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     return c.at("clauseId") == id && !c.value("reviewOnly", false);
                 });
                 if (candidate == candidates.end() || reviewRequest(id)) return;
-                pendingReview.push_back(*candidate);
+                auto reviewCandidate = *candidate;
+                // A tree can have individually proven leaves while their
+                // injury binding remains unresolved. Expose those leaves for
+                // an explicit causal witness during the targeted review.
+                std::set<std::string> proven;
+                bool bindingUnresolved = false;
+                if (validation.is_array())
+                    for (const auto& item : validation) {
+                        const auto reason = item.value("reason", std::string{});
+                        if (reason == "objective_satisfied" || reason == "semantic_supported" || reason == "measurement_verified")
+                            proven.insert(item.value("conditionId", std::string{}));
+                        bindingUnresolved |= reason == "condition_or_injury_binding_unresolved";
+                    }
+                std::function<bool(const Json&)> complete = [&](const Json& node) {
+                    if (!node.contains("children"))
+                        return proven.count(node.value("conditionId", std::string{})) != 0;
+                    const auto& children = node.at("children");
+                    if (node.value("op", std::string{}) == "any")
+                        return std::any_of(children.begin(), children.end(), complete);
+                    return node.value("op", std::string{}) == "all" && !children.empty() &&
+                        std::all_of(children.begin(), children.end(), complete);
+                };
+                if (bindingUnresolved && complete(reviewCandidate.at("logic"))) reviewCandidate["bindingPending"] = true;
+                pendingReview.push_back(std::move(reviewCandidate));
                 std::set<std::string> failed;
                 std::set<std::string> optionalAlternatives;
                 std::function<void(const Json&)> collectOptionalIds = [&](const Json& node) {

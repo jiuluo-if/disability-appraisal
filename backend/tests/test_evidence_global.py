@@ -80,6 +80,19 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="grade", clauseId="5.1.2.c", checks=[{
                             "conditionId": "5.1.2.c:0", "quote": "额骨粉碎性骨折", "passageId": passage["passageId"],
                             "factIds": [], "relation": "direct", "rationale": "定位骨折类型"}])
+                    elif nonunion == "binding_review" and "5.9.2.c" in clauses:
+                        candidate = clauses["5.9.2.c"]
+                        if "reviewRequests" in context:
+                            steps.append("binding_exposed" if candidate.get("bindingPending") else "binding_missing")
+                            output.update(status="review", clauseId="5.9.2.c")
+                        else:
+                            nodes = [n for n in leaves(candidate["logic"]) if "conditionId" in n]
+                            checks = []
+                            for node, finding_quote in zip(nodes, ("左正中神经肘上段损伤", "右手遗留肌瘫(肌力2级)")):
+                                passage = next(p for p in context["sourcePassages"] if finding_quote in p["text"])
+                                checks.append({"conditionId": node["conditionId"], "quote": finding_quote,
+                                    "passageId": passage["passageId"], "factIds": [], "relation": "synonym", "rationale": "核对损伤"})
+                            output.update(status="review", clauseId="5.9.2.c", checks=checks)
                     elif nonunion in ("partial_proof", "repeated_proof"):
                         clause = clauses.get("5.9.2.c")
                         if clause:
@@ -258,6 +271,8 @@ class GlobalAssessmentTest(unittest.TestCase):
             description = "右股骨粉碎性骨折。"
             if nonunion == "rebound_proof":
                 description = "额骨粉碎性骨折。出现脑受压症状和体征。须手术治疗。"
+            elif nonunion == "binding_review":
+                description = "左正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。"
             elif nonunion in ("partial_proof", "repeated_proof"):
                 description = "右正中神经肘上段损伤遗留右手肌瘫（肌力2级）。"
             elif nonunion == "bare_with_evidence":
@@ -305,6 +320,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                 return result
             if nonunion in ("partial_proof", "repeated_proof"):
                 self.assertIn("partial_review", steps, (steps, result["status"]))
+                return result
+            if nonunion == "binding_review":
+                self.assertIn("binding_exposed", steps, (steps, result["status"]))
                 return result
             if nonunion == "rebound_proof":
                 return result
@@ -396,6 +414,10 @@ class GlobalAssessmentTest(unittest.TestCase):
         bindings = [binding for batch in result["retrievalDiagnostics"].get("inputBatches", [])
                     for binding in batch.get("validation", {}).get("conditionRebindings", [])]
         self.assertTrue(any(b.get("from") == "5.1.2.c:0" and b.get("to") == "5.1.2.c:1" for b in bindings), bindings)
+
+    def test_review_exposes_proven_leaves_when_injury_binding_is_unresolved(self):
+        result = self.run_case("binding_review")
+        self.assertNotEqual(result["status"], "preliminary")
 
     def test_global_conflict_requires_model_reconsideration(self):
         result = self.run_case(True, global_conflict=True)
