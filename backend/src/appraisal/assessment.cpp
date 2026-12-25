@@ -605,7 +605,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto clearPotential = [&](const std::string& id) {
             if (hasPotential(id)) pendingCandidates.erase(id);
         };
-        Json exclusionCandidates = Json::array();
         Json exclusionChecks = Json::array();
         Strings exclusionQuotes;
         Json inputBatches = Json::array();
@@ -1205,8 +1204,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     !scopedExclusions.empty();
                 const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks, &evidence);
                 if (exclusionProposed) {
-                    for (const auto& candidate : scopedExclusions)
-                        exclusionCandidates.push_back(candidate);
                     for (const auto& check : scopedChecks) {
                         exclusionChecks.push_back(check);
                     }
@@ -1225,7 +1222,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 negatives.push_back(check);
                         if (!negatives.empty() && exclusionCitationsValid(negatives) &&
                             confirmExclusions(material, Json::array({candidate}), negatives, &evidence)) {
-                            exclusionCandidates.push_back(candidate);
                             for (const auto& check : negatives) exclusionChecks.push_back(check);
                         }
                     }
@@ -1854,7 +1850,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json exclusionValidation = Json::array();
             // A plausible unresolved injury clause prevents a global negative
             // conclusion even when a different batch supplied exclusions.
-            bool globallyExcluded = !haveAccepted && input.type == "injury" && !exclusionCandidates.empty()
+            bool globallyExcluded = !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
                                     && pendingCandidates.empty();
             if (globallyExcluded) {
                 Json allCandidates = Json::array();
