@@ -3575,5 +3575,65 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    {
+        const auto& standard = catalog("disability");
+        std::vector<Source> sources{{"description", normalize("本次外伤后左膝关节功能丧失75%。右踝关节功能丧失50%。")}};
+        Material material(sources, "");
+        const auto evidence = verify(material, sources, Json::array(), true, &standard);
+        if (checkClause(standard, "5.8.6.8", material, evidence) != true ||
+            checkClause(standard, "5.9.6.10", material, evidence) == true ||
+            checkClause(standard, "5.10.6.12", material, evidence) != true) {
+            std::cerr << "Joint thresholds must use named measurements and exclude ankle from other joints\n";
+            return 1;
+        }
+    }
+    {
+        const auto& standard = catalog("disability");
+        std::vector<Source> sources{{"description", normalize("左膝关节功能丧失75%。右肘关节功能丧失20%待核。左膝关节功能丧失20%待核。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact known{};
+        known.id = "F1"; known.field = "joint_function_loss_percent"; known.value = 75;
+        known.evidence = "左膝关节功能丧失75%"; known.source = "description"; known.event = "E1";
+        known.injuryEntity = "I1"; known.eligible = true; known.certainty = "reported";
+        known.number = 75; known.unit = "%";
+        auto uncertain = known;
+        uncertain.id = "F2"; uncertain.evidence = "右肘关节功能丧失20%"; uncertain.value = 20;
+        uncertain.number = 20; uncertain.injuryEntity = "I2"; uncertain.eligible = false; uncertain.certainty = "uncertain";
+        evidence.facts = {known, uncertain};
+        const bool independent = checkClause(standard, "5.8.6.8", material, evidence) == true &&
+            checkClause(standard, "5.9.6.9", material, evidence) == true &&
+            checkClause(standard, "5.10.6.11", material, evidence) == true &&
+            checkClause(standard, "5.9.6.10", material, evidence) != true;
+        evidence.facts[1].eligible = true;
+        evidence.facts[1].certainty = "reported";
+        auto reportedSources = sources;
+        reportedSources.front().text = "左膝关节功能丧失75%。右肘关节功能丧失20%。左膝关节功能丧失20%。";
+        Material reported(reportedSources, "");
+        const bool separateReadings = checkClause(standard, "5.8.6.8", reported, evidence) == true;
+        evidence.facts[1].eligible = false;
+        evidence.facts[1].certainty = "uncertain";
+        evidence.facts[1].injuryEntity = "I1";
+        evidence.facts[1].evidence = "左膝关节功能丧失20%";
+        if (!independent || !separateReadings || checkClause(standard, "5.8.6.8", material, evidence) == true) {
+            std::cerr << "Uncertain measurements must respect injury scope\n";
+            return 1;
+        }
+        evidence.facts[1].eligible = true;
+        evidence.facts[1].certainty = "reported";
+        if (checkClause(standard, "5.8.6.8", reported, evidence) == true) {
+            std::cerr << "Conflicting measurements of the same joint cannot establish a threshold\n";
+            return 1;
+        }
+        evidence.facts[1].evidence = "膝关节功能丧失20%";
+        evidence.facts[1].injuryEntity = "";
+        auto unsidedSources = sources;
+        unsidedSources.front().text += "膝关节功能丧失20%。";
+        Material unsided(unsidedSources, "");
+        if (checkClause(standard, "5.8.6.8", unsided, evidence) == true) {
+            std::cerr << "An unsided conflicting joint measurement requires review\n";
+            return 1;
+        }
+    }
     return failures ? 1 : 0;
 }

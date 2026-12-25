@@ -1638,6 +1638,10 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
         const auto& reading = loss.front();
         const Passage* scope = &p;
         std::string context = slice16(p.text, 0, reading.start);
+        const auto directJoints = matches(p.text, R"((?:[左右]侧?)?(?:肩|肘|腕|髋|膝|踝)关节)");
+        const bool direct = directJoints.size() == 1 && directJoints.front().start <= reading.start &&
+            directJoints.front().end == reading.start + length16("关节");
+        if (direct) context = p.text;
         if (context.empty() && i > 0) {
             const auto& previous = material.passages[i - 1];
             if (previous.source != p.source || previous.event != p.event || !material.inScope(previous) ||
@@ -1646,7 +1650,7 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
             context = previous.text;
         }
         if (historic(context) || uncertain(context) || negative(context) || otherSubject(context) ||
-            !hasAny(context, {"关节活动度", "关节活动范围", "关节功能检查"})) continue;
+            (!direct && !hasAny(context, {"关节活动度", "关节活动范围", "关节功能检查"}))) continue;
         const auto joints = matches(context, R"((?:[左右]侧?)?(?:肩|肘|腕|髋|膝|踝)关节)");
         if (joints.size() != 1) continue;
         const double value = std::strtod(loss[0].group[1].c_str(), nullptr);

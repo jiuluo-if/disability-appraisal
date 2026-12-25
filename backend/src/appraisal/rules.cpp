@@ -681,6 +681,8 @@ bool measurementDescriptor(const std::string& field, const std::string& quote) {
 
 bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<Fact>& facts) {
     const auto field = predicate.at("field").get<std::string>();
+    // A generic percentage does not establish a scoped joint measurement.
+    if (field == "joint_function_loss_percent" && fact.field != field) return false;
     if (fact.aggregateRegion == "limb_long_bone" && predicate.value("operator", "") != "gte")
         return false;
     if (predicate.contains("scope"))
@@ -1002,13 +1004,34 @@ Check leaf(const Json& node, const Context& ctx) {
     }
     const bool sided = field == "scoped_limb_bone_fracture" || field == "scoped_abdominal_bleeding_surgery";
     bool anyMeasurement =
-        (field == "wound_length_cm" || field == "aggregate_wound_length_cm" || field == "dental_loss_count") &&
+        (field == "wound_length_cm" || field == "aggregate_wound_length_cm" || field == "dental_loss_count" ||
+         field == "joint_function_loss_percent") &&
         node["predicate"]["operator"] == "gte";
     std::vector<const Fact*> readings;
     std::vector<const Fact*> localNegatives;
+    std::vector<const Fact*> uncertainReadings;
     bool disputedRelevant = false;
     const auto disputed = disputedFactIds(ctx.evidence);
     std::map<std::string, double> exact;
+    std::map<std::string, double> jointValues;
+    std::set<std::string> conflictingJoints;
+    auto jointKey = [&](const Fact& f) {
+        if (field != "joint_function_loss_percent" || !node.at("predicate").contains("evidenceGroups")) return std::string{};
+        const auto anatomy = f.attributes.value("anatomy", Json(f.evidence));
+        if (!anatomy.is_string()) return std::string{};
+        const auto text = anatomy.get<std::string>();
+        std::string joint;
+        for (const auto& term : node.at("predicate").at("evidenceGroups").at(0))
+            if (term.is_string() && contains(text, term.get<std::string>())) {
+                if (!joint.empty()) return std::string{};
+                joint = term.get<std::string>();
+            }
+        if (joint.empty()) return std::string{};
+        const bool left = contains(text, "左") || contains(f.evidence, "左") || f.side == "left";
+        const bool right = contains(text, "右") || contains(f.evidence, "右") || f.side == "right";
+        const auto side = left == right ? "?" : left ? "L" : "R";
+        return f.event + ":" + side + ":" + joint;
+    };
     std::set<std::string> excludedSides;
     bool ambiguous = false;
     bool measured = node.contains("predicate");
@@ -1058,11 +1081,31 @@ Check leaf(const Json& node, const Context& ctx) {
             if (!saved.second && !compare(saved.first->second, "eq", *f.number))
                 ambiguous = true;
         }
+        if (field == "joint_function_loss_percent" && f.eligible && f.number) {
+            const auto key = jointKey(f);
+            if (!key.empty()) {
+                auto [entry, inserted] = jointValues.emplace(key, *f.number);
+                if (!inserted && entry->second != *f.number) conflictingJoints.insert(key);
+                const auto separator = key.rfind(':');
+                const auto prefix = key.substr(0, separator - 1);
+                const auto suffix = key.substr(separator);
+                const auto side = key[separator - 1];
+                for (const char otherSide : {'L', 'R', '?'}) {
+                    if (otherSide == side || (side != '?' && otherSide != '?')) continue;
+                    const auto otherKey = prefix + otherSide + suffix;
+                    const auto other = jointValues.find(otherKey);
+                    if (other != jointValues.end() && other->second != *f.number) {
+                        conflictingJoints.insert(key);
+                        conflictingJoints.insert(otherKey);
+                    }
+                }
+            }
+        }
         if (!f.eligible) {
             if (sided && f.certainty == "excluded")
                 excludedSides.insert(f.side);
             else if (f.number)
-                ambiguous = true;
+                uncertainReadings.push_back(&f);
             continue;
         }
         if (counterexample(ctx, f)) {
@@ -1077,7 +1120,7 @@ Check leaf(const Json& node, const Context& ctx) {
         if (!measured || compare(*f.number, node["predicate"]["operator"], *target)) {
             yes.met = true;
             yes.proof.push_back(&f);
-        } else if (f.field.rfind("scoped_", 0) != 0 &&
+        } else if (field != "joint_function_loss_percent" && f.field.rfind("scoped_", 0) != 0 &&
                    !(field == "fracture_site_count" && f.field == "fractured_rib_count") &&
                    !(node.contains("ageAdjustment") && !age.injury)) {
             // A list of named sites is a lower bound, not an exhaustive negative finding.
@@ -1091,6 +1134,12 @@ Check leaf(const Json& node, const Context& ctx) {
         const bool left = contains(f.evidence, "左"), right = contains(f.evidence, "右");
         return left == right ? 0 : left ? -1 : 1;
     };
+    if (!conflictingJoints.empty()) {
+        yes.proof.erase(std::remove_if(yes.proof.begin(), yes.proof.end(), [&](const Fact* f) {
+            return conflictingJoints.count(jointKey(*f)) != 0;
+        }), yes.proof.end());
+        if (yes.proof.empty()) yes = {};
+    }
     for (const auto* positive : yes.proof)
         for (const auto* negative : localNegatives)
             if (positive->event == negative->event &&
@@ -1107,6 +1156,29 @@ Check leaf(const Json& node, const Context& ctx) {
                 if (f.field == field && f.certainty == "excluded")
                     no.proof.push_back(&f);
         }
+    }
+    // An uncertain reading for a separately identified injury cannot negate
+    // a qualifying measurement of another injury. Totals remain in scope.
+    for (const auto* reading : uncertainReadings) {
+        auto separate = [&](const Fact* other) {
+            if (field == "joint_function_loss_percent") {
+                const auto a = jointKey(*reading), b = jointKey(*other);
+                if (!a.empty() && !b.empty() && a.substr(a.rfind(':')) == b.substr(b.rfind(':')) &&
+                    (contains(a, ":?:") || contains(b, ":?:"))) return false;
+                if (!a.empty() && !b.empty() && a != b && !reading->event.empty() && reading->event.front() != 'U' &&
+                    reading->event == other->event) return true;
+            }
+            const bool aggregate = field.rfind("aggregate_", 0) == 0 || field.rfind("burn_area_", 0) == 0 ||
+                field == "contusion_tbsa_percent" || field == "surface_scar_area_cm2" ||
+                field == "facial_skin_abnormality_area_cm2" || field == "facial_skin_abnormality_area_percent";
+            return !aggregate && !reading->injuryEntity.empty() && !other->injuryEntity.empty() &&
+                reading->injuryEntity != other->injuryEntity && !reading->event.empty() && reading->event.front() != 'U' &&
+                reading->event == other->event &&
+                !hasAny(reading->evidence, {"总长", "总面积", "合计", "累计", "共计"}) &&
+                !hasAny(other->evidence, {"总长", "总面积", "合计", "累计", "共计"});
+        };
+        if (yes.proof.empty() || !std::all_of(yes.proof.begin(), yes.proof.end(), separate) ||
+            !std::all_of(no.proof.begin(), no.proof.end(), separate)) ambiguous = true;
     }
     // A disputed witness cannot establish or exclude this condition. An
     // independent injury can still provide a complete positive witness.

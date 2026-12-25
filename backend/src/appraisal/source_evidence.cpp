@@ -894,7 +894,7 @@ void linkSourceEvents(Evidence& evidence, const Material& material, const Source
             else if (f.field.rfind("scoped_", 0) == 0)
                 events.insert("");
         };
-        if (f.field.rfind("scoped_", 0) == 0) {
+        if (f.field.rfind("scoped_", 0) == 0 || f.field == "joint_function_loss_percent") {
             for (const auto& ref : f.refs) {
                 if (ref.contains("positions"))
                     for (const auto& pos : ref["positions"])
