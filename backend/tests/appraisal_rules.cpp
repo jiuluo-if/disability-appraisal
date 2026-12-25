@@ -3546,6 +3546,8 @@ int main(int argc, char** argv) {
                  {"左膝骨折。鉴定为十级伤残。", "左膝骨折。"},
                  {"影像检查。\n三、结论：左膝骨折。", "影像检查。\n三、结论：左膝骨折。"},
                  {"查体左膝活动受限。\n参考答案：十级伤残", "查体左膝活动受限。\n"},
+                 {"影像示左膝骨折。\n标准原文：条款内容", "影像示左膝骨折。\n"},
+                 {"查体活动受限。\n引用了标准条文", "查体活动受限。\n"},
                  {"影像检查。\n结论：左膝骨折。", "影像检查。\n结论：左膝骨折。"}}) {
             if (clinicalSourceText(source) != expected) {
                 std::cerr << "Appraisal conclusions must be excluded while clinical findings remain available\n";

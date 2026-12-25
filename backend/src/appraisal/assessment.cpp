@@ -185,7 +185,7 @@ std::vector<Source> transcribe(const Input& input, const Model& model, std::stri
             continue;
         const auto raw = page.at("text").get<std::string>();
         auto text = clinicalSourceText(raw);
-        if (text != raw) appendUnique(warnings, "已移除图片中的既往鉴定意见或结论。");
+        if (text != raw) appendUnique(warnings, "已移除图片中的鉴定结论或标准引用。");
         if (text.empty()) continue;
         texts.push_back("【图片" + std::to_string(n) + "】\n" + text);
         if (!text.empty())
@@ -245,7 +245,7 @@ Json snapshot(const Input& input, const Model& model, const Evidence& evidence) 
 Json assess(const Input& input, const Catalog& standard, const Model& model, const std::string& requestId) {
     std::string recognized;
     Strings warnings, nextSteps;
-    if (input.excludedAppraisalText) appendUnique(warnings, "已移除原鉴定意见或结论，仅使用前述诊疗资料。");
+    if (input.excludedAppraisalText) appendUnique(warnings, "已移除鉴定结论或标准引用，仅使用前述诊疗资料。");
     const char* workflow = std::getenv("APPRAISAL_WORKFLOW");
     const bool evidenceDriven = workflow && std::string(workflow) == "EVIDENCE";
     auto sources = transcribe(input, model, recognized, warnings);
