@@ -2141,25 +2141,48 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                         {"eventId", p.event}, {"text", p.text}});
                                     sent.insert(p.id());
                                 }
-                            OrderedJson packet = {{"assessmentType", input.type}, {"clauses", compactClauses(Json::array({candidate}))},
-                                {"sourcePassages", passages}, {"sourcePassagesScoped", true}, {"facts", OrderedJson::array()},
-                                {"reviewRequests", OrderedJson::array()}};
-                            if (reviewRequest(id)) packet["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
-                            if (sent.empty() || !withinBudget(packet.dump(), 11500)) continue;
-                            const auto result = model.complete(Stage::Review, assessmentInstruction(true, true), packet.dump(),
-                                Strings{id}, Strings{candidate.at("grade").get<std::string>()}, true);
                             Json checks = Json::array();
-                            for (const auto& check : result.at("checks"))
-                                if (check.value("conditionId", std::string{}).rfind(id + ":", 0) == 0 &&
-                                    check.at("factIds").empty() &&
-                                    (check.value("status", std::string{}) == "unknown" ||
-                                     sent.count(check.value("passageId", std::string{}))))
-                                    checks.push_back(check);
+                            bool proposedGrade = false;
+                            // A single candidate can still exceed the budget.
+                            // Review disjoint source ranges and validate their
+                            // combined checks before changing candidate state.
+                            std::function<void(const OrderedJson&)> reviewPassages = [&](const OrderedJson& parts) {
+                                if (parts.empty()) return;
+                                OrderedJson packet = {{"assessmentType", input.type}, {"clauses", compactClauses(Json::array({candidate}))},
+                                    {"sourcePassages", parts}, {"sourcePassagesScoped", true}, {"facts", OrderedJson::array()},
+                                    {"reviewRequests", OrderedJson::array()}};
+                                if (reviewRequest(id)) packet["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
+                                if (!withinBudget(packet.dump(), 11500)) {
+                                    if (parts.size() < 2) return;
+                                    OrderedJson left = OrderedJson::array(), right = OrderedJson::array();
+                                    for (size_t i = 0; i < parts.size(); ++i)
+                                        (i < parts.size() / 2 ? left : right).push_back(parts[i]);
+                                    reviewPassages(left);
+                                    reviewPassages(right);
+                                    return;
+                                }
+                                std::set<std::string> visible;
+                                for (const auto& p : parts) visible.insert(p.at("passageId").get<std::string>());
+                                const auto result = model.complete(Stage::Review, assessmentInstruction(true, true) +
+                                    std::string("本批仅提供部分原文，缺少记录不能作为否定依据。"), packet.dump(),
+                                    Strings{id}, Strings{candidate.at("grade").get<std::string>()}, true);
+                                proposedGrade |= result.value("status", std::string{}) == "grade" &&
+                                                 result.value("clauseId", Json(nullptr)) == id;
+                                for (const auto& check : result.at("checks"))
+                                    if (check.value("conditionId", std::string{}).rfind(id + ":", 0) == 0 &&
+                                        check.at("factIds").empty() &&
+                                        (check.value("status", std::string{}) == "unknown" ||
+                                         visible.count(check.value("passageId", std::string{}))) &&
+                                        std::find(checks.begin(), checks.end(), check) == checks.end())
+                                        checks.push_back(check);
+                            };
+                            if (sent.empty()) continue;
+                            reviewPassages(passages);
                             checks = confirmSiteMappings(id, std::move(checks));
-                            if (confirmExclusions(material, Json::array({candidate}), checks, &evidence, true)) {
+                            if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence, true)) {
                                 clearPotential(id);
                                 rebuildComparison = true;
-                            } else if (result.value("status", std::string{}) == "grade" && result.value("clauseId", Json(nullptr)) == id) {
+                            } else if (proposedGrade) {
                                 auto trial = evidence;
                                 auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, checks, material, trial));
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
