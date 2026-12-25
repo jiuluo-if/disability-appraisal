@@ -72,6 +72,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
+                    if "reviewRequests" in context:
+                        steps.append("review_batch")
                     if nonunion == "partial_proof":
                         clause = clauses.get("5.9.2.c")
                         if clause:
@@ -275,6 +277,10 @@ class GlobalAssessmentTest(unittest.TestCase):
             if nonunion == "partial_proof":
                 self.assertIn("partial_review", steps, (steps, result["status"]))
                 return result
+            if nonunion == "bare_review":
+                self.assertIn("high", steps)
+                self.assertNotIn("review_batch", steps)
+                return result
             if nonunion is False:
                 self.assertNotIn("global", steps)
                 return result
@@ -358,6 +364,11 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(True, global_conflict=True, unresolved_recheck=True)
         self.assertEqual(result["status"], "needs_review")
         self.assertIsNone(result["grade"])
+
+    def test_bare_selection_does_not_trigger_repeat_review(self):
+        result = self.run_case("bare_review")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "轻伤一级")
 
 
 

@@ -1389,9 +1389,21 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     for (const auto& proposal : proposals)
                         verifiedIds.insert(proposal.decision.refs.front().at("id").get<std::string>());
                     Json unverified = Json::array();
-                    for (const auto& candidate : pendingReview)
-                        if (!verifiedIds.count(candidate.at("clauseId").get<std::string>()))
+                    for (const auto& candidate : pendingReview) {
+                        const auto id = candidate.at("clauseId").get<std::string>();
+                        bool supported = hasPotential(id) || candidate.value("bindingPending", false);
+                        if (!supported && !proposals.empty() && !verifiedIds.count(id)) {
+                            auto trial = evidence;
+                            auto local = confirmModelClause(standard, material, trial, id, Json::array(), true);
+                            supported = medicalPendingSupport(candidate,
+                                local.diagnostics.value("conditionValidation", Json::array()), Json::array(), material, trial);
+                        }
+                        // A bare model selection has no medical witness to
+                        // review. Once another proof exists, repeating that
+                        // selection cannot resolve a substantiated conflict.
+                        if (!verifiedIds.count(id) && (proposals.empty() || supported))
                             unverified.push_back(candidate);
+                    }
                     pendingReview = std::move(unverified);
                     // Once an injury grade is verified, lower-grade pending
                     // clauses cannot change the result. Reserve the review
