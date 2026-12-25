@@ -124,6 +124,20 @@ def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recal
         for item in trace:
             if item.get("conditionId") in required:
                 reasons.setdefault(item["conditionId"], set()).add(item.get("reason"))
+    unanswered, semantic_unresolved = [], []
+    for batch in diagnostics.get("inputBatches") or []:
+        selected = batch.get("modelClauseId")
+        if not isinstance(selected, str):
+            continue
+        checked = {check.get("conditionId") for check in batch.get("checks") or []}
+        for item in (batch.get("validation") or {}).get("conditionValidation") or []:
+            cid, reason = item.get("conditionId"), item.get("reason")
+            if not isinstance(cid, str) or not cid.startswith(selected + ":"):
+                continue
+            if reason == "semantic_unresolved":
+                unanswered.append(cid not in checked)
+            elif reason in ("semantic_grounding_missing", "site_unconfirmed", "quote_conflicted"):
+                semantic_unresolved.append(cid in checked)
     return {
         "factOmission": evidence_recall < 1 if evidence_recall is not None else None,
         "retrievalOmission": not retrieved if retrieved is not None else None,
@@ -132,6 +146,9 @@ def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recal
         "requiredSemanticUnresolved": any(r.intersection({"semantic_unresolved", "semantic_grounding_missing", "site_unconfirmed"})
                                           for r in reasons.values()) if reasons else None,
         "injuryBindingUnresolved": any("condition_or_injury_binding_unresolved" in r for r in reasons.values()) if reasons else None,
+        # These are observable pipeline signals, not clinical error labels.
+        "modelConditionUnanswered": any(unanswered) if unanswered else None,
+        "semanticValidationUnresolved": any(semantic_unresolved) if semantic_unresolved else None,
         "falseReject": expected["status"] == "preliminary" and actual_status in ("insufficient", "needs_review", "review", "not_minor"),
         "falseRelease": actual_status == "preliminary" and
                         (expected["status"] != "preliminary" or actual_grade != expected["grade"]),
