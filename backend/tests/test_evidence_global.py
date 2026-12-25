@@ -20,7 +20,7 @@ class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
-                 joint_comparison=False, direct_batch=False):
+                 joint_comparison=False, direct_batch=False, single_scope=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -55,6 +55,12 @@ class GlobalAssessmentTest(unittest.TestCase):
                     if passage_split and content.startswith("{"):
                         packet = json.loads(content)
                         if "choices" not in packet and len(packet.get("sourcePassages", [])) > 250:
+                            count = 12000
+                    if single_scope and content.startswith("{"):
+                        packet = json.loads(content)
+                        clauses = packet.get("clauses", [])
+                        if (any(c["clauseId"] == "5.9.2.l" for c in clauses) and
+                                len(packet.get("sourcePassages", [])) > 1):
                             count = 12000
                     if cross_checks == "review" and '"choices":[[' in content:
                         count = 9000
@@ -92,6 +98,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                     passages = {p["passageId"]: p["text"] for p in context.get("sourcePassages", [])}
                     if passage_split and context.get("sourcePassagesScoped") and "choices" not in context:
                         steps.append("source_scoped")
+                    if single_scope and context.get("sourcePassagesScoped") and "5.9.2.l" in clauses:
+                        steps.append("single_scope")
                     for evidence in context.get("evidence", []):
                         for passage_id in evidence.get("passageIds", []):
                             if evidence["quote"] not in passages.get(passage_id, ""):
@@ -234,7 +242,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                             lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
                             output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
                         else:
-                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks or duplicate_proof else "5.9.3.e", "reason": "比较已核验条例"}
+                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks or duplicate_proof or single_scope else "5.9.3.e", "reason": "比较已核验条例"}
                     elif "choices" in context and "clauses" in context:
                         steps.append("global")
                         if context.get("sourcePassagesScoped"):
@@ -310,7 +318,15 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="review", clauseId=None, checks=[{
                             "conditionId": leaf["conditionId"], "quote": quote, "passageId": passage["passageId"],
                             "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
-                    elif "5.9.2.l" in clauses and "high" not in steps:
+                    elif single_scope and "5.9.2.l" in clauses and any(quote in p for p in passages.values()):
+                        leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                    if "conditionId" in l and "不愈合" in l.get("text", ""))
+                        passage = next(p for p in context["sourcePassages"] if quote in p["text"])
+                        steps.append("high")
+                        output.update(status="grade", clauseId="5.9.2.l", checks=[{
+                            "conditionId": leaf["conditionId"], "quote": quote, "passageId": passage["passageId"],
+                            "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
+                    elif "5.9.2.l" in clauses and "high" not in steps and not single_scope:
                         steps.append("high")
                         output.update(status="grade", clauseId="5.9.2.l")
                         if nonunion == "bare_with_evidence":
@@ -480,10 +496,12 @@ class GlobalAssessmentTest(unittest.TestCase):
                                           [(b.get("modelClauseId"), b.get("status"), "5.9.3.e" in b.get("clauseIds", []))
                                            for b in diagnostics.get("inputBatches", [])],
                                           len(diagnostics.get("validatedProposals", []))))
-            if padding and cross_checks != "review" and not passage_split:
+            if padding and cross_checks != "review" and not passage_split and not single_scope:
                 self.assertIn("scoped", steps)
             if passage_split:
                 self.assertIn("source_scoped", steps)
+            if single_scope:
+                self.assertIn("single_scope", steps)
             if count_comparison_tokens:
                 self.assertTrue(comparison_tokenizations)
                 self.assertEqual(len(comparison_tokenizations), len(set(comparison_tokenizations)),
@@ -625,6 +643,11 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_single_candidate_splits_source_passages(self):
         result = self.run_case(True, padding=True, passage_split=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_single_clause_splits_passages_under_tight_budget(self):
+        result = self.run_case(True, padding=True, single_scope=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 

@@ -1087,7 +1087,30 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (ids.empty()) it = scopedFacts.erase(it);
                     else ++it;
                 }
+                std::set<std::string> visibleFacts;
+                for (const auto& fact : scopedFacts) visibleFacts.insert(fact.at("id").get<std::string>());
+                std::function<void(OrderedJson&)> scopeLogic = [&](OrderedJson& node) {
+                    if (node.contains("children"))
+                        for (auto& child : node["children"]) scopeLogic(child);
+                    if (node.contains("factIds")) {
+                        auto& ids = node["factIds"];
+                        for (auto it = ids.begin(); it != ids.end();)
+                            if (!visibleFacts.count(it->get<std::string>())) it = ids.erase(it);
+                            else ++it;
+                        if (ids.empty()) node.erase("factIds");
+                    }
+                };
+                for (auto& clause : context["clauses"]) scopeLogic(clause["logic"]);
                 context["sourcePassagesScoped"] = true;
+                if (context.contains("reviewRequests"))
+                    for (auto& request : context["reviewRequests"])
+                        for (const char* field : {"priorChecks", "verifiedChecks", "verifiedAlternatives"}) {
+                            if (!request.contains(field)) continue;
+                            auto& checks = request[field];
+                            for (auto it = checks.begin(); it != checks.end();)
+                                if (!scope.count(it->value("passageId", std::string{}))) it = checks.erase(it);
+                                else ++it;
+                        }
             }
             bool contextTooLong = evidenceDriven && !withinBudget(context.dump(), 11500);
             if (contextTooLong) {
@@ -1123,6 +1146,19 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         (i < (movable.size() + 1) / 2 ? left : right).insert(movable[i]);
                     batches[batchIndex].passages = std::move(left);
                     batches.insert(batches.begin() + batchIndex + 1, ModelBatch{candidates, reviewBatch, std::move(right)});
+                    continue;
+                }
+                // Required witnesses can themselves exceed the budget. Split
+                // those passages too; the validator retains their full proofs
+                // across batches. Never treat an omitted passage as negative.
+                std::vector<std::string> allPassages;
+                for (const auto& passage : context.at("sourcePassages"))
+                    allPassages.push_back(passage.at("passageId").get<std::string>());
+                if (allPassages.size() >= 2) {
+                    const auto middle = allPassages.begin() + allPassages.size() / 2;
+                    batches[batchIndex].passages = std::set<std::string>(allPassages.begin(), middle);
+                    batches.insert(batches.begin() + batchIndex + 1,
+                        ModelBatch{candidates, reviewBatch, std::set<std::string>(middle, allPassages.end())});
                     continue;
                 }
                 throw Error(502, "CONTEXT_TOO_LONG", "单条条例的证据超过判级输入预算，请人工复核。");
