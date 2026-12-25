@@ -7,6 +7,24 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            const auto standard = catalog("injury");
+            for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"左上眼睑裂伤", false}, {"左上眼睑缺失", false},
+                     {"左上眼睑缺失1/3", false}, {"左上眼睑缺失1/2", true},
+                     {"左上眼睑缺失2/3", true}}) {
+                Material material(std::vector<Source>{{"description", normalize(quote + "。")}}, "");
+                Evidence evidence;
+                Json checks = Json::array({{{"conditionId", "5.2.2.e:0"}, {"quote", quote},
+                    {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                    {"relation", "synonym"}, {"status", "satisfied"}, {"rationale", "核对眼睑缺失比例"}}});
+                const bool accepted = confirmModelClause(standard, material, evidence, "5.2.2.e", checks, true).status == "preliminary";
+                if (accepted != expected) {
+                    std::cerr << "Eyelid loss requires the stated proportional threshold\n";
+                    return 1;
+                }
+            }
+        }
+        {
             Material material(std::vector<Source>{{"description", normalize("右股骨骨折。")}}, "");
             Evidence evidence;
             Json candidates = Json::array({{{"clauseId", "C"}, {"logic", {

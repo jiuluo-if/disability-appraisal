@@ -191,7 +191,10 @@ bool historicalFinding(const std::string& evidence, const std::string& finding) 
     return !cues.empty() && !hasAny(cues.back().group[0], {"本次", "此次", "当前", "。", ";", "\n"});
 }
 
+constexpr char fractionPattern[] = R"((?<![0-9.])([0-9]{1,6})\s*/\s*([0-9]{1,6})(?![0-9]))";
+
 bool hasQuantifiedRequirement(const std::string& text) {
+    if (!matches(text, fractionPattern, 2).empty()) return true;
     return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚|节|只))", 1).empty();
 }
 
@@ -535,6 +538,33 @@ bool compare(double actual, const std::string& op, double target) {
 }
 
 bool quantifiedSupport(const std::string& condition, const std::string& quote) {
+    const auto fractions = matches(condition, fractionPattern, 2);
+    if (!fractions.empty()) {
+        if (hasAny(condition, {"缺失", "缺损"}) &&
+            !hasAny(quote, {"缺失", "缺损", "缺如", "丧失", "脱落", "脱失"})) return false;
+        const auto readings = matches(quote, fractionPattern, 2);
+        if (fractions.size() != 1 || readings.size() != 1) return false;
+        const auto& required = fractions.front();
+        const auto& actual = readings.front();
+        const double denominator = quantityValue(required.group[2]);
+        const double actualDenominator = quantityValue(actual.group[2]);
+        if (denominator <= 0 || actualDenominator <= 0) return false;
+        const auto before = slice16(quote, std::max(0, actual.start - 3), actual.start);
+        const auto after = slice16(quote, actual.end, std::min(length16(quote), actual.end + 3));
+        if (hasAny(before, {"约", "近", "不足", "超过", "大于", "小于", "未达"}) ||
+            hasAny(after, {"左右", "以上", "以下", "上下"})) return false;
+        const auto suffix = slice16(condition, required.end, std::min(length16(condition), required.end + 3));
+        const double target = quantityValue(required.group[1]) / denominator;
+        const double value = quantityValue(actual.group[1]) / actualDenominator;
+        if (hasAny(suffix, {"以上"}) ? value < target : hasAny(suffix, {"以下"}) ? value > target : value != target)
+            return false;
+        // Other numeric requirements in the same condition still need proof.
+        auto remainder = condition;
+        remainder.erase(remainder.find(required.group[0]), required.group[0].size());
+        if (!matches(remainder, quantityPattern, 2).empty())
+            return quantifiedSupport(remainder, quote);
+        return true;
+    }
     const auto required = matches(condition, quantityPattern);
     const auto measured = matches(quote, quantityPattern);
     if (required.empty() || measured.empty())
