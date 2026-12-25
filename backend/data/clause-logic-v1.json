@@ -21981,12 +21981,19 @@
         }
       },
       "5.7.6.4": {
-        "annotation": "opaque",
-        "reason": "条款要求四肢中任意两个非踝大关节的功能丧失分别达到75%。当前事实结构不能分别核验关节名称、肢体归属及每个关节的功能丧失百分比；单条总括结论或不完整的活动度、肌力记录不能替代逐关节客观资料。需专业人员核对至少两个符合部位条件的关节活动度、肌力原始记录及适用计算结果。",
+        "annotation": "explicit",
         "logic": {
           "op": "condition",
           "sourceText": "四肢任二大关节（踝关节除外）功能丧失均达75%；",
-          "conditionText": "四肢任二大关节（踝关节除外）功能丧失均达75%；"
+          "conditionText": "四肢任二大关节（踝关节除外）功能丧失均达75%；",
+          "predicate": {
+            "field": "joint_function_loss_percent",
+            "operator": "gte",
+            "value": 75,
+            "unit": "%",
+            "distinctMinimum": 2,
+            "evidenceGroups": [["肩关节", "肘关节", "腕关节", "髋关节", "膝关节"], ["功能丧失"]]
+          }
         }
       },
       "5.7.6.5": {

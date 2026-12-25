@@ -3464,5 +3464,37 @@ int main(int argc, char** argv) {
     semantic("本次外伤后检查明确创伤性脑脓肿。", true);
     semantic("本次检查未见创伤性脑脓肿。", false);
     check("injury", "既往外伤性脑脓肿，本次外伤后检查正常。", "5.1.2.j", false);
+    {
+        const auto& standard = catalog("disability");
+        for (const auto& [description, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"本次外伤后左膝关节活动度受限。关节功能丧失75%。右肘关节活动度受限。关节功能丧失80%。", true},
+                 {"本次外伤后左膝关节活动度受限。关节功能丧失75%。左膝关节活动度受限。关节功能丧失75%。", false},
+                 {"本次外伤后左膝关节活动度受限。关节功能丧失75%。右踝关节活动度受限。关节功能丧失80%。", false},
+                 {"本次外伤后左膝关节活动度受限。关节功能丧失75%。左膝关节活动度受限。关节功能丧失60%。右肘关节活动度受限。关节功能丧失80%。", false},
+                 {"本次外伤后左膝关节活动度受限。关节功能丧失75%。右肘关节活动度受限。关节功能丧失74%。", false}}) {
+            std::vector<Source> sources{{"description", normalize(description)}};
+            Material material(sources, "");
+            auto evidence = verify(material, sources, Json::array(), true, &standard);
+            if ((checkClause(standard, "5.7.6.4", material, evidence) == true) != expected) {
+                std::cerr << "Distinct joint measurements must meet the threshold independently\n";
+                return 1;
+            }
+            if (expected) {
+                const auto decision = confirmModelClause(standard, material, evidence, "5.7.6.4", Json::array(), true);
+                if (decision.status != "preliminary" ||
+                    decision.refs.front().at("conditions").front().at("factIds").size() != 2) {
+                    std::cerr << "Both joint witnesses must survive confirmation\n";
+                    return 1;
+                }
+                for (auto& fact : evidence.facts)
+                    if (fact.field == "joint_function_loss_percent" && fact.attributes.contains("anatomy") &&
+                        contains(fact.attributes.at("anatomy").get<std::string>(), "右")) fact.event = "E2";
+                if (checkClause(standard, "5.7.6.4", material, evidence) == true) {
+                    std::cerr << "Joint measurements from separate events cannot be counted together\n";
+                    return 1;
+                }
+            }
+        }
+    }
     return failures ? 1 : 0;
 }

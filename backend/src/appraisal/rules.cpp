@@ -919,6 +919,46 @@ bool explicitNegation(const Json& spec, const std::string& quote) {
 Check leaf(const Json& node, const Context& ctx) {
     Check yes, no;
     const std::string field = node.contains("predicate") ? node["predicate"]["field"].get<std::string>() : "";
+    if (node.contains("predicate") && node.at("predicate").contains("distinctMinimum")) {
+        const auto& predicate = node.at("predicate");
+        const auto minimum = predicate.at("distinctMinimum").get<size_t>();
+        struct Reading { const Fact* fact; bool conflict = false; };
+        std::map<std::string, std::map<std::string, Reading>> events;
+        for (const auto& fact : ctx.evidence.facts) {
+            if (!fact.eligible || fact.event.empty() || fact.event.front() == 'U' || !fact.number ||
+                !fact.attributes.contains("anatomy") || !fact.attributes.at("anatomy").is_string() ||
+                !fitsMeasurement(predicate, fact, ctx.evidence.facts)) continue;
+            auto anatomy = fact.attributes.at("anatomy").get<std::string>();
+            std::string side;
+            for (const std::string prefix : {"左侧", "右侧", "左", "右"})
+                if (anatomy.rfind(prefix, 0) == 0) {
+                    side = contains(prefix, "左") ? "left" : "right";
+                    anatomy.erase(0, prefix.size());
+                    break;
+                }
+            if (side.empty() || anatomy.empty() || !predicate.contains("evidenceGroups") ||
+                std::none_of(predicate.at("evidenceGroups").at(0).begin(), predicate.at("evidenceGroups").at(0).end(),
+                    [&](const Json& term) { return term.is_string() && contains(anatomy, term.get<std::string>()); })) continue;
+            auto [entry, inserted] = events[fact.event].emplace(side + ":" + anatomy, Reading{&fact});
+            if (!inserted && entry->second.fact->number != fact.number) entry->second.conflict = true;
+        }
+        for (const auto& [event, joints] : events) {
+            (void)event;
+            std::vector<const Fact*> proof;
+            for (const auto& [joint, reading] : joints) {
+                (void)joint;
+                if (!reading.conflict && compare(*reading.fact->number, predicate.at("operator"),
+                                                 predicate.at("value").get<double>())) proof.push_back(reading.fact);
+                if (proof.size() == minimum) break;
+            }
+            if (minimum && proof.size() == minimum) {
+                yes.met = true;
+                if (yes.proof.empty()) yes.proof = proof;
+                yes.paths.push_back({std::move(proof), {}});
+            }
+        }
+        return yes;
+    }
     const bool sided = field == "scoped_limb_bone_fracture" || field == "scoped_abdominal_bleeding_surgery";
     bool anyMeasurement =
         (field == "wound_length_cm" || field == "aggregate_wound_length_cm" || field == "dental_loss_count") &&
@@ -2921,10 +2961,13 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         std::string reason = known.met == true ? "objective_satisfied" :
                              known.met == false ? "objective_contradicted" : "semantic_unresolved";
         auto finish = [&](Check result) {
-            result.paths.clear();
+            const bool grouped = node.contains("predicate") && node.at("predicate").contains("distinctMinimum");
+            if (!grouped) result.paths.clear();
             result.leaves.clear();
             if (result.met == true) {
                 result.leaves.push_back(at);
+                if (grouped)
+                    for (auto& path : result.paths) path.leaves = {at};
                 if (op == "not")
                     result.paths.push_back({result.proof, {at}});
             }
@@ -2994,7 +3037,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     if (fact != evidence.facts.end() && !fact->parents.empty())
                         resolved.proof.push_back(&*fact);
                 }
-            } else if (evidenceDriven && !known.met && node.contains("predicate")) {
+            } else if (evidenceDriven && !known.met && node.contains("predicate") &&
+                       !node.at("predicate").contains("distinctMinimum")) {
                 const auto passage = std::find_if(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
                     return p.id() == passageId && p.source == "description" && material.inScope(p);
                 });
@@ -3208,6 +3252,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 Json requirement = {{"field", predicate.at("field")}, {"operator", predicate.at("operator")},
                     {"value", *effective}};
                 if (predicate.contains("unit")) requirement["unit"] = predicate.at("unit");
+                if (predicate.contains("distinctMinimum")) requirement["distinctMinimum"] = predicate.at("distinctMinimum");
                 if (node.contains("ageAdjustment")) {
                     requirement["standardValue"] = predicate.at("value");
                     requirement["ageAdjustment"] = node.at("ageAdjustment");
