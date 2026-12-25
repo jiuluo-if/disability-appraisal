@@ -168,6 +168,22 @@ struct Check {
 };
 using LeafCache = std::map<const Json*, Check>;
 
+std::set<std::string> disputedFactIds(const Evidence& evidence) {
+    std::set<std::string> ids;
+    for (const auto& conflict : evidence.conflicts)
+        if (conflict.contains("factIds"))
+            for (const auto& id : conflict.at("factIds"))
+                if (id.is_string()) ids.insert(id.get<std::string>());
+    if (ids.empty()) return ids;
+    for (size_t previous = 0; previous != ids.size();) {
+        previous = ids.size();
+        for (const auto& fact : evidence.facts)
+            if (std::any_of(fact.parents.begin(), fact.parents.end(), [&](const std::string& id) { return ids.count(id); }))
+                ids.insert(fact.id);
+    }
+    return ids;
+}
+
 bool hasField(const Json& spec, const Fact& fact) {
     if (spec.at("field") == fact.field)
         return true;
@@ -922,10 +938,11 @@ Check leaf(const Json& node, const Context& ctx) {
     if (node.contains("predicate") && node.at("predicate").contains("distinctMinimum")) {
         const auto& predicate = node.at("predicate");
         const auto minimum = predicate.at("distinctMinimum").get<size_t>();
+        const auto disputed = disputedFactIds(ctx.evidence);
         struct Reading { const Fact* fact; bool conflict = false; };
         std::map<std::string, std::map<std::string, Reading>> events;
         for (const auto& fact : ctx.evidence.facts) {
-            if (!fact.eligible || fact.event.empty() || fact.event.front() == 'U' || !fact.number ||
+            if (!fact.eligible || disputed.count(fact.id) || fact.event.empty() || fact.event.front() == 'U' || !fact.number ||
                 !fact.attributes.contains("anatomy") || !fact.attributes.at("anatomy").is_string() ||
                 !fitsMeasurement(predicate, fact, ctx.evidence.facts)) continue;
             auto anatomy = fact.attributes.at("anatomy").get<std::string>();
@@ -3231,20 +3248,9 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 {"reason", "condition_or_injury_binding_unresolved"}});
         return decision;
     }
+    const auto disputed = disputedFactIds(evidence);
     auto disputedProof = [&](const std::vector<const Fact*>& facts) {
-        if (evidence.conflicts.empty()) return false;
-        std::set<std::string> ids;
-        for (const auto* fact : facts) ids.insert(fact->id);
-        for (size_t previous = 0; previous != ids.size();) {
-            previous = ids.size();
-            for (const auto& fact : evidence.facts)
-                if (ids.count(fact.id)) ids.insert(fact.parents.begin(), fact.parents.end());
-        }
-        for (const auto& conflict : evidence.conflicts)
-            if (conflict.contains("factIds"))
-                for (const auto& id : conflict.at("factIds"))
-                    if (id.is_string() && ids.count(id.get<std::string>())) return true;
-        return false;
+        return std::any_of(facts.begin(), facts.end(), [&](const Fact* fact) { return disputed.count(fact->id) != 0; });
     };
     // Keep a complete alternative together even when several measurements
     // independently satisfy a single leaf. Their thresholds may differ.

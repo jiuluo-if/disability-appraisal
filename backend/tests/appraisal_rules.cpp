@@ -3532,6 +3532,13 @@ int main(int argc, char** argv) {
             std::cerr << "A disputed joint must leave other complete joint proofs available\n";
             return 1;
         }
+        const auto secondDisputed = first.refs.front().at("conditions").front().at("factIds").at(1);
+        evidence.conflicts.push_back({{"factIds", Json::array({secondDisputed})}, {"reason", "test"}});
+        if (checkClause(standard, "5.7.6.4", material, evidence) == true ||
+            confirmModelClause(standard, material, evidence, "5.7.6.4", Json::array(), true).status == "preliminary") {
+            std::cerr << "Disputed joint witnesses cannot establish the minimum\n";
+            return 1;
+        }
     }
     {
         for (const auto& [source, expected] : std::vector<std::pair<std::string, std::string>>{
