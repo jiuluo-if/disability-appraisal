@@ -3380,7 +3380,7 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
-        std::vector<Source> sources{{"description", normalize("左眶内壁骨折。右眶内壁未见骨折。")}};
+        std::vector<Source> sources{{"description", normalize("左眶内壁骨折。右眶内壁未见骨折。右眶内壁骨折。")}};
         Material material(sources, "");
         Evidence evidence;
         Fact positive{};
@@ -3403,7 +3403,30 @@ int main(int argc, char** argv) {
         const auto reversed = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
         evidence.facts[1].injuryEntity = "I1";
         const auto conflict = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
-        if (first.status != "preliminary" || reversed.status != "preliminary" || conflict.status == "preliminary") {
+        evidence.facts[1].injuryEntity = "I2";
+        Fact disputed = positive;
+        disputed.id = "F3"; disputed.evidence = "右眶内壁骨折"; disputed.value = disputed.evidence;
+        disputed.injuryEntity = "I2";
+        disputed.refs = Json::array({{{"passageId", material.passages[2].id()}}});
+        evidence.facts.push_back(disputed);
+        auto extra = checks[1];
+        extra["quote"] = disputed.evidence; extra["passageId"] = material.passages[2].id();
+        checks.push_back(extra);
+        std::swap(evidence.facts[0], evidence.facts[2]);
+        const auto remaining = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
+        bool disputedWitness = false;
+        if (remaining.status == "preliminary") {
+            const auto& ref = remaining.refs.front();
+            auto inspect = [&](const Json& path) {
+                for (const auto& condition : path)
+                    for (const auto& id : condition.at("factIds")) disputedWitness |= id == "F3";
+            };
+            inspect(ref.at("conditions"));
+            if (ref.contains("proofAlternatives"))
+                for (const auto& path : ref.at("proofAlternatives")) inspect(path);
+        }
+        if (first.status != "preliminary" || reversed.status != "preliminary" || conflict.status == "preliminary" ||
+            remaining.status != "preliminary" || disputedWitness) {
             std::cerr << "Opposing checks must respect distinct injury identities and input order\n";
             ++failures;
         }

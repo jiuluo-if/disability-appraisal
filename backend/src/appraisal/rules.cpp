@@ -2696,7 +2696,39 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 })) entities.insert(fact.injuryEntity);
         return entities.size() == 1 ? std::optional<std::string>(*entities.begin()) : std::nullopt;
     };
-    for (auto check : checks) {
+    Json scopedChecks = checks;
+    std::map<std::string, std::set<std::string>> disputedInjuries;
+    if (evidenceDriven) {
+        struct Scope {
+            std::set<std::string> positive, negative;
+            bool unbound = false;
+        };
+        std::map<std::string, Scope> scopes;
+        for (const auto& check : checks) {
+            if (!check.is_object() || !check.contains("conditionId") || !check.at("conditionId").is_string()) continue;
+            const auto status = check.value("status", std::string{});
+            if (status != "satisfied" && status != "contradicted") continue;
+            auto& scope = scopes[check.at("conditionId").get<std::string>()];
+            const auto injury = checkInjury(check);
+            if (!injury) scope.unbound = true;
+            else (status == "satisfied" ? scope.positive : scope.negative).insert(*injury);
+        }
+        for (auto it = scopedChecks.begin(); it != scopedChecks.end();) {
+            if (!it->is_object() || !it->contains("conditionId") || !it->at("conditionId").is_string()) { ++it; continue; }
+            const auto status = it->value("status", std::string{});
+            if (status != "satisfied" && status != "contradicted") { ++it; continue; }
+            const auto foundScope = scopes.find(it->at("conditionId").get<std::string>());
+            if (foundScope == scopes.end()) { ++it; continue; }
+            const auto& scope = foundScope->second;
+            const bool hasWitness = !scope.unbound && !scope.negative.empty() &&
+                std::any_of(scope.positive.begin(), scope.positive.end(), [&](const std::string& id) { return !scope.negative.count(id); });
+            if (hasWitness) disputedInjuries[foundScope->first] = scope.negative;
+            const auto injury = hasWitness ? checkInjury(*it) : std::nullopt;
+            if (injury && scope.negative.count(*injury)) it = scopedChecks.erase(it);
+            else ++it;
+        }
+    }
+    for (auto check : scopedChecks) {
         if (!check.is_object())
             return reject("invalid_check");
         size_t index = 0;
@@ -2735,18 +2767,6 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         }
         auto [entry, inserted] = indexed.emplace(index, check);
         if (!inserted) {
-            const auto oldStatus = entry->second.value("status", "");
-            const auto newStatus = check.value("status", "");
-            if (evidenceDriven && ((oldStatus == "satisfied" && newStatus == "contradicted") ||
-                                   (oldStatus == "contradicted" && newStatus == "satisfied"))) {
-                const auto oldInjury = checkInjury(entry->second), newInjury = checkInjury(check);
-                if (oldInjury && newInjury && *oldInjury != *newInjury) {
-                    // A verified negative for a different injury cannot veto
-                    // this leaf's independently grounded positive witness.
-                    if (newStatus == "satisfied") entry->second = std::move(check);
-                    continue;
-                }
-            }
             if (evidenceDriven && entry->second.value("status", "") == "satisfied" &&
                 check.value("status", "") == "satisfied" && groundedQuote(entry->second) && groundedQuote(check)) {
                 auto& alternatives = alternativeVerdicts[index];
@@ -2793,6 +2813,22 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         }
         const size_t at = index++;
         auto known = tree(node, ctx);
+        const auto disputed = disputedInjuries.find(id + ":" + std::to_string(at));
+        if (known.met == true && disputed != disputedInjuries.end()) {
+            auto isDisputed = [&](const Fact* fact) {
+                return fact->injuryEntity.empty() || disputed->second.count(fact->injuryEntity) != 0;
+            };
+            if (!known.paths.empty()) {
+                known.paths.erase(std::remove_if(known.paths.begin(), known.paths.end(), [&](const ProofPath& path) {
+                    return std::any_of(path.facts.begin(), path.facts.end(), isDisputed);
+                }), known.paths.end());
+                if (known.paths.empty()) known = {};
+                else { known.proof = known.paths.front().facts; known.leaves = known.paths.front().leaves; }
+            } else {
+                known.proof.erase(std::remove_if(known.proof.begin(), known.proof.end(), isDisputed), known.proof.end());
+                if (known.proof.empty()) known = {};
+            }
+        }
         // Recover a uniquely located, explicitly scoped measurement even if
         // the model omitted the citation. Reuse the same measurement parser
         // and tree evaluation used for model-located readings.
