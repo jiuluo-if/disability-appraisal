@@ -1063,7 +1063,7 @@ Check leaf(const Json& node, const Context& ctx) {
         for (const auto& fact : ctx.evidence.facts) {
             if (!medicalFact(fact) || fact.source != "description" || fact.injuryEntity.empty()) continue;
             const bool separate = std::all_of(no.proof.begin(), no.proof.end(), [&](const Fact* negative) {
-                return !negative->injuryEntity.empty() && negative->injuryEntity != fact.injuryEntity;
+                return negative->injuryEntity.empty() || negative->injuryEntity != fact.injuryEntity;
             });
             if (!separate) continue;
             // A negative scoped to one injury cannot exclude another injury

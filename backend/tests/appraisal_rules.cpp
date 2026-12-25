@@ -3372,6 +3372,11 @@ int main(int argc, char** argv) {
             std::cerr << "A negative finding must not exclude a separate injury\n";
             ++failures;
         }
+        evidence.facts.front().injuryEntity.clear();
+        if (checkClause(standard, "5.2.5.d", material, evidence).has_value()) {
+            std::cerr << "An unbound negative must not exclude an identified injury\n";
+            ++failures;
+        }
     }
     semantic("本次外伤后检查明确创伤性脑脓肿。", true);
     semantic("本次检查未见创伤性脑脓肿。", false);
