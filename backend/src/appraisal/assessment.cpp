@@ -716,7 +716,15 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         auto reviewCanAffect = [&](const Json& candidate, size_t bestRank) {
             if (size_t(gradeRank(candidate.at("grade").get<std::string>())) <= bestRank) return true;
-            if (!hasPotential(candidate.at("clauseId").get<std::string>())) return false;
+            const auto id = candidate.at("clauseId").get<std::string>();
+            const auto state = candidateStates.find(id);
+            // A queued review can carry medical support even when the model
+            // did not propose a grade. A more specific clause for this injury
+            // must still reach comparison.
+            if (!hasPotential(id) &&
+                (state == candidateStates.end() || state->second.reviewRequest.is_null() ||
+                 !medicalPendingSupport(candidate, state->second.reviewRequest.at("validation"),
+                                        state->second.reviewRequest.at("priorChecks"), material, evidence))) return false;
             const auto group = candidate.value("retrievalInjuryId", std::string{});
             for (const auto& proposal : proposals) {
                 const auto& ref = proposal.decision.refs.front();
