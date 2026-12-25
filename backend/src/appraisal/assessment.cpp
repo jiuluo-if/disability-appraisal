@@ -1511,10 +1511,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // A batch may establish a clause-level exclusion while still
                 // lacking enough evidence for a case-level negative. Preserve
                 // that proof for the global comparison without accepting it.
-                if (input.type == "injury" && !accepted && answer.at("status") != "not_minor") {
+                if (answer.at("status") != "not_minor") {
                     const auto bound = bindCitations(answer.at("checks"));
                     for (const auto& candidate : candidates) {
-                        const auto prefix = candidate.at("clauseId").get<std::string>() + ":";
+                        const auto id = candidate.at("clauseId").get<std::string>();
+                        const auto prefix = id + ":";
+                        const auto saved = candidateStates.find(id);
+                        const bool positiveWitness = (saved != candidateStates.end() && !saved->second.verifiedChecks.empty()) ||
+                            std::any_of(bound.begin(), bound.end(), [&](const Json& check) {
+                                return check.value("conditionId", std::string{}).rfind(prefix, 0) == 0 &&
+                                       check.value("status", std::string{}) == "satisfied";
+                            });
+                        if (positiveWitness) continue;
                         Json negatives = Json::array();
                         for (const auto& check : bound)
                             if (check.value("conditionId", std::string{}).rfind(prefix, 0) == 0 &&
@@ -1522,7 +1530,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 negatives.push_back(check);
                         if (!negatives.empty() && exclusionCitationsValid(negatives) &&
                             confirmExclusions(material, Json::array({candidate}), negatives, &evidence)) {
-                            rememberExclusions(negatives);
+                            clearPotential(id);
+                            if (input.type == "injury") rememberExclusions(negatives);
                         }
                     }
                 }
