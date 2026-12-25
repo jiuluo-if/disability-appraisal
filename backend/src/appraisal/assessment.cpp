@@ -931,14 +931,49 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         (material.selectedEvent.empty() || f.event == material.selectedEvent))
                         relevantEntities.insert(f.injuryEntity);
             }
+            // A conflict is useful only with its witnesses. Include the full
+            // connected set when any witness belongs to this packet, including
+            // witnesses extracted under a different field or injury.
+            std::set<std::string> conflictIds;
+            OrderedJson scopedConflicts = OrderedJson::array();
+            if (evidenceDriven) {
+                std::set<std::string> packetIds = relevantIds;
+                for (const auto& f : evidence.facts)
+                    if (broadEvidence || relevantFields.count(f.field) ||
+                        (!f.injuryEntity.empty() && relevantEntities.count(f.injuryEntity)))
+                        packetIds.insert(f.id);
+                std::vector<bool> included(evidence.conflicts.size(), false);
+                bool changed;
+                do {
+                    changed = false;
+                    for (size_t i = 0; i < evidence.conflicts.size(); ++i) {
+                        const auto& conflict = evidence.conflicts.at(i);
+                        if (included[i]) continue;
+                        const bool linked = !conflict.contains("factIds") ||
+                            std::any_of(conflict.at("factIds").begin(), conflict.at("factIds").end(), [&](const Json& fid) {
+                                return fid.is_string() && packetIds.count(fid.get<std::string>());
+                            });
+                        if (!linked) continue;
+                        included[i] = true;
+                        changed = true;
+                        scopedConflicts.push_back(OrderedJson(conflict));
+                        if (conflict.contains("factIds"))
+                            for (const auto& fid : conflict.at("factIds"))
+                                if (fid.is_string()) {
+                                    conflictIds.insert(fid.get<std::string>());
+                                    packetIds.insert(fid.get<std::string>());
+                                }
+                    }
+                } while (changed);
+            }
             OrderedJson facts = OrderedJson::array();
             for (const auto& f : evidence.facts)
                 if ((f.eligible || (evidenceDriven && (f.certainty == "conflicted" || f.certainty == "uncertain" ||
                                                         f.certainty == "excluded"))) &&
-                    (evidenceDriven ? broadEvidence || relevantIds.count(f.id) || relevantFields.count(f.field) ||
+                    (evidenceDriven ? broadEvidence || conflictIds.count(f.id) || relevantIds.count(f.id) || relevantFields.count(f.field) ||
                                           (!f.injuryEntity.empty() && relevantEntities.count(f.injuryEntity))
                                     : legacyLongSource || relevantIds.count(f.id)) &&
-                    (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
+                    (material.selectedEvent.empty() || f.event == material.selectedEvent || conflictIds.count(f.id))) {
                     OrderedJson item = {{"id", f.id}};
                     if (evidenceDriven)
                         item = OrderedJson(modelFact(f, factPassages[f.id], wholePassageFacts.count(f.id) != 0));
@@ -980,7 +1015,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         appendUnique(categories, candidate.at("category").get<std::string>());
                     context["otherCategories"] = categories;
                 }
-                context["conflicts"] = OrderedJson(evidence.conflicts);
+                context["conflicts"] = std::move(scopedConflicts);
                 // Retrieve original passages independently of extracted facts.
                 std::set<std::string> selectedIds(allowed.begin(), allowed.end());
                 std::vector<std::pair<int, size_t>> ranked;
