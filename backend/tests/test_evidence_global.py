@@ -310,12 +310,19 @@ class GlobalAssessmentTest(unittest.TestCase):
             except urllib.error.HTTPError as error:
                 self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps}")
             diagnostics = result.get("retrievalDiagnostics") or {}
+            supporting = [ref for ref in result.get("references", []) if ref.get("relation") == "supports"]
+            if result["status"] == "preliminary":
+                self.assertTrue(any(ref.get("grade") == result.get("grade") for ref in supporting))
+            else:
+                self.assertIsNone(result.get("grade"))
+                self.assertFalse(supporting)
             for proposal in diagnostics.get("validatedProposals", []):
                 witnesses = {e["factId"] for e in proposal.get("proofEvidence", [])}
                 for ref in proposal.get("references", []):
-                    for condition in ref.get("conditions", []):
-                        self.assertTrue(set(condition.get("factIds", [])) <= witnesses,
-                                        "已核验条件的证据须随候选进入全局比较")
+                    for path in [ref.get("conditions", []), *ref.get("proofAlternatives", [])]:
+                        for condition in path:
+                            self.assertTrue(set(condition.get("factIds", [])) <= witnesses,
+                                            "已核验条件的证据须随候选进入全局比较")
             if nonunion == "ungrounded_opaque":
                 self.assertIn("opaque", steps)
                 return result

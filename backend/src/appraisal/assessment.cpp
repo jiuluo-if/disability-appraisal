@@ -1958,9 +1958,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json validatedProposals = Json::array();
             for (const auto& proposal : proposals) {
                 std::set<std::string> usedFacts;
-                for (const auto& condition : proposal.decision.refs.front().at("conditions"))
-                    for (const auto& id : condition.at("factIds"))
-                        usedFacts.insert(id.get<std::string>());
+                const auto& ref = proposal.decision.refs.front();
+                auto collectProof = [&](const Json& conditions) {
+                    for (const auto& condition : conditions)
+                        for (const auto& id : condition.at("factIds")) usedFacts.insert(id.get<std::string>());
+                };
+                collectProof(ref.at("conditions"));
+                if (ref.contains("proofAlternatives"))
+                    for (const auto& path : ref.at("proofAlternatives")) collectProof(path);
                 Json proof = Json::array();
                 for (const auto& fact : proposal.evidence.facts)
                     if (usedFacts.count(fact.id))
@@ -2124,6 +2129,26 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics["extractionCoverage"] = extractionCoverage;
             decision.diagnostics["workflow"] = "EVIDENCE";
         }
+    }
+    // Publish a grade only with a supporting reference for that same grade.
+    // Keep failed proposals in diagnostics, never as supporting conclusions.
+    if (decision.status == "preliminary" && (!decision.grade.is_string() ||
+        std::none_of(decision.refs.begin(), decision.refs.end(), [&](const Json& ref) {
+            return ref.value("relation", std::string{}) == "supports" && ref.value("grade", Json(nullptr)) == decision.grade;
+        }))) {
+        decision.status = "needs_review";
+        appendUnique(decision.warnings, "等级与支持条款不一致，需复核。");
+    }
+    if (decision.status == "not_minor" && negativeEvidence.empty()) {
+        decision.status = "needs_review";
+        appendUnique(decision.warnings, "否定结论缺少可回查的排除依据，需复核。");
+    }
+    if (decision.status != "preliminary") {
+        decision.grade = nullptr;
+        for (auto& ref : decision.refs)
+            if (ref.value("relation", std::string{}) == "supports") ref["relation"] = "incomplete";
+        if (decision.diagnostics.contains("finalClauseIds")) decision.diagnostics["finalClauseIds"] = Json::array();
+        if (decision.diagnostics.contains("independentConclusions")) decision.diagnostics["independentConclusions"] = Json::array();
     }
     Json facts = Json::array();
     std::set<std::string> publicIds;
