@@ -451,20 +451,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             return best;
         };
-        std::function<void(const Json&)> partition = [&](const Json& items) {
+        auto partition = [&](const Json& items) {
             if (items.empty())
                 return;
-            if (!evidenceDriven || items.size() <= 1 || withinBudget(compactClauses(items).dump(), 8500)) {
-                batches.push_back(items);
-                reviewFlags.push_back(partitionReview);
-                return;
-            }
-            Json left = Json::array(), right = Json::array();
-            const auto split = splitPoint(items);
-            for (size_t i = 0; i < items.size(); ++i)
-                (i < split ? left : right).push_back(items[i]);
-            partition(left);
-            partition(right);
+            // The complete packet is budgeted below. Split there only when
+            // the actual context or output cannot fit.
+            batches.push_back(items);
+            reviewFlags.push_back(partitionReview);
         };
         auto partitionForModel = [&](const Json& items) {
             Json pending = Json::array();
