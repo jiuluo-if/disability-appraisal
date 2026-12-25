@@ -2549,6 +2549,11 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             }
             else if (!grounded(result[it->second]) && grounded(check))
                 result[it->second] = check;
+            else if (check.at("status") == "satisfied" && grounded(check) && grounded(result[it->second]) &&
+                     (check.value("quote", std::string{}) != result[it->second].value("quote", std::string{}) ||
+                      check.value("passageId", std::string{}) != result[it->second].value("passageId", std::string{})) &&
+                     std::find(result.begin(), result.end(), check) == result.end())
+                result.push_back(check);
         }
     return result;
 }
@@ -2580,8 +2585,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     };
     collectLeaves(found->at("conditionLogic").at("logic"), nullptr);
     // Proof paths hold Fact pointers while semantic and measurement evidence
-    // is recorded. Each leaf can append at most two quote/measurement pairs.
-    evidence.facts.reserve(evidence.facts.size() + 4 * leaves.size());
+    // is recorded. Each alternative can append quote/measurement pairs.
+    evidence.facts.reserve(evidence.facts.size() + 4 * (leaves.size() + checks.size()));
     auto exactLeaf = [&](size_t index, const std::string& quote) {
         if (index >= leaves.size() || quote.empty()) return false;
         const auto& node = *leaves[index];
@@ -2605,6 +2610,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         });
     };
     std::map<size_t, Json> indexed;
+    std::map<size_t, std::vector<Json>> alternativeVerdicts;
     for (auto check : checks) {
         if (!check.is_object())
             return reject("invalid_check");
@@ -2644,6 +2650,13 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         }
         auto [entry, inserted] = indexed.emplace(index, check);
         if (!inserted) {
+            if (evidenceDriven && entry->second.value("status", "") == "satisfied" &&
+                check.value("status", "") == "satisfied" && groundedQuote(entry->second) && groundedQuote(check)) {
+                auto& alternatives = alternativeVerdicts[index];
+                if (entry->second != check && std::find(alternatives.begin(), alternatives.end(), check) == alternatives.end())
+                    alternatives.push_back(check);
+                continue;
+            }
             if (evidenceDriven && entry->second.value("status", "") == "satisfied" && check.value("status", "") == "satisfied") {
                 const bool oldExact = groundedQuote(entry->second) && exactLeaf(index, normalize(entry->second.value("quote", std::string{})));
                 const bool newExact = groundedQuote(check) && exactLeaf(index, normalize(check.value("quote", std::string{})));
@@ -2727,6 +2740,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 }
             }
         }
+        auto evaluateVerdict = [&]() -> Check {
         Check resolved;
         if (known.met.has_value())
             resolved = known;
@@ -2904,6 +2918,56 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
         }
         return finish(resolved);
+        };
+        const auto alternatives = alternativeVerdicts.find(at);
+        if (alternatives == alternativeVerdicts.end()) return evaluateVerdict();
+        // Each quote is verified independently. Preserve complete witnesses so
+        // the enclosing tree can select a coherent injury across leaves.
+        const auto original = indexed.at(at);
+        Check combined;
+        Json detail, validation;
+        std::vector<const Fact*> witnesses;
+        bool firstAlternative = true;
+        auto evaluateAlternative = [&](const Json& check) {
+            indexed.at(at) = check;
+            auto result = evaluateVerdict();
+            auto currentDetail = std::move(conditions.back());
+            conditions.erase(conditions.end() - 1);
+            auto currentTrace = std::move(trace.back());
+            trace.erase(trace.end() - 1);
+            const auto reason = currentTrace.value("reason", std::string{});
+            if (detail.is_null() || (result.met == true && combined.met != true)) {
+                detail = std::move(currentDetail);
+                validation = std::move(currentTrace);
+            }
+            if (firstAlternative || (result.met == true && combined.met != true)) {
+                combined = result;
+                combined.paths.clear();
+            }
+            firstAlternative = false;
+            if (result.met != true) return;
+            if (reason == "semantic_supported" || reason == "measurement_verified")
+                decision.diagnostics["validatedConditionAlternatives"].push_back(check);
+            for (auto path : proofPaths(result)) {
+                for (const auto* fact : path.facts)
+                    if (std::find(witnesses.begin(), witnesses.end(), fact) == witnesses.end()) witnesses.push_back(fact);
+                combined.paths.push_back(std::move(path));
+            }
+        };
+        evaluateAlternative(original);
+        for (const auto& check : alternatives->second) evaluateAlternative(check);
+        indexed.at(at) = original;
+        if (combined.met == true) {
+            // The final reference is narrowed to the chosen path below.
+            auto allWitnesses = combined;
+            allWitnesses.proof = std::move(witnesses);
+            const auto all = condition(node, allWitnesses);
+            detail["factIds"] = all.at("factIds");
+            detail["evidence"] = all.at("evidence");
+        }
+        conditions.push_back(std::move(detail));
+        trace.push_back(std::move(validation));
+        return combined;
     };
     auto met = evaluateModel(root);
     if (evidenceDriven)

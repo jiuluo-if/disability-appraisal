@@ -66,6 +66,12 @@ int main(int argc, char** argv) {
                 std::cerr << "Grounded opposing checks must remain available for review\n";
                 return 1;
             }
+            auto alternative = positive;
+            alternative["quote"] = "股骨骨折";
+            if (selectUnresolvedChecks(candidates, "C", Json::array({positive, alternative}), material, evidence).size() != 2) {
+                std::cerr << "Distinct grounded witnesses must reach the proof validator\n";
+                return 1;
+            }
         }
         {
             const auto& standard = catalog("injury");
@@ -616,6 +622,33 @@ int main(int argc, char** argv) {
         return 0;
     }
     int failures = 0;
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize(
+            "左正中神经肘上段损伤。右正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        const std::vector<std::string> quotes{"左正中神经肘上段损伤", "右正中神经肘上段损伤", "右手遗留肌瘫(肌力2级)"};
+        for (size_t i = 0; i < quotes.size(); ++i) {
+            Fact fact{};
+            fact.id = "F" + std::to_string(i + 1); fact.field = "other";
+            fact.value = quotes[i]; fact.evidence = quotes[i]; fact.source = "description";
+            fact.event = "E1"; fact.injuryEntity = i == 0 ? "I1" : "I2";
+            fact.eligible = true; fact.certainty = "reported";
+            fact.refs.push_back({{"passageId", material.passages[i].id()}});
+            evidence.facts.push_back(std::move(fact));
+        }
+        Json checks = Json::array();
+        for (size_t i = 0; i < quotes.size(); ++i)
+            checks.push_back({{"conditionId", i == 2 ? "5.9.2.c:1" : "5.9.2.c:0"},
+                {"status", "satisfied"}, {"relation", "synonym"}, {"quote", quotes[i]},
+                {"passageId", material.passages[i].id()}, {"factIds", Json::array()}, {"rationale", "核对损伤证据"}});
+        const auto result = confirmModelClause(standard, material, evidence, "5.9.2.c", checks, true);
+        if (result.status != "preliminary" || result.refs.front().at("conditions").at(0).at("factIds") != Json::array({"F2"})) {
+            std::cerr << "Semantic alternatives must retain the witness linked to the required injury\n";
+            ++failures;
+        }
+    }
     {
         std::vector<Source> sources{{"description", normalize("右手无名指骨折。")}};
         Material material(sources, "");

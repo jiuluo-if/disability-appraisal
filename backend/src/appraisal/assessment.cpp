@@ -562,6 +562,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool reviewOnly = false;
             bool pending = false;
             Json verifiedChecks = Json::object();
+            Json verifiedAlternatives = Json::array();
             Json reviewRequest = nullptr;
             size_t reviewOrigin = 0;
         };
@@ -572,10 +573,34 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto rememberChecks = [&](const std::string& id, const Json& checks, const Decision& result) {
             const auto trace = result.diagnostics.value("conditionValidation", Json::array());
             const auto rebindings = result.diagnostics.value("conditionRebindings", Json::array());
+            const auto alternatives = result.diagnostics.value("validatedConditionAlternatives", Json::array());
+            auto save = [&](const std::string& cid, Json check) {
+                check["conditionId"] = cid;
+                auto& state = candidateStates[id];
+                if (!state.verifiedChecks.contains(cid)) {
+                    state.verifiedChecks[cid] = std::move(check);
+                    return;
+                }
+                const auto same = [&](const Json& other) {
+                    return other.value("conditionId", std::string{}) == cid &&
+                        other.value("quote", std::string{}) == check.value("quote", std::string{}) &&
+                        other.value("passageId", std::string{}) == check.value("passageId", std::string{});
+                };
+                if (!same(state.verifiedChecks.at(cid)) &&
+                    std::none_of(state.verifiedAlternatives.begin(), state.verifiedAlternatives.end(), same))
+                    state.verifiedAlternatives.push_back(std::move(check));
+            };
             for (const auto& item : trace) {
                 const auto reason = item.value("reason", std::string{});
                 if (reason != "semantic_supported" && reason != "measurement_verified") continue;
                 const auto cid = item.value("conditionId", std::string{});
+                bool hasAlternatives = false;
+                for (const auto& check : alternatives)
+                    if (check.value("conditionId", std::string{}) == cid) {
+                        save(cid, check);
+                        hasAlternatives = true;
+                    }
+                if (hasAlternatives) continue;
                 for (const auto& check : checks) {
                     const auto original = check.value("conditionId", std::string{});
                     const auto binding = std::find_if(rebindings.begin(), rebindings.end(), [&](const Json& entry) {
@@ -583,9 +608,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     });
                     const auto resolved = binding == rebindings.end() ? original : binding->value("to", original);
                     if (resolved == cid && check.value("status", std::string{}) == "satisfied") {
-                        auto& saved = candidateStates[id].verifiedChecks;
-                        saved[cid] = check;
-                        saved[cid]["conditionId"] = cid;
+                        save(cid, check);
                     }
                 }
             }
@@ -604,6 +627,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     // so the validator can require resolution of the conflict.
                     checks.push_back(check);
                 }
+            }
+            for (const auto& check : saved->second.verifiedAlternatives) {
+                const auto cid = check.at("conditionId").get<std::string>();
+                const bool conflict = std::any_of(checks.begin(), checks.end(), [&](const Json& item) {
+                    return item.value("conditionId", std::string{}) == cid && item.value("status", std::string{}) == "contradicted";
+                });
+                const bool duplicate = std::any_of(checks.begin(), checks.end(), [&](const Json& item) {
+                    return item.value("conditionId", std::string{}) == cid && item.value("quote", std::string{}) == check.value("quote", std::string{}) &&
+                        item.value("passageId", std::string{}) == check.value("passageId", std::string{});
+                });
+                if (!conflict && !duplicate) checks.push_back(check);
             }
             return checks;
         };
@@ -1065,6 +1099,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 state.reviewRequest = {{"clauseId", id}, {"validation", pendingValidation}, {"priorChecks", prior}};
                 if (!state.verifiedChecks.empty())
                     state.reviewRequest["verifiedChecks"] = state.verifiedChecks;
+                if (!state.verifiedAlternatives.empty())
+                    state.reviewRequest["verifiedAlternatives"] = state.verifiedAlternatives;
                 state.reviewOrigin = inputBatches.size() - 1;
             };
             auto rememberPotential = [&](const std::string& id, const Json& validation, const Json& checks,
@@ -1622,7 +1658,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         candidateIds.insert(id);
                         collect(candidate.at("logic"));
                         if (const auto* request = reviewRequest(id))
-                            for (const auto* field : {"priorChecks", "verifiedChecks"})
+                            for (const auto* field : {"priorChecks", "verifiedChecks", "verifiedAlternatives"})
                                 if (request->contains(field))
                                     for (const auto& check : request->at(field))
                                         locations.insert(check.value("passageId", std::string{}));
