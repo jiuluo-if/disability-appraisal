@@ -569,6 +569,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json verifiedChecks = Json::object();
             Json verifiedAlternatives = Json::array();
             Json reviewRequest = nullptr;
+            bool reviewQueued = false;
             bool bindingPending = false;
             size_t reviewOrigin = 0;
         };
@@ -733,7 +734,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Json inputBatches = Json::array();
         Strings globalModelIds, programConfirmedIds;
         Json separateConclusions = Json::array();
-        Strings pendingReview;
         Strings deferredGlobalReviews;
         std::map<std::string, Strings> factPassages;
         std::map<std::string, std::vector<const Fact*>> passageFacts;
@@ -1209,7 +1209,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (bindingUnresolved && satisfiedLogic(candidate->at("logic"), [&](const Json& leaf) {
                         return proven.count(leaf.value("conditionId", std::string{})) != 0;
                     })) candidateStates[id].bindingPending = true;
-                pendingReview.push_back(id);
                 std::set<std::string> failed;
                 std::set<std::string> optionalAlternatives;
                 std::function<void(const Json&)> collectOptionalIds = [&](const Json& node) {
@@ -1254,6 +1253,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
                 auto& state = candidateStates[id];
                 state.reviewRequest = {{"clauseId", id}, {"validation", pendingValidation}, {"priorChecks", prior}};
+                state.reviewQueued = true;
                 state.reviewOrigin = inputBatches.size() - 1;
             };
             auto rememberPotential = [&](const std::string& id, const Json& validation, const Json& checks,
@@ -1609,9 +1609,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // Collect outstanding proposals from every necessary retrieval
                 // batch before reviewing them together.
                 expandRelevant(batchIndex);
-                if (batchIndex == batches.size() && !pendingReview.empty()) {
+                const bool hasQueuedReview = std::any_of(candidateStates.begin(), candidateStates.end(),
+                    [](const auto& entry) { return entry.second.reviewQueued; });
+                if (batchIndex == batches.size() && hasQueuedReview) {
                     Json reviewCandidates = Json::array();
-                    for (const auto& id : pendingReview) {
+                    for (auto& [id, state] : candidateStates) {
+                        if (!state.reviewQueued) continue;
                         bool found = false;
                         for (const auto& batch : batches) {
                             const auto candidate = std::find_if(batch.candidates.begin(), batch.candidates.end(),
@@ -1624,8 +1627,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             break;
                         }
                         if (!found) throw std::logic_error("missing review candidate");
+                        state.reviewQueued = false;
                     }
-                    pendingReview.clear();
                     // A later proposal may already have verified a clause
                     // queued earlier in this batch. Its old review request
                     // must not cause another model call or overwrite it.
