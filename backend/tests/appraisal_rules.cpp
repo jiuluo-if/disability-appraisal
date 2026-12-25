@@ -7,6 +7,27 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            const auto& standard = catalog("injury");
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"左额顶部有一长4.0cm的创口。", false}, {"左前额部有一长4.0cm的创口。", true}}) {
+                std::vector<Source> sources{{"description", normalize(text)}};
+                Material material(sources, "");
+                auto evidence = verify(material, sources, Json::array(), true, &standard);
+                Json predicate = {{"field", "wound_length_cm"}, {"operator", "gte"}, {"value", 4.5}, {"unit", "cm"},
+                    {"evidenceGroups", Json::array({Json::array({"面部", "前额", "额部"}), Json::array({"创口", "瘢痕"})})}};
+                Json candidate = {{"text", "面部单个创口或者瘢痕长度4.5cm以上"}, {"logic", {
+                    {"conditionId", "C:0"}, {"text", "面部单个创口或者瘢痕长度4.5cm以上"}, {"measurementPredicate", predicate}}}};
+                Json validation = Json::array({{{"conditionId", "C:0"}, {"reason", "measurement_not_verified"}}});
+                Json checks = Json::array({{{"conditionId", "C:0"}, {"relation", "direct"},
+                    {"quote", normalize(text.substr(0, text.size() - std::string("。").size()))},
+                    {"passageId", material.passages.front().id()}}});
+                if (medicalPendingSupport(candidate, validation, checks, material, evidence) != expected) {
+                    std::cerr << "Pending wound measurements must retain their anatomical scope\n";
+                    return 1;
+                }
+            }
+        }
+        {
             Json candidate = {{"text", "四肢长骨粉碎性骨折或者两处以上骨折"},
                 {"logic", {{"op", "any"}, {"children", Json::array({
                     Json{{"conditionId", "C:0"}, {"text", "四肢长骨粉碎性骨折"}},

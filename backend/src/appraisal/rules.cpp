@@ -81,6 +81,21 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             if (std::none_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
                     return p.id() == passage && material.inScope(p) && contains(p.text, quote);
                 })) continue;
+            if (leaf->second->contains("measurementPredicate")) {
+                const auto& predicate = leaf->second->at("measurementPredicate");
+                if (predicate.contains("evidenceGroups") &&
+                    (predicate.value("field", "") == "wound_length_cm" ||
+                     predicate.value("field", "") == "aggregate_wound_length_cm")) {
+                    bool foundReading = false, matchingReading = false;
+                    for (const auto& fact : evidence.facts)
+                        if (fact.eligible && fact.field == "wound_length_cm" &&
+                            linkedFactForPassage(evidence, fact.id, passage, quote)) {
+                            foundReading = true;
+                            matchingReading |= woundMatchesPredicate(fact, predicate.at("evidenceGroups"));
+                        }
+                    if (foundReading && !matchingReading) continue;
+                }
+            }
             // Reuse the ordinary source-context check so a cropped denial,
             // historical finding or another person's finding cannot hold a grade.
             const bool absence = hasAny(text, {"无功能障碍", "无明显功能障碍", "无活动受限"});
@@ -1413,8 +1428,11 @@ Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const st
     if (resolved)
         logic["locked"] = true;
     if (!resolved) {
-        if (node.contains("predicate"))
+        if (node.contains("predicate")) {
             logic["measurementPending"] = true;
+            // Internal evidence scope, omitted from the compact model input.
+            logic["measurementPredicate"] = node.at("predicate");
+        }
         bool related = false;
         if (node.contains("factMatch"))
             for (const auto& fact : ctx.evidence.facts)
