@@ -166,6 +166,7 @@ struct Check {
     std::vector<size_t> leaves;
     std::vector<ProofPath> paths;
 };
+using LeafCache = std::map<const Json*, Check>;
 
 bool hasField(const Json& spec, const Fact& fact) {
     if (spec.at("field") == fact.field)
@@ -1418,17 +1419,21 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     return result;
 }
 
-Check tree(const Json& node, const Context& ctx, const std::string& relationText = {}) {
+Check tree(const Json& node, const Context& ctx, const std::string& relationText = {}, LeafCache* cache = nullptr) {
     auto op = node.at("op").get<std::string>();
-    if (op == "condition")
-        return leaf(node, ctx);
+    if (op == "condition") {
+        if (!cache) return leaf(node, ctx);
+        const auto found = cache->find(&node);
+        if (found != cache->end()) return found->second;
+        return cache->emplace(&node, leaf(node, ctx)).first->second;
+    }
     if (op == "not") {
         if (node.contains("confirmedBy")) {
             auto confirmed = leaf({{"factMatch", node["confirmedBy"]}}, ctx);
             if (confirmed.met == true)
                 return confirmed;
         }
-        auto result = tree(node.at("children").at(0), ctx);
+        auto result = tree(node.at("children").at(0), ctx, {}, cache);
         if (result.met) {
             result.met = !*result.met;
             result.paths.clear();
@@ -1439,7 +1444,7 @@ Check tree(const Json& node, const Context& ctx, const std::string& relationText
     }
     std::vector<Check> children;
     for (const auto& child : node.at("children"))
-        children.push_back(tree(child, ctx));
+        children.push_back(tree(child, ctx, {}, cache));
     return combineChecks(node, children, relationText.empty() ? node.value("sourceText", std::string{}) : relationText,
                          !relationText.empty() && ctx.evidence.conflicts.empty());
 }
@@ -1560,15 +1565,15 @@ bool lockedCondition(const Json& node) {
            hasAny(text, {"不含", "除外", "排除"});
 }
 
-Json modelLogic(const Json& node, const Context& ctx, size_t& index) {
+Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* cache = nullptr) {
     const auto op = node.at("op").get<std::string>();
     if (op == "all" || op == "any") {
         Json children = Json::array();
         for (const auto& child : node.at("children"))
-            children.push_back(modelLogic(child, ctx, index));
+            children.push_back(modelLogic(child, ctx, index, cache));
         return {{"op", op}, {"children", children}};
     }
-    auto result = tree(node, ctx);
+    auto result = tree(node, ctx, {}, cache);
     Strings proof;
     for (const auto* f : result.proof)
         if (f->eligible)
@@ -1579,15 +1584,15 @@ Json modelLogic(const Json& node, const Context& ctx, size_t& index) {
             {"locked", lockedCondition(node)}, {"factIds", proof}};
 }
 
-Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const std::string& clauseId) {
+Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const std::string& clauseId, LeafCache* cache) {
     const auto op = node.at("op").get<std::string>();
     if (op == "all" || op == "any") {
         Json children = Json::array();
         for (const auto& child : node.at("children"))
-            children.push_back(evidenceLogic(child, ctx, index, clauseId));
+            children.push_back(evidenceLogic(child, ctx, index, clauseId, cache));
         return {{"op", op}, {"children", children}};
     }
-    auto logic = modelLogic(node, ctx, index);
+    auto logic = modelLogic(node, ctx, index, cache);
     logic["conditionId"] = clauseId + ":" + std::to_string(index - 1);
     const bool resolved = logic.at("state") != "unknown";
     if (resolved)
@@ -2233,8 +2238,9 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         rawIds.push_back(id);
         const auto& annotation = clause.at("conditionLogic");
         const bool opaque = annotation.at("annotation") != "explicit";
+        LeafCache cache;
         if (!opaque) {
-            const auto check = tree(annotation.at("logic"), ctx, clause.at("text").get<std::string>());
+            const auto check = tree(annotation.at("logic"), ctx, clause.at("text").get<std::string>(), &cache);
             if (check.met == false && !check.proof.empty()) {
                 filtered.push_back({{"clauseId", id}, {"reason", "explicit_contradiction"}});
                 continue;
@@ -2247,7 +2253,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
                      {"text", clause.at("text")}, {"state", "semantic_pending"}, {"locked", true},
                      {"factIds", Json::array()}};
         } else {
-            logic = evidenceLogic(annotation.at("logic"), ctx, index, id);
+            logic = evidenceLogic(annotation.at("logic"), ctx, index, id, &cache);
         }
         Json candidate = {{"clauseId", id}, {"grade", clause.at("grade")},
                           {"category", clause.at("category")}, {"text", clause.at("text")},
