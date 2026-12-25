@@ -1664,11 +1664,11 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
     if (matchingGroup(anatomicalGroups()) && matchingGroup(injuryTypeGroups()))
         return true;
     // A direct proposal may describe a clinical sign in different words.
-    // Accept the same semantic proposal as a synonym when the rationale
-    // explicitly explains the correspondence. The caller still checks the
-    // source, site, qualifiers and causal scope.
-    return hasAny(rationale, {"属于", "符合", "对应", "等同", "表现为", "提示", "相当于"}) &&
-           semanticSite(text, quote);
+    // A rationale may identify both findings without using a fixed relation word.
+    // The caller still checks the source, site, qualifiers and causal scope.
+    const bool explains = (contains(rationale, normalize(quote)) && contains(rationale, normalize(text))) ||
+        hasAny(rationale, {"属于", "符合", "对应", "等同", "表现为", "提示", "相当于"});
+    return explains && semanticSite(text, quote);
 }
 
 // A model can locate an omitted measurement. Only an exact, single reading

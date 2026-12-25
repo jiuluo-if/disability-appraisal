@@ -197,6 +197,12 @@ int main(int argc, char** argv) {
                     std::cerr << "Equivalent clinical support must not depend on direct versus synonym wording\n";
                     return 1;
                 }
+                checks[0]["rationale"] = "巴宾斯基征阳性；神经系统症状和体征";
+                Evidence rephrased;
+                if (confirmModelClause(standard, material, rephrased, "5.3.4.b", checks, true).status != "preliminary") {
+                    std::cerr << "An explicit clinical correspondence must not require a relation word\n";
+                    return 1;
+                }
                 for (const char* rationale : {"不能据此提示神经系统体征", "无法确认该患者存在神经系统体征",
                                                "不符合该患者存在神经系统体征的条件"}) {
                     checks[0]["rationale"] = rationale;
