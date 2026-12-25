@@ -2224,7 +2224,35 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     auto& facts = selectedFacts;
                     std::map<std::string, std::string> remap;
                     std::vector<size_t> added;
+                    std::set<std::string> needed;
+                    std::vector<std::string> pendingFacts;
+                    auto need = [&](const Json& ids) {
+                        for (const auto& id : ids)
+                            if (id.is_string() && needed.insert(id.get<std::string>()).second)
+                                pendingFacts.push_back(id.get<std::string>());
+                    };
+                    auto needPath = [&](const Json& path) {
+                        for (const auto& condition : path) {
+                            need(condition.at("factIds"));
+                            if (condition.contains("model") && condition.at("model").contains("factIds"))
+                                need(condition.at("model").at("factIds"));
+                        }
+                    };
+                    needPath(ref.at("conditions"));
+                    if (ref.contains("proofAlternatives"))
+                        for (const auto& path : ref.at("proofAlternatives")) needPath(path);
+                    for (const auto& conflict : other.evidence.conflicts)
+                        if (conflict.contains("factIds")) need(conflict.at("factIds"));
+                    std::map<std::string, const Fact*> sourceFacts;
+                    for (const auto& fact : other.evidence.facts) sourceFacts.emplace(fact.id, &fact);
+                    for (size_t j = 0; j < pendingFacts.size(); ++j) {
+                        const auto foundFact = sourceFacts.find(pendingFacts[j]);
+                        if (foundFact == sourceFacts.end()) continue;
+                        for (const auto& parent : foundFact->second->parents)
+                            if (needed.insert(parent).second) pendingFacts.push_back(parent);
+                    }
                     for (const auto& fact : other.evidence.facts) {
+                        if (!needed.count(fact.id)) continue;
                         const auto position = factPositions.find(fact.id);
                         auto comparable = fact;
                         bool parentsResolved = true;
