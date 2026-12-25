@@ -18,7 +18,7 @@ def leaves(node):
 
 class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
-                 budget_probe=False, extraction_gap=False):
+                 budget_probe=False, extraction_gap=False, nonselected_proof=False):
         steps = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
 
@@ -166,7 +166,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                             lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
                             output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
                         else:
-                            output = {"clauseId": "5.9.3.e", "reason": "比较已核验条例"}
+                            output = {"clauseId": "5.9.2.l" if nonselected_proof else "5.9.3.e", "reason": "比较已核验条例"}
                     elif "choices" in context and "clauses" in context:
                         steps.append("global")
                         if context.get("sourcePassagesScoped"):
@@ -194,7 +194,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                             leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                         if "conditionId" in l and "不愈合" in l.get("text", ""))
                             passage = next(p for p in context["sourcePassages"] if quote in p["text"])
-                            output.update(status="grade", clauseId="5.9.2.l", checks=[{
+                            if nonselected_proof:
+                                steps.append("nonselected_proof")
+                            output.update(status="grade", clauseId="5.9.3.e" if nonselected_proof else "5.9.2.l", checks=[{
                                 "conditionId": leaf["conditionId"], "quote": quote, "passageId": passage["passageId"],
                                 "factIds": [], "relation": "subtype", "rationale": "核对不愈合"
                             }])
@@ -366,6 +368,9 @@ class GlobalAssessmentTest(unittest.TestCase):
             if extraction_gap:
                 self.assertIn("raw_gap_visible", steps)
                 return result
+            if nonselected_proof:
+                self.assertIn("nonselected_proof", steps)
+                self.assertGreaterEqual(steps.count("global"), 2)
             if nonunion == "bare_with_evidence":
                 return result
             if nonunion is False:
@@ -492,6 +497,11 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_overflow_resolves_pending_candidate_separately(self):
         result = self.run_case(True, padding="overflow")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_global_comparison_retains_nonselected_complete_proof(self):
+        result = self.run_case(True, nonselected_proof=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 

@@ -1866,26 +1866,54 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                             "sourcePassages提供已引用证据的原文语境。"
                             "sourcePassagesScoped为true时仅提供相关引文语境，缺少证据不能作为反证。"
-                            "选择已核验条例时，checks可填写待核较重条例的明确反证，缺材料填unknown。"
+                            "checks可同时填写其他待核条例已找到的条件证据或明确反证，缺材料填unknown。"
                             "无法确定较重候选适用关系时status填review且clauseId为null。"
                             "同一损伤选择实际适用的最高等级，独立损伤分别核对。已核验条例无需重复引文。",
                             comparisonContext.dump(), allowed, grades, true);
                         const auto selectedClause = comparison.value("clauseId", Json(nullptr));
+                        std::set<std::string> sentPassages;
+                        for (const auto& passage : comparisonContext.at("sourcePassages"))
+                            sentPassages.insert(passage.at("passageId").get<std::string>());
+                        auto locatedChecks = [&](const std::string& id) {
+                            Json located = Json::array();
+                            for (auto check : comparison.at("checks"))
+                                if (check.value("conditionId", std::string{}).rfind(id + ":", 0) == 0 &&
+                                    (check.value("status", std::string{}) == "unknown" ||
+                                     sentPassages.count(check.value("passageId", std::string{})))) {
+                                    check["factIds"] = Json::array();
+                                    located.push_back(std::move(check));
+                                }
+                            return located;
+                        };
                         for (const auto& alternative : pending) {
-                                const auto otherId = alternative.at("clauseId").get<std::string>();
-                                if (comparison.value("status", std::string{}) == "grade" && selectedClause == otherId) continue;
-                                Json checks = Json::array();
-                                for (const auto& check : comparison.at("checks"))
-                                    if (check.value("conditionId", std::string{}).rfind(otherId + ":", 0) == 0)
-                                        checks.push_back(check);
-                                if (checks.empty()) continue;
-                                Json validation = Json::array();
-                                const bool excluded = confirmExclusions(material, Json::array({alternative}), checks,
-                                                                        &evidence, true, &validation);
-                                comparison["pendingExclusions"].push_back({{"clauseId", otherId}, {"excluded", excluded},
-                                                                          {"validation", validation}});
-                                if (excluded) clearPotential(otherId);
+                            const auto otherId = alternative.at("clauseId").get<std::string>();
+                            if (comparison.value("status", std::string{}) == "grade" && selectedClause == otherId) continue;
+                            const auto checks = locatedChecks(otherId);
+                            if (checks.empty()) continue;
+                            Json validation = Json::array();
+                            const bool excluded = confirmExclusions(material, Json::array({alternative}), checks,
+                                                                    &evidence, true, &validation);
+                            comparison["pendingExclusions"].push_back({{"clauseId", otherId}, {"excluded", excluded},
+                                                                      {"validation", validation}});
+                            if (excluded) clearPotential(otherId);
+                            else {
+                                // A comparison can also supply a complete proof for a
+                                // nonselected candidate. Retain it for the next global
+                                // choice instead of leaving it as an unresolved blocker.
+                                auto trial = evidence;
+                                auto restored = restoreChecks(otherId, selectUnresolvedChecks(
+                                    Json::array({alternative}), otherId, confirmSiteMappings(otherId, checks), material, trial));
+                                auto verified = confirmModelClause(standard, material, trial, otherId, restored, true);
+                                rememberChecks(otherId, restored, verified);
+                                if (verified.status == "preliminary") {
+                                    proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                                    appendUnique(programConfirmedIds, otherId);
+                                    clearPotential(otherId);
+                                    rebuildComparison = true;
+                                }
+                            }
                         }
+                        if (rebuildComparison) continue;
                         if (comparison.value("status", std::string{}) == "grade" && selectedClause.is_string()) {
                             const auto id = selectedClause.get<std::string>();
                             auto candidate = std::find_if(pending.begin(), pending.end(),
@@ -1893,7 +1921,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (candidate != pending.end()) {
                                 auto trial = evidence;
                                 auto checks = selectUnresolvedChecks(pending, id,
-                                    confirmSiteMappings(id, comparison.at("checks")), material, trial);
+                                    confirmSiteMappings(id, locatedChecks(id)), material, trial);
                                 const auto restored = restoreChecks(id, checks);
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
                                 comparison["pendingValidation"] = verified.diagnostics;
