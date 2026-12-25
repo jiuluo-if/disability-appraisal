@@ -701,6 +701,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         Json exclusionChecks = Json::array();
         Strings exclusionQuotes;
+        auto sameExclusion = [](const Json& prior, const Json& check) {
+            for (const char* key : {"conditionId", "status", "relation", "passageId", "quote"})
+                if (prior.value(key, std::string{}) != check.value(key, std::string{})) return false;
+            return true;
+        };
+        auto rememberExclusions = [&](const Json& checks) {
+            for (const auto& check : checks) {
+                const bool duplicate = std::any_of(exclusionChecks.begin(), exclusionChecks.end(),
+                    [&](const Json& prior) { return sameExclusion(prior, check); });
+                if (!duplicate) exclusionChecks.push_back(check);
+            }
+        };
         Json inputBatches = Json::array();
         Strings globalModelIds, programConfirmedIds;
         Json separateConclusions = Json::array();
@@ -1331,11 +1343,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                      std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end())) &&
                     !scopedExclusions.empty();
                 const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks, &evidence);
-                if (exclusionProposed) {
-                    for (const auto& check : scopedChecks) {
-                        exclusionChecks.push_back(check);
-                    }
-                }
+                if (excluded) rememberExclusions(scopedChecks);
                 // A batch may establish a clause-level exclusion while still
                 // lacking enough evidence for a case-level negative. Preserve
                 // that proof for the global comparison without accepting it.
@@ -1350,7 +1358,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 negatives.push_back(check);
                         if (!negatives.empty() && exclusionCitationsValid(negatives) &&
                             confirmExclusions(material, Json::array({candidate}), negatives, &evidence)) {
-                            for (const auto& check : negatives) exclusionChecks.push_back(check);
+                            rememberExclusions(negatives);
                         }
                     }
                 }
@@ -2203,7 +2211,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             throw;
                     }
                     if (exclusionComparison.is_object() && exclusionComparison.at("status") == "not_minor") {
-                        const auto& checks = exclusionComparison.at("checks");
+                        Json checks = exclusionChecks;
+                        for (const auto& check : exclusionComparison.at("checks"))
+                            if (std::none_of(checks.begin(), checks.end(), [&](const Json& prior) { return sameExclusion(prior, check); }))
+                                checks.push_back(check);
                         auto scope = exclusionScope(allCandidates, checks, &evidence);
                         std::set<std::string> permitted(ids.begin(), ids.end());
                         const bool inScope = !scope.empty() && std::all_of(scope.begin(), scope.end(), [&](const Json& c) {
