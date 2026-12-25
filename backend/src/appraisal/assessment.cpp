@@ -39,6 +39,7 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
                     "state为satisfied或contradicted的条件已由程序核验，直接复用，checks无需重复。"
                     "bindingPending为true时单项已满足，仍需核对损伤关联；仅在原文明示因果时以causal引用完整关联原文。"
                     "facts以passageIds定位原文，未列assertion表示reported，number和unit为实测值及单位。"
+                    "单一passageIds且无finding或quote时，可直接读取对应原文。"
                     "retrievalInjuryId仅为检索线索，需依原文核实损伤关系。"
                     "条件中的factIds是可选见证，结合facts中的injuryId选择同一损伤的证据；仅标准允许时跨损伤累计。"
                     "checks填写选中条例及其他可能改变等级的候选的未解决条件，包含conditionId、passageId、factIds、quote、rationale、relation。"

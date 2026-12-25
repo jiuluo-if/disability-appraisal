@@ -180,7 +180,9 @@ Json modelFact(const Fact& fact, const Strings& passageIds, bool exactPassage) {
         const auto value = dimensions.at(group).at(key);
         if (result.contains(target) && result.at(target) != value)
             return;
-        if (!(std::string(key) == "finding" && value == fact.evidence && result.contains("evidence")))
+        const bool quotedFinding = std::string(key) == "finding" && value == fact.evidence &&
+            (result.contains("evidence") || (exactPassage && passageIds.size() == 1));
+        if (!quotedFinding)
             result[target] = value;
         dimensions[group].erase(key);
         if (dimensions.at(group).empty())

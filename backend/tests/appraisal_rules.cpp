@@ -2469,10 +2469,13 @@ int main(int argc, char** argv) {
         literal.id = "F2"; literal.field = "clinical_finding"; literal.value = "左膝骨折";
         literal.evidence = "左膝骨折"; literal.certainty = "reported";
         const auto compact = modelFact(literal, {"description@0"});
+        const auto exact = modelFact(literal, {"description@0"}, true);
+        const auto multiple = modelFact(literal, {"description@0", "description@8"}, true);
         literal.field = "symptom"; literal.value = "疼痛"; literal.evidence = "左膝疼痛";
         const auto symptom = modelFact(literal, {"description@0"});
         const auto wholePassage = modelFact(literal, {"description@0"}, true);
-        if (compact.value("finding", std::string{}) != "左膝骨折" ||
+        if (exact.contains("finding") || exact.contains("quote") || !multiple.contains("finding") ||
+            compact.value("finding", std::string{}) != "左膝骨折" ||
             symptom.value("quote", std::string{}) != "左膝疼痛" || wholePassage.contains("quote") ||
             !wholePassage.contains("passageIds")) {
             std::cerr << "Compact facts must identify their exact local finding within a passage\n";
