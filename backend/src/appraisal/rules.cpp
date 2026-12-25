@@ -2614,9 +2614,10 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
                 // one. Keep opposing grounded verdicts for review.
                 const bool oldGrounded = result[it->second].at("status") != "unknown" && grounded(result[it->second]);
                 const bool newGrounded = check.at("status") != "unknown" && grounded(check);
-                if (!oldGrounded && newGrounded)
+                if (result[it->second].at("status") == "unknown" || (!oldGrounded && newGrounded))
                     result[it->second] = check;
-                else if (check.at("status") != "unknown" && (oldGrounded == newGrounded))
+                else if (result[it->second].at("status") != "unknown" && check.at("status") != "unknown" &&
+                         oldGrounded == newGrounded)
                     result.push_back(check);
             }
             else if (!grounded(result[it->second]) && grounded(check))
@@ -2765,8 +2766,12 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 return reject("invalid_condition_index");
             index = check.at("index").get<size_t>();
         }
+        // Unknown supplies no witness or contradiction. A prior batch may
+        // report it alongside a later grounded verdict for the same leaf.
+        if (evidenceDriven && check.value("status", "") == "unknown") continue;
         auto [entry, inserted] = indexed.emplace(index, check);
         if (!inserted) {
+            if (evidenceDriven && entry->second == check) continue;
             if (evidenceDriven && entry->second.value("status", "") == "satisfied" &&
                 check.value("status", "") == "satisfied" && groundedQuote(entry->second) && groundedQuote(check)) {
                 auto& alternatives = alternativeVerdicts[index];

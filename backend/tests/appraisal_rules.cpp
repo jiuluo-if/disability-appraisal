@@ -3399,6 +3399,13 @@ int main(int argc, char** argv) {
                 {"relation", i ? "contradiction" : "direct"}, {"quote", evidence.facts[i].evidence},
                 {"passageId", material.passages[i].id()}, {"factIds", Json::array()}, {"rationale", "核对侧别和损伤"}});
         const auto first = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
+        auto withUnknown = checks;
+        auto unknown = checks[0];
+        unknown["status"] = "unknown"; unknown["relation"] = "unknown";
+        withUnknown.insert(withUnknown.begin(), unknown);
+        const auto unknownFirst = confirmModelClause(standard, material, evidence, "5.2.5.d", withUnknown, true);
+        std::reverse(withUnknown.begin(), withUnknown.end());
+        const auto unknownLast = confirmModelClause(standard, material, evidence, "5.2.5.d", withUnknown, true);
         std::reverse(checks.begin(), checks.end());
         const auto reversed = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
         evidence.facts[1].injuryEntity = "I1";
@@ -3425,7 +3432,8 @@ int main(int argc, char** argv) {
             if (ref.contains("proofAlternatives"))
                 for (const auto& path : ref.at("proofAlternatives")) inspect(path);
         }
-        if (first.status != "preliminary" || reversed.status != "preliminary" || conflict.status == "preliminary" ||
+        if (first.status != "preliminary" || unknownFirst.status != first.status || unknownLast.status != first.status ||
+            reversed.status != "preliminary" || conflict.status == "preliminary" ||
             remaining.status != "preliminary" || disputedWitness) {
             std::cerr << "Opposing checks must respect distinct injury identities and input order\n";
             ++failures;
