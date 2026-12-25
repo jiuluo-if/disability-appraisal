@@ -805,22 +805,37 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         }
         std::vector<std::vector<std::pair<size_t, int>>> passageHits(material.passages.size());
         if (evidenceDriven) {
+            // Identical passages with identical linked facts have the same
+            // retrieval result. Keep passage positions separate for citations.
+            using PassageQuery = std::pair<std::string, Strings>;
+            std::map<PassageQuery, std::vector<std::pair<size_t, int>>> cachedHits;
             for (size_t i = 0; i < material.passages.size(); ++i) {
                 const auto& p = material.passages[i];
                 if (!material.inScope(p))
                     continue;
-                std::vector<Fact> linked;
+                std::vector<const Fact*> linked;
+                Strings linkedIds;
                 const auto linkedFacts = passageFacts.find(p.id());
                 if (linkedFacts != passageFacts.end())
                     for (const auto* f : linkedFacts->second)
-                        if (f->event.empty() || p.event.empty() || f->event == p.event)
-                            linked.push_back(*f);
-                auto& hits = passageHits[i];
-                for (auto hit : standard.searchEvidence(p.text, 12, linked))
+                        if (f->event.empty() || p.event.empty() || f->event == p.event) {
+                            linked.push_back(f);
+                            linkedIds.push_back(f->id);
+                        }
+                auto [entry, inserted] = cachedHits.try_emplace(PassageQuery{p.text, std::move(linkedIds)});
+                auto& hits = entry->second;
+                if (!inserted) {
+                    passageHits[i] = hits;
+                    continue;
+                }
+                std::vector<Fact> observations;
+                for (const auto* fact : linked) observations.push_back(*fact);
+                for (auto hit : standard.searchEvidence(p.text, 12, observations))
                     hits.emplace_back(hit, 1);
-                if (!linked.empty())
-                    for (auto hit : standard.searchEvidence("", 12, linked))
+                if (!observations.empty())
+                    for (auto hit : standard.searchEvidence("", 12, observations))
                         hits.emplace_back(hit, 2);
+                passageHits[i] = hits;
             }
         }
         if (evidenceDriven && !batches.empty() && !proposals.empty()) {
