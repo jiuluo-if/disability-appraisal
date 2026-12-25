@@ -121,10 +121,18 @@ def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recal
     traces = [diagnostics.get("conditionValidation") or []]
     traces.extend((batch.get("validation") or {}).get("conditionValidation") or []
                   for batch in diagnostics.get("inputBatches") or [])
+    relevant_trace = False
+    binding_unresolved = False
     for trace in traces:
         for item in trace:
-            if item.get("conditionId") in required:
-                reasons.setdefault(item["conditionId"], set()).add(item.get("reason"))
+            cid = item.get("conditionId")
+            if not isinstance(cid, str):
+                continue
+            if cid in required or cid in allowed or any(cid.startswith(clause + ":") for clause in allowed):
+                relevant_trace = True
+                binding_unresolved |= item.get("reason") == "condition_or_injury_binding_unresolved"
+            if cid in required:
+                reasons.setdefault(cid, set()).add(item.get("reason"))
     unanswered, semantic_unresolved = [], []
     for batch in diagnostics.get("inputBatches") or []:
         selected = batch.get("modelClauseId")
@@ -149,13 +157,18 @@ def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recal
         "requiredConditionContradicted": any("objective_contradicted" in r for r in reasons.values()) if reasons else None,
         "requiredSemanticUnresolved": any(r.intersection({"semantic_unresolved", "semantic_grounding_missing", "site_unconfirmed"})
                                           for r in reasons.values()) if reasons else None,
-        "injuryBindingUnresolved": any("condition_or_injury_binding_unresolved" in r for r in reasons.values()) if reasons else None,
+        "injuryBindingUnresolved": binding_unresolved if relevant_trace else None,
         # These are observable pipeline signals, not clinical error labels.
         "modelConditionUnanswered": any(unanswered) if unanswered else None,
         "semanticValidationUnresolved": any(semantic_unresolved) if semantic_unresolved else None,
         "falseReject": expected["status"] == "preliminary" and actual_status in ("insufficient", "needs_review", "review", "not_minor"),
         "falseRelease": actual_status == "preliminary" and
                         (expected["status"] != "preliminary" or actual_grade != expected["grade"]),
+        "wrongGrade": (actual_status == "preliminary" and actual_grade != expected["grade"])
+                      if expected["status"] == "preliminary" else None,
+        "correctGradeOutput": (actual_status == "preliminary" and actual_grade == expected["grade"])
+                              if expected["status"] == "preliminary" else None,
+        "negativeMatch": actual_status == "not_minor" if expected["status"] == "not_minor" else None,
         "statusError": actual_status != expected["status"],
     }
 
@@ -232,6 +245,8 @@ def failure_stage(allowed, expected_grade, actual_grade, actual_status, diagnost
             reason = comparison.get("validationReason")
             if reason in ("unresolved_higher_grade_clause", "unresolved_review_only_clause"):
                 return "global_pending_higher_clause"
+            if reason == "unresolved_relevant_clause":
+                return "global_pending_relevant_clause"
             if reason == "higher_validated_grade":
                 return "global_selection_conflict"
             if comparison.get("clauseId") is None:
