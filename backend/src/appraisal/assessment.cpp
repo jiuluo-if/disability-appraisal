@@ -589,7 +589,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     return item.value("conditionId", std::string{}) == cid;
                 });
                 if (current == checks.end()) checks.push_back(check);
-                else if (current->value("status", std::string{}) == "unknown") *current = check;
+                else if (current->value("status", std::string{}) != "contradicted") *current = check;
+                else {
+                    // Keep the verified support alongside a new contradiction
+                    // so the validator can require resolution of the conflict.
+                    checks.push_back(check);
+                }
             }
             return checks;
         };

@@ -72,7 +72,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if nonunion == "partial_proof":
+                    if nonunion in ("partial_proof", "repeated_proof"):
                         clause = clauses.get("5.9.2.c")
                         if clause:
                             nodes = [n for n in leaves(clause["logic"]) if "conditionId" in n]
@@ -91,6 +91,11 @@ class GlobalAssessmentTest(unittest.TestCase):
                             output.update(status="grade" if reviewing else "review", clauseId="5.9.2.c", checks=[{
                                 "conditionId": node["conditionId"], "quote": partial_quote, "passageId": passage["passageId"],
                                 "factIds": [], "relation": "synonym", "rationale": "核对临床损伤及肌力记录"}])
+                            if reviewing and nonunion == "repeated_proof":
+                                saved_id = next(iter(request["verifiedChecks"]))
+                                output["checks"].append({"conditionId": saved_id, "quote": "右手肌瘫",
+                                    "passageId": passage["passageId"], "factIds": [], "relation": "direct",
+                                    "rationale": "重复判断已核验条件"})
                     elif nonunion == "negative_review":
                         if "exclusionCandidates" in context:
                             steps.append("global_negative")
@@ -239,7 +244,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.fail("鉴定服务启动失败")
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
-            if nonunion == "partial_proof":
+            if nonunion in ("partial_proof", "repeated_proof"):
                 description = "右正中神经肘上段损伤遗留右手肌瘫（肌力2级）。"
             elif nonunion == "bare_with_evidence":
                 description += "右股骨骨折不愈合。"
@@ -284,7 +289,7 @@ class GlobalAssessmentTest(unittest.TestCase):
             if nonunion == "negative_review":
                 self.assertIn("global_negative", steps)
                 return result
-            if nonunion == "partial_proof":
+            if nonunion in ("partial_proof", "repeated_proof"):
                 self.assertIn("partial_review", steps, (steps, result["status"]))
                 return result
             if nonunion == "bare_with_evidence":
@@ -360,6 +365,11 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["status"], "preliminary", [
             (b.get("modelClauseId"), b.get("validation")) for b in
             result["retrievalDiagnostics"].get("inputBatches", []) if b.get("modelClauseId") == "5.9.2.c"])
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_review_preserves_verified_check_when_model_repeats_it(self):
+        result = self.run_case("repeated_proof")
+        self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 
     def test_global_conflict_requires_model_reconsideration(self):
