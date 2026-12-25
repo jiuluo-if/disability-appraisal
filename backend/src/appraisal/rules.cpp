@@ -2662,22 +2662,6 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             auto detail = condition(node, result);
             if (evidenceDriven) {
                 detail["conditionId"] = id + ":" + std::to_string(at);
-                if (result.met == true && node.contains("predicate"))
-                    for (const auto* fact : result.proof) {
-                        if (!fact->number || !fitsMeasurement(node.at("predicate"), *fact, evidence.facts)) continue;
-                        const auto age = ages.find(fact->event);
-                        const auto effective = threshold(node, age == ages.end() ? EventAges{} : age->second);
-                        if (!effective) continue;
-                        const auto& predicate = node.at("predicate");
-                        Json requirement = {{"field", predicate.at("field")}, {"operator", predicate.at("operator")},
-                            {"value", *effective}, {"unit", predicate.at("unit")}};
-                        if (node.contains("ageAdjustment")) {
-                            requirement["standardValue"] = predicate.at("value");
-                            requirement["ageAdjustment"] = node.at("ageAdjustment");
-                        }
-                        detail["verifiedRequirement"] = std::move(requirement);
-                        break;
-                    }
                 if (verdict != indexed.end())
                     for (const char* key : {"status", "quote", "passageId", "factIds", "rationale", "relation"})
                         if (verdict->second.contains(key))
@@ -2875,6 +2859,23 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         auto grounded = condition({{"conditionText", detail.at("condition")}}, selected);
         detail["factIds"] = grounded.at("factIds");
         detail["evidence"] = grounded.at("evidence");
+        const auto& node = *leaves.at(index);
+        if (evidenceDriven && node.contains("predicate"))
+            for (const auto* fact : selected.proof) {
+                if (!fact->number || !fitsMeasurement(node.at("predicate"), *fact, evidence.facts)) continue;
+                const auto age = ages.find(fact->event);
+                const auto effective = threshold(node, age == ages.end() ? EventAges{} : age->second);
+                if (!effective) continue;
+                const auto& predicate = node.at("predicate");
+                Json requirement = {{"field", predicate.at("field")}, {"operator", predicate.at("operator")},
+                    {"value", *effective}, {"unit", predicate.at("unit")}};
+                if (node.contains("ageAdjustment")) {
+                    requirement["standardValue"] = predicate.at("value");
+                    requirement["ageAdjustment"] = node.at("ageAdjustment");
+                }
+                detail["verifiedRequirement"] = std::move(requirement);
+                break;
+            }
         selectedConditions.push_back(std::move(detail));
     }
     conditions = std::move(selectedConditions);

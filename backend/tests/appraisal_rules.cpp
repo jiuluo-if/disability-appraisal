@@ -723,7 +723,7 @@ int main(int argc, char** argv) {
     }
     {
         auto standard = catalog("injury");
-        std::vector<Source> sources{{"description", normalize("受伤时年龄12岁。测量2.4cm。")}};
+        std::vector<Source> sources{{"description", normalize("受伤时年龄12岁。测量2.4cm。受伤时年龄25岁。复测3.2cm。")}};
         Material material(sources, "");
         Evidence evidence;
         Fact age{};
@@ -756,6 +756,18 @@ int main(int argc, char** argv) {
             !decision.refs.front().at("conditions").front().contains("verifiedRequirement") ||
             std::abs(decision.refs.front().at("conditions").front().at("verifiedRequirement").at("value").get<double>() - 2.4) > 1e-9) {
             std::cerr << "Verified requirements must retain the age-adjusted threshold\n";
+            ++failures;
+        }
+        Fact adultAge = age; adultAge.id = "F3"; adultAge.event = "E2"; adultAge.value = 25;
+        adultAge.number = 25; adultAge.evidence = "受伤时年龄25岁";
+        Fact adultMeasure = measure; adultMeasure.id = "F4"; adultMeasure.event = "E2";
+        adultMeasure.number = 3.2; adultMeasure.evidence = "复测3.2cm";
+        evidence.facts = {age, evidence.facts[1], adultAge, adultMeasure};
+        evidence.conflicts.push_back({{"factIds", Json::array({"F2", "disputed"})}});
+        const auto alternative = confirmModelClause(standard, material, evidence, "5.1.4.a", Json::array(), true);
+        if (alternative.status != "preliminary" || alternative.refs.empty() ||
+            std::abs(alternative.refs.front().at("conditions").front().at("verifiedRequirement").at("value").get<double>() - 3) > 1e-9) {
+            std::cerr << "The selected proof must retain its own age-adjusted threshold\n";
             ++failures;
         }
     }
