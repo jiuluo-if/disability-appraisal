@@ -3378,6 +3378,36 @@ int main(int argc, char** argv) {
             ++failures;
         }
     }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("左眶内壁骨折。右眶内壁未见骨折。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact positive{};
+        positive.id = "F1"; positive.field = "clinical_finding"; positive.value = "左眶内壁骨折";
+        positive.evidence = "左眶内壁骨折"; positive.source = "description"; positive.event = "E1";
+        positive.injuryEntity = "I1"; positive.eligible = true; positive.certainty = "reported";
+        positive.refs = Json::array({{{"passageId", material.passages[0].id()}}});
+        Fact negative = positive;
+        negative.id = "F2"; negative.evidence = "右眶内壁未见骨折"; negative.injuryEntity = "I2";
+        negative.eligible = false; negative.certainty = "excluded";
+        negative.refs = Json::array({{{"passageId", material.passages[1].id()}}});
+        evidence.facts = {positive, negative};
+        Json checks = Json::array();
+        for (size_t i = 0; i < 2; ++i)
+            checks.push_back({{"conditionId", "5.2.5.d:0"}, {"status", i ? "contradicted" : "satisfied"},
+                {"relation", i ? "contradiction" : "direct"}, {"quote", evidence.facts[i].evidence},
+                {"passageId", material.passages[i].id()}, {"factIds", Json::array()}, {"rationale", "核对侧别和损伤"}});
+        const auto first = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
+        std::reverse(checks.begin(), checks.end());
+        const auto reversed = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
+        evidence.facts[1].injuryEntity = "I1";
+        const auto conflict = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
+        if (first.status != "preliminary" || reversed.status != "preliminary" || conflict.status == "preliminary") {
+            std::cerr << "Opposing checks must respect distinct injury identities and input order\n";
+            ++failures;
+        }
+    }
     semantic("本次外伤后检查明确创伤性脑脓肿。", true);
     semantic("本次检查未见创伤性脑脓肿。", false);
     check("injury", "既往外伤性脑脓肿，本次外伤后检查正常。", "5.1.2.j", false);

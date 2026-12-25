@@ -2683,6 +2683,19 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     };
     std::map<size_t, Json> indexed;
     std::map<size_t, std::vector<Json>> alternativeVerdicts;
+    auto checkInjury = [&](const Json& check) -> std::optional<std::string> {
+        const auto quote = normalize(check.value("quote", std::string{}));
+        const auto passage = check.value("passageId", std::string{});
+        if (quote.empty() || passage.empty() || !groundedQuote(check)) return {};
+        std::set<std::string> entities;
+        for (const auto& fact : evidence.facts)
+            if (!fact.injuryEntity.empty() && contains(fact.evidence, quote) &&
+                (check.value("status", "") == "satisfied" ? fact.eligible : fact.certainty == "excluded") &&
+                std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
+                    return ref.value("passageId", std::string{}) == passage;
+                })) entities.insert(fact.injuryEntity);
+        return entities.size() == 1 ? std::optional<std::string>(*entities.begin()) : std::nullopt;
+    };
     for (auto check : checks) {
         if (!check.is_object())
             return reject("invalid_check");
@@ -2722,6 +2735,18 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         }
         auto [entry, inserted] = indexed.emplace(index, check);
         if (!inserted) {
+            const auto oldStatus = entry->second.value("status", "");
+            const auto newStatus = check.value("status", "");
+            if (evidenceDriven && ((oldStatus == "satisfied" && newStatus == "contradicted") ||
+                                   (oldStatus == "contradicted" && newStatus == "satisfied"))) {
+                const auto oldInjury = checkInjury(entry->second), newInjury = checkInjury(check);
+                if (oldInjury && newInjury && *oldInjury != *newInjury) {
+                    // A verified negative for a different injury cannot veto
+                    // this leaf's independently grounded positive witness.
+                    if (newStatus == "satisfied") entry->second = std::move(check);
+                    continue;
+                }
+            }
             if (evidenceDriven && entry->second.value("status", "") == "satisfied" &&
                 check.value("status", "") == "satisfied" && groundedQuote(entry->second) && groundedQuote(check)) {
                 auto& alternatives = alternativeVerdicts[index];

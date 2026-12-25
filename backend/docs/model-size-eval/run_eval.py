@@ -249,7 +249,7 @@ def failure_stage(allowed, expected_grade, actual_grade, actual_status, diagnost
 def replay_snapshot(cases, args):
     """Recheck stored proposals locally without calling an inference service."""
     by_id = {case["caseId"]: case for case in cases}
-    totals, reasons, seen_cases = Counter(), Counter(), set()
+    totals, reasons, combined_reasons, seen_cases = Counter(), Counter(), Counter(), set()
     with args.replay_snapshot.open(encoding="utf-8") as source:
         for line in source:
             if not line.strip():
@@ -264,6 +264,7 @@ def replay_snapshot(cases, args):
                 continue
             diag = row.get("retrievalDiagnostics") or {}
             proposals, seen = [], set()
+            by_clause = defaultdict(list)
             for batch in diag.get("inputBatches") or []:
                 checks_by_clause = defaultdict(list)
                 for check in batch.get("checks") or []:
@@ -275,6 +276,20 @@ def replay_snapshot(cases, args):
                     if key not in seen:
                         seen.add(key)
                         proposals.append({"clauseId": clause, "checks": checks})
+                        by_clause[clause].append(checks)
+            individual_count = len(proposals)
+            for clause, groups in by_clause.items():
+                if len(groups) < 2:
+                    continue
+                checks, fingerprints = [], set()
+                for group in groups:
+                    for check in group:
+                        fingerprint = tuple(check.get(key) for key in
+                                            ("conditionId", "status", "relation", "passageId", "quote"))
+                        if fingerprint not in fingerprints:
+                            fingerprints.add(fingerprint)
+                            checks.append(check)
+                proposals.append({"clauseId": clause, "checks": checks})
             snapshot = row.get("evidenceSnapshot") or {}
             # Only source text and recorded evidence enter the rule engine.
             request = {"description": case["description"], "clauses": [], "proposals": proposals,
@@ -287,15 +302,17 @@ def replay_snapshot(cases, args):
             result = json.loads(process.stdout)
             seen_cases.add(case["caseId"])
             totals["runs"] += 1
-            for proposal in result["replay"]:
-                totals["proposals"] += 1
-                totals["status:" + proposal["status"]] += 1
-                reasons.update(item["reason"] for item in
-                               proposal["validation"].get("conditionValidation", []) if "reason" in item)
+            for index, proposal in enumerate(result["replay"]):
+                combined = index >= individual_count
+                totals["combinedProposals" if combined else "proposals"] += 1
+                totals[("combinedStatus:" if combined else "status:") + proposal["status"]] += 1
+                (combined_reasons if combined else reasons).update(item["reason"] for item in
+                    proposal["validation"].get("conditionValidation", []) if "reason" in item)
     if args.case_id and not set(args.case_id) <= seen_cases:
         raise ValueError("指定病例不在所选诊断快照中")
     totals["cases"] = len(seen_cases)
-    print(json.dumps({"mode": "offline-proposal-recheck", "counts": totals, "reasons": reasons}, ensure_ascii=False))
+    print(json.dumps({"mode": "offline-proposal-recheck", "counts": totals, "reasons": reasons,
+                      "combinedReasons": combined_reasons}, ensure_ascii=False))
 
 
 def main():
