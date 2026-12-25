@@ -17,7 +17,7 @@ def leaves(node):
 
 
 class GlobalAssessmentTest(unittest.TestCase):
-    def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False):
+    def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False, budget_probe=False):
         steps = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
 
@@ -43,6 +43,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                     global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
                     count = len(content) // (8 if padding else 2)
+                    if budget_probe and content.lstrip().startswith("[") and '"clauseId"' in content:
+                        count = 9000
                     self.reply({"tokens": [0] * (12000 if global_full else count)})
                     return
                 context = json.loads(request["messages"][1]["content"])
@@ -418,6 +420,11 @@ class GlobalAssessmentTest(unittest.TestCase):
     def test_review_exposes_proven_leaves_when_injury_binding_is_unresolved(self):
         result = self.run_case("binding_review")
         self.assertNotEqual(result["status"], "preliminary")
+
+    def test_full_packet_controls_batch_size(self):
+        result = self.run_case(False, budget_probe=True)
+        batches = result["retrievalDiagnostics"]["inputBatches"]
+        self.assertGreater(max(len(batch["clauseIds"]) for batch in batches), 20)
 
     def test_global_conflict_requires_model_reconsideration(self):
         result = self.run_case(True, global_conflict=True)
