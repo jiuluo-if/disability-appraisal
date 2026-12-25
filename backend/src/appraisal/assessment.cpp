@@ -1774,8 +1774,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     return locations;
                 };
                 bool comparePending = !pending.empty();
+                std::optional<bool> comparisonFit;
                 if (comparePending) {
-                    bool scopedComparison = false;
                     comparisonContext["clauses"] = OrderedJson(compactClauses(pending));
                     comparisonContext["reviewRequests"] = OrderedJson::array();
                     for (const auto& candidate : pending) {
@@ -1787,7 +1787,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (material.inScope(p))
                             comparisonContext["sourcePassages"].push_back({{"passageId", p.id()},
                                 {"sourceId", p.source}, {"eventId", p.event}, {"text", p.text}});
-                    if (!withinBudget(comparisonContext.dump(), 11500)) {
+                    comparisonFit = withinBudget(comparisonContext.dump(), 11500);
+                    if (!*comparisonFit) {
                         const auto relevantPassages = scopedLocations(pending, includedPassages);
                         OrderedJson scopedPassages = OrderedJson::array();
                         for (const auto& p : material.passages)
@@ -1796,9 +1797,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     {"eventId", p.event}, {"text", p.text}});
                         comparisonContext["sourcePassages"] = std::move(scopedPassages);
                         comparisonContext["sourcePassagesScoped"] = true;
-                        scopedComparison = true;
+                        comparisonFit = model.tokenCount(comparisonContext.dump()) <= 11500;
                     }
-                    if (scopedComparison && model.tokenCount(comparisonContext.dump()) > 11500) {
+                    if (!*comparisonFit) {
                         // Resolve important candidates separately when the joint
                         // packet cannot fit. Rebuild the global choices after
                         // any new proof, so it participates in the final choice.
@@ -1851,15 +1852,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (proofPassages.empty()) comparisonContext.erase("sourcePassages");
                         else comparisonContext["sourcePassages"] = proofPassages;
                         comparePending = false;
+                        comparisonFit.reset();
                     }
                 }
                 // Context is helpful but the exact verified quotes remain
                 // sufficient for comparison if surrounding passages do not fit.
-                if (!comparePending && !withinBudget(comparisonContext.dump(), 11500)) {
+                bool comparisonFits = comparisonFit ? *comparisonFit : withinBudget(comparisonContext.dump(), 11500);
+                if (!comparePending && !comparisonFits) {
                     comparisonContext.erase("sourcePassages");
                     for (auto& item : comparisonContext["evidence"]) item.erase("passageIds");
+                    comparisonFits = withinBudget(comparisonContext.dump(), 11500);
                 }
-                if (withinBudget(comparisonContext.dump(), 11500)) {
+                if (comparisonFits) {
                     for (const auto& id : ids)
                         appendUnique(globalModelIds, id);
                     if (comparePending) {

@@ -18,8 +18,9 @@ def leaves(node):
 
 class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
-                 budget_probe=False, extraction_gap=False, nonselected_proof=False):
+                 budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False):
         steps = []
+        comparison_tokenizations = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
 
         class Handler(BaseHTTPRequestHandler):
@@ -40,6 +41,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/tokenize":
                     content = request["content"]
+                    if count_comparison_tokens and '"choices"' in content and '"clauses"' in content:
+                        comparison_tokenizations.append(content)
                     # Simulate a full global packet exceeding the model budget.
                     global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
@@ -382,6 +385,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                                           len(diagnostics.get("validatedProposals", []))))
             if padding:
                 self.assertIn("scoped", steps)
+            if count_comparison_tokens:
+                self.assertTrue(comparison_tokenizations)
+                self.assertEqual(len(comparison_tokenizations), len(set(comparison_tokenizations)),
+                                 "同一全局比较包不应重复请求分词")
             if ribs:
                 self.assertIn("rib_minimum", steps)
             if global_conflict:
@@ -428,7 +435,7 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertTrue(any(c["clauseId"] == "5.9.2.l" for c in checks))
 
     def test_global_comparison_retains_relevant_context_under_budget(self):
-        result = self.run_case(True, padding=True)
+        result = self.run_case(True, padding=True, count_comparison_tokens=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 
