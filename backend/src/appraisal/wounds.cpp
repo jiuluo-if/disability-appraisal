@@ -545,6 +545,26 @@ std::vector<WoundTotal> woundTotals(const Source& source, const std::vector<Fact
     return out;
 }
 
+bool woundSupportsFinding(const Fact& fact, const std::string& finding) {
+    if (!fact.eligible || fact.field != "wound_length_cm" || !fact.number) return false;
+    const auto text = normalize(finding);
+    const bool scalp = text == "头皮创口" || text == "头皮瘢痕";
+    const bool face = text == "面部软组织创" || text == "面部创口" || text == "面部瘢痕";
+    if (!scalp && !face) return false;
+    const bool scar = contains(text, "瘢痕");
+    Json groups = Json::array();
+    if (scalp) groups.push_back({"头皮", "头顶部", "额顶部", "颞顶部", "顶枕部", "后枕部", "颞枕部", "颞部", "枕部"});
+    else {
+        const auto site = faceSite(fact);
+        if (site.empty()) return false;
+        const auto location = matches(site, faceSites, 1);
+        if (location.empty()) return false;
+        groups.push_back(Json::array({location.front().group[0]}));
+    }
+    groups.push_back(scar ? Json::array({"瘢痕", "疤痕"}) : Json::array({"创口", "伤口", "裂口", "裂创", "裂伤"}));
+    return woundMatchesPredicate(fact, groups);
+}
+
 bool woundMatchesPredicate(const Fact& fact, const Json& groups) {
     static const std::string sites =
         "头顶部|额顶部|颞顶部|顶枕部|后枕部|颞枕部|头皮|头部|枕部|颞部|" + faceSites +

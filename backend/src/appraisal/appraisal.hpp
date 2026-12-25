@@ -150,6 +150,7 @@ struct WoundTotal {
 std::vector<WoundTotal> woundTotals(const Source& source, const std::vector<Fact>& facts);
 bool woundMatchesPredicate(const Fact& fact, const Json& groups);
 bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts);
+bool woundSupportsFinding(const Fact& fact, const std::string& finding);
 OrderedJson extractedFact(const Fact& fact);
 std::string factsDigest(const Evidence& evidence);
 void finalizeEvidence(Evidence& evidence);

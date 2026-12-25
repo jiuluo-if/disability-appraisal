@@ -377,6 +377,8 @@ bool surgicalInjurySupported(const std::string& condition, const std::string& qu
 }
 
 bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) {
+    if (spec.at("field") == "clinical_finding" && woundSupportsFinding(fact, finding))
+        return true;
     if (fact.field.rfind("scoped_", 0) == 0 || fact.field == "measurement" || fact.field == "prior_injury" ||
         fact.field == "functional_absence")
         return false;

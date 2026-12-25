@@ -7,6 +7,31 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            const auto& standard = catalog("injury");
+            for (const auto& [text, clause, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
+                     {"右颞部有一长3.5cm的纵行瘢痕。", "5.1.5.c", true},
+                     {"左前额部见长2cm的创口。", "5.2.5.a", true},
+                     {"右小腿见长3.5cm的瘢痕。", "5.1.5.c", false},
+                     {"腹部见长2cm的创口。", "5.2.5.a", false},
+                     {"右颞部未见瘢痕。", "5.1.5.c", false}}) {
+                std::vector<Source> sources{{"description", normalize(text)}};
+                Material material(sources, "");
+                auto evidence = verify(material, sources, Json::array(), true, &standard);
+                if ((checkClause(standard, clause, material, evidence) == true) != expected) {
+                    std::cerr << "Measured wounds must support only their own anatomical finding: " << clause << '\n';
+                    return 1;
+                }
+                if (expected) {
+                    Strings ids;
+                    auto candidates = evidenceCandidates(standard, material, evidence, ids);
+                    if (std::find(ids.begin(), ids.end(), clause) == ids.end()) {
+                        std::cerr << "A verified wound finding must remain retrievable\n";
+                        return 1;
+                    }
+                }
+            }
+        }
+        {
             Material material(std::vector<Source>{{"description", normalize("腹痛。未见肝破裂。")}}, "");
             Evidence evidence;
             Fact injury{}, symptom{};

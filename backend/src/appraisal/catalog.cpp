@@ -88,6 +88,9 @@ bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
             continue;
         const auto& spec = node.at(key);
         for (const Fact& fact : facts) {
+            if (std::string_view(key) == "factMatch" && spec.at("field") == "clinical_finding" &&
+                woundSupportsFinding(fact, node.value("conditionText", node.value("sourceText", std::string{}))))
+                return true;
             if (!fieldMatches(spec, fact))
                 continue;
             if (spec.contains("operator"))
@@ -355,6 +358,15 @@ std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limi
         strong.insert(i);
     }
     for (const auto& fact : facts) {
+        if (fact.field == "wound_length_cm" && fact.eligible) {
+            const auto clinical = conditionFields.find("clinical_finding");
+            if (clinical != conditionFields.end())
+                for (const auto i : clinical->second)
+                    if (matchesFacts(clauses[i].at("conditionLogic").at("logic"), {fact})) {
+                        scores[i] += 4.0;
+                        strong.insert(i);
+                    }
+        }
         observations.push_back({&fact, dimensionTerms(fact)});
         const auto& observation = observations.back();
         const auto& dimensions = observation.dimensions;
