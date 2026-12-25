@@ -99,6 +99,46 @@ def predicted_status(result):
     return result.get("status")
 
 
+def strict_match(expected_status, expected_grade, actual_status, actual_grade, grade_only=False):
+    if grade_only:
+        return actual_grade == expected_grade
+    return actual_status == expected_status and actual_grade == expected_grade
+
+
+def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recall):
+    """Report observable stage signals; absent reference annotations stay unknown."""
+    expected = case["expected"]
+    allowed = set((case.get("referenceClauses") or {}).get("allowed") or [])
+    if case.get("referenceClause"):
+        allowed.add(case["referenceClause"])
+    def hit(key):
+        return bool(allowed.intersection(diagnostics[key] or [])) if allowed and key in diagnostics else None
+    retrieved, retained, sent = (hit(key) for key in
+                                 ("candidateClauseIds", "retainedClauseIds", "modelInputClauseIds"))
+    required = set(case.get("referenceConditionIds") or [])
+    reasons = {}
+    traces = [diagnostics.get("conditionValidation") or []]
+    traces.extend((batch.get("validation") or {}).get("conditionValidation") or []
+                  for batch in diagnostics.get("inputBatches") or [])
+    for trace in traces:
+        for item in trace:
+            if item.get("conditionId") in required:
+                reasons.setdefault(item["conditionId"], set()).add(item.get("reason"))
+    return {
+        "factOmission": evidence_recall < 1 if evidence_recall is not None else None,
+        "retrievalOmission": not retrieved if retrieved is not None else None,
+        "candidateNotSent": retained and not sent if retained is not None and sent is not None else None,
+        "requiredConditionContradicted": any("objective_contradicted" in r for r in reasons.values()) if reasons else None,
+        "requiredSemanticUnresolved": any(r.intersection({"semantic_unresolved", "semantic_grounding_missing", "site_unconfirmed"})
+                                          for r in reasons.values()) if reasons else None,
+        "injuryBindingUnresolved": any("condition_or_injury_binding_unresolved" in r for r in reasons.values()) if reasons else None,
+        "falseReject": expected["status"] == "preliminary" and actual_status in ("insufficient", "needs_review", "review", "not_minor"),
+        "falseRelease": actual_status == "preliminary" and
+                        (expected["status"] != "preliminary" or actual_grade != expected["grade"]),
+        "statusError": actual_status != expected["status"],
+    }
+
+
 def proposal_metrics(diagnostics, grades, expected_grade):
     """Aggregate actual proposals across batches and reviews."""
     if "inputBatches" not in diagnostics:
@@ -284,9 +324,7 @@ def main():
                 if case.get("referenceClause"):
                     allowed.add(case["referenceClause"])
                 grade_only = case.get("gradingMode") == "grade_only"
-                exact_match = actual_grade == expected["grade"] if grade_only else (
-                    actual_grade == expected["grade"] and (actual_status == expected["status"] or
-                    expected["status"] == "insufficient" and actual_status == "needs_review"))
+                exact_match = strict_match(expected["status"], expected["grade"], actual_status, actual_grade, grade_only)
                 diagnostics = (result or {}).get("retrievalDiagnostics") or {}
                 proposals = proposal_metrics(diagnostics, standards[case["assessmentType"]], expected["grade"])
                 accepted = proposals["accepted"] if proposals else diagnostics.get("modelAccepted")
@@ -355,6 +393,8 @@ def main():
                     "actualStatus": actual_status,
                     "actualGrade": actual_grade,
                     "exactMatch": int(exact_match),
+                    "scoringVersion": "strict-status-v2",
+                    "errorSignals": error_signals(case, actual_status, actual_grade, diagnostics, evidence_recall),
                     "statusMatch": None if grade_only else int(actual_status == expected["status"]),
                     "gradeMatch": int(actual_grade == expected["grade"]) if expected["grade"] else None,
                     "clauseHit": int(bool(allowed.intersection(actual_clauses))) if allowed else None,

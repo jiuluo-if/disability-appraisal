@@ -8,6 +8,7 @@ import random
 import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
+from run_eval import strict_match
 
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +19,16 @@ def configuration(row):
     return tuple(str(row.get(key) or "") for key in
                  ("modelId", "pipeline", "codeSha256", "dataSha256", "partition")) + (
                      json.dumps(row.get("inferenceConfig"), sort_keys=True, ensure_ascii=False),)
+
+
+def normalize_scoring(row):
+    # Recompute from stored outcomes so historical and current runs share a
+    # strict status/grade definition without rewriting the source records.
+    if "expectedStatus" in row and "actualStatus" in row:
+        row["exactMatch"] = int(strict_match(row.get("expectedStatus"), row.get("expectedGrade"),
+                                             row.get("actualStatus"), row.get("actualGrade"),
+                                             row.get("gradingMode") == "grade_only"))
+    return row
 
 
 def configuration_label(key):
@@ -163,7 +174,8 @@ def pipeline_metrics(rows):
     for row in rows:
         cases[row["caseId"]].append(row)
     graded = [r for r in rows if r.get("expectedGrade") in rank]
-    comparable = [r for r in graded if r.get("actualGrade") in rank]
+    comparable = [r for r in graded if r.get("actualGrade") in rank and
+                  (r.get("actualStatus") == "preliminary" or r.get("gradingMode") == "grade_only")]
     outputs = [r for r in rows if r.get("actualGrade") in rank]
     output_errors = sum(r.get("actualGrade") != r.get("expectedGrade") for r in outputs)
     negatives = [r for r in rows if r.get("expectedStatus") == "not_minor"]
@@ -184,6 +196,11 @@ def pipeline_metrics(rows):
     dimensions = defaultdict(list)
     precision = [r["dimensionPrecisionCounts"] for r in rows if r.get("dimensionPrecisionCounts") is not None]
     stage_hits = {}
+    signals = defaultdict(list)
+    for row in rows:
+        for name, value in (row.get("errorSignals") or {}).items():
+            if value is not None:
+                signals[name].append(bool(value))
     for stage, field in (("retrieved", "candidateHit"), ("retained", "retainedHit"),
                          ("batchInput", "batchModelInputHit"), ("globalInput", "globalModelInputHit"),
                          ("programConfirmed", "programConfirmedHit"), ("final", "finalClauseHit")):
@@ -194,6 +211,9 @@ def pipeline_metrics(rows):
             dimensions[dimension].append(score)
     return {
         "runs": len(rows), "cases": len(cases), "correct": sum(r["exactMatch"] for r in rows),
+        "errorSignals": {name: [sum(values), len(values)] for name, values in signals.items()},
+        "inconsistentGradeStatus": sum(r.get("actualGrade") in rank and r.get("actualStatus") != "preliminary"
+                                       and r.get("gradingMode") != "grade_only" for r in rows),
         "candidateHits": [sum(r["candidateHit"] for r in candidates), len(candidates)],
         "retainedHits": [sum(r["retainedHit"] for r in retained), len(retained)],
         "clauseStageHits": stage_hits,
@@ -261,7 +281,7 @@ def main():
         with args.input.open(encoding="utf-8") as source:
             for line in source:
                 if line.strip():
-                    row = json.loads(line)
+                    row = normalize_scoring(json.loads(line))
                     if not args.model_ids or row["modelId"] in args.model_ids:
                         groups[configuration(row) + (row.get("assessmentType") or "",)].append(row)
         for key, rows in sorted(groups.items()):
@@ -274,7 +294,7 @@ def main():
         for line in source:
             if not line.strip():
                 continue
-            row = json.loads(line)
+            row = normalize_scoring(json.loads(line))
             if args.model_ids and row["modelId"] not in args.model_ids:
                 continue
             model = configuration(row)
