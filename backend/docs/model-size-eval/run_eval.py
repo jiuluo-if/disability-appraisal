@@ -117,8 +117,10 @@ def proposal_metrics(diagnostics, grades, expected_grade):
                 proposed.add(proposal["clauseId"])
                 if proposal.get("status") == "grade":
                     grade_proposed.add(proposal["clauseId"])
-            proposed.update(s["clauseId"] for s in proposal.get("additionalSelections") or []
-                            if isinstance(s, dict) and s.get("clauseId"))
+            additional = {s["clauseId"] for s in proposal.get("additionalSelections") or []
+                          if isinstance(s, dict) and s.get("clauseId")}
+            proposed.update(additional)
+            grade_proposed.update(additional)
     validated = None
     if "validatedProposals" in diagnostics:
         validated = {ref["id"] for proposal in diagnostics.get("validatedProposals") or []
