@@ -7,6 +7,31 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            Material material(std::vector<Source>{{"description", normalize("右股骨骨折。")}}, "");
+            Evidence evidence;
+            Json candidates = Json::array({{{"clauseId", "C"}, {"logic", {
+                {"conditionId", "C:0"}, {"state", "unknown"}}}}});
+            Json positive = {{"conditionId", "C:0"}, {"status", "satisfied"}, {"relation", "direct"},
+                {"quote", "右股骨骨折"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "原文记载骨折"}};
+            auto negative = positive;
+            negative["status"] = "contradicted";
+            negative["relation"] = "contradiction";
+            auto ungrounded = negative;
+            ungrounded["quote"] = "";
+            for (const auto& checks : {Json::array({positive, ungrounded}), Json::array({ungrounded, positive})}) {
+                auto selected = selectUnresolvedChecks(candidates, "C", checks, material, evidence);
+                if (selected.size() != 1 || selected.front().at("status") != "satisfied") {
+                    std::cerr << "Ungrounded opposing checks must not displace grounded support\n";
+                    return 1;
+                }
+            }
+            if (selectUnresolvedChecks(candidates, "C", Json::array({positive, negative}), material, evidence).size() != 2) {
+                std::cerr << "Grounded opposing checks must remain available for review\n";
+                return 1;
+            }
+        }
+        {
             const auto& standard = catalog("injury");
             for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
                      {"左额顶部有一长4.0cm的创口。", false}, {"左前额部有一长4.0cm的创口。", true}}) {

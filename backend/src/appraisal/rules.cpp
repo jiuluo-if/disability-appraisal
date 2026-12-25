@@ -2442,11 +2442,13 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             if (inserted)
                 result.push_back(check);
             else if (result[it->second].at("status") != check.at("status")) {
-                // An unknown observation cannot contradict a separately grounded
-                // verdict. Keep genuinely opposing verdicts for review.
-                if (result[it->second].at("status") == "unknown" && grounded(check))
+                // An ungrounded verdict cannot contradict a separately grounded
+                // one. Keep opposing grounded verdicts for review.
+                const bool oldGrounded = result[it->second].at("status") != "unknown" && grounded(result[it->second]);
+                const bool newGrounded = check.at("status") != "unknown" && grounded(check);
+                if (!oldGrounded && newGrounded)
                     result[it->second] = check;
-                else if (check.at("status") != "unknown")
+                else if (check.at("status") != "unknown" && (oldGrounded == newGrounded))
                     result.push_back(check);
             }
             else if (!grounded(result[it->second]) && grounded(check))
