@@ -557,15 +557,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
         };
         expandRelevant(0);
-        struct PendingCandidate {
+        struct CandidateState {
             std::string grade;
-            bool reviewOnly;
+            bool reviewOnly = false;
+            bool pending = false;
+            Json verifiedChecks = Json::object();
+            Json reviewRequest = nullptr;
+            size_t reviewOrigin = 0;
         };
-        std::map<std::string, PendingCandidate> pendingCandidates;
+        std::map<std::string, CandidateState> candidateStates;
         // Keep only independently validated semantic checks. The evidence
         // produced during a failed proposal lives in a trial copy, so carry
         // its source checks forward and validate them again in the next trial.
-        std::map<std::string, Json> supportedChecks;
         auto rememberChecks = [&](const std::string& id, const Json& checks, const Decision& result) {
             const auto trace = result.diagnostics.value("conditionValidation", Json::array());
             for (const auto& item : trace) {
@@ -575,16 +578,15 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& check : checks)
                     if (check.value("conditionId", std::string{}) == cid &&
                         check.value("status", std::string{}) == "satisfied") {
-                        auto& saved = supportedChecks[id];
-                        if (!saved.is_object()) saved = Json::object();
+                        auto& saved = candidateStates[id].verifiedChecks;
                         saved[cid] = check;
                     }
             }
         };
         auto restoreChecks = [&](const std::string& id, Json checks) {
-            const auto saved = supportedChecks.find(id);
-            if (saved == supportedChecks.end()) return checks;
-            for (const auto& [cid, check] : saved->second.items()) {
+            const auto saved = candidateStates.find(id);
+            if (saved == candidateStates.end()) return checks;
+            for (const auto& [cid, check] : saved->second.verifiedChecks.items()) {
                 auto current = std::find_if(checks.begin(), checks.end(), [&](const Json& item) {
                     return item.value("conditionId", std::string{}) == cid;
                 });
@@ -599,11 +601,22 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return checks;
         };
         auto hasPotential = [&](const std::string& id) {
-            const auto found = pendingCandidates.find(id);
-            return found != pendingCandidates.end() && !found->second.reviewOnly;
+            const auto found = candidateStates.find(id);
+            return found != candidateStates.end() && found->second.pending && !found->second.reviewOnly;
         };
         auto clearPotential = [&](const std::string& id) {
-            if (hasPotential(id)) pendingCandidates.erase(id);
+            if (hasPotential(id)) candidateStates.at(id).pending = false;
+        };
+        auto markPotential = [&](const std::string& id, const std::string& grade, bool reviewOnly) {
+            auto& state = candidateStates[id];
+            state.grade = grade;
+            state.reviewOnly = reviewOnly;
+            state.pending = true;
+        };
+        auto reviewRequest = [&](const std::string& id) -> const Json* {
+            const auto state = candidateStates.find(id);
+            return state == candidateStates.end() || state->second.reviewRequest.is_null()
+                ? nullptr : &state->second.reviewRequest;
         };
         Json exclusionChecks = Json::array();
         Strings exclusionQuotes;
@@ -612,9 +625,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Json separateConclusions = Json::array();
         Json pendingReview = Json::array();
         Strings deferredGlobalReviews;
-        Json reviewRequests = Json::object();
-        std::set<std::string> pendingReviewIds;
-        std::map<std::string, size_t> reviewOrigins;
         std::map<std::string, Strings> factPassages;
         std::map<std::string, std::vector<const Fact*>> passageFacts;
         std::set<std::string> wholePassageFacts;
@@ -777,8 +787,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 context["reviewRequests"] = OrderedJson::array();
                 for (const auto& candidate : candidates) {
                     const auto id = candidate.at("clauseId").get<std::string>();
-                    if (reviewRequests.contains(id))
-                        context["reviewRequests"].push_back(OrderedJson(reviewRequests.at(id)));
+                    if (const auto* request = reviewRequest(id))
+                        context["reviewRequests"].push_back(OrderedJson(*request));
                 }
             }
             std::set<size_t> requiredPassageIndexes;
@@ -993,15 +1003,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 });
                 if (candidate != candidates.end() && candidate->value("reviewOnly", false) &&
                     groundedReviewOnly(selected.get<std::string>(), answer.at("checks")))
-                    pendingCandidates.insert_or_assign(selected.get<std::string>(),
-                        PendingCandidate{candidate->at("grade").get<std::string>(), true});
+                    markPotential(selected.get<std::string>(), candidate->at("grade").get<std::string>(), true);
             }
             auto queueReview = [&](const std::string& id, const Json& checks, const Json& validation) {
                 if (reviewBatch) return;
                 auto candidate = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
                     return c.at("clauseId") == id && !c.value("reviewOnly", false);
                 });
-                if (candidate == candidates.end() || !pendingReviewIds.insert(id).second) return;
+                if (candidate == candidates.end() || reviewRequest(id)) return;
                 pendingReview.push_back(*candidate);
                 std::set<std::string> failed;
                 std::set<std::string> optionalAlternatives;
@@ -1045,10 +1054,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         prior.push_back(std::move(locator));
                     }
                 }
-                reviewRequests[id] = {{"clauseId", id}, {"validation", pendingValidation}, {"priorChecks", prior}};
-                if (auto saved = supportedChecks.find(id); saved != supportedChecks.end())
-                    reviewRequests[id]["verifiedChecks"] = saved->second;
-                reviewOrigins[id] = inputBatches.size() - 1;
+                auto& state = candidateStates[id];
+                state.reviewRequest = {{"clauseId", id}, {"validation", pendingValidation}, {"priorChecks", prior}};
+                if (!state.verifiedChecks.empty())
+                    state.reviewRequest["verifiedChecks"] = state.verifiedChecks;
+                state.reviewOrigin = inputBatches.size() - 1;
             };
             auto rememberPotential = [&](const std::string& id, const Json& validation, const Json& checks,
                                          bool emptyPrimary = false) {
@@ -1058,7 +1068,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     [&](const Json& c) { return c.at("clauseId") == id; });
                 if (grounded && candidate != candidates.end() &&
                     medicalPendingSupport(*candidate, validation, bindCitations(checks), material, evidence))
-                    pendingCandidates.insert_or_assign(id, PendingCandidate{candidate->at("grade").get<std::string>(), false});
+                    markPotential(id, candidate->at("grade").get<std::string>(), false);
             };
             auto exclusionCitationsValid = [&](const Json& checks) {
                 std::set<std::string> verified;
@@ -1248,8 +1258,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (reviewBatch) {
                     inputBatches.back()["reviewOf"] = Json::array();
                     for (const auto& id : allowed)
-                        if (auto origin = reviewOrigins.find(id); origin != reviewOrigins.end())
-                            inputBatches.back()["reviewOf"].push_back({{"clauseId", id}, {"inputBatchIndex", origin->second}});
+                        if (reviewRequest(id))
+                            inputBatches.back()["reviewOf"].push_back({{"clauseId", id}, {"inputBatchIndex", candidateStates.at(id).reviewOrigin}});
                 }
                 if (accepted || !answer.at("additionalSelections").empty()) {
                     Json independentConclusions = Json::array();
@@ -1281,7 +1291,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         });
                         if (extraCandidate != candidates.end() && extraCandidate->value("reviewOnly", false)) {
                             if (groundedReviewOnly(id, extra.at("checks")))
-                                pendingCandidates.insert_or_assign(id, PendingCandidate{extraCandidate->at("grade").get<std::string>(), true});
+                                markPotential(id, extraCandidate->at("grade").get<std::string>(), true);
                             continue;
                         }
                         auto extraEvidence = trialEvidence;
@@ -1425,8 +1435,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                 {"sourcePassages", OrderedJson::array()}, {"reviewRequests", OrderedJson::array()}};
                         for (const auto& candidate : pendingReview) {
                             const auto id = candidate.at("clauseId").get<std::string>();
-                            if (reviewRequests.contains(id))
-                                estimate["reviewRequests"].push_back(OrderedJson(reviewRequests.at(id)));
+                            if (const auto* request = reviewRequest(id))
+                                estimate["reviewRequests"].push_back(OrderedJson(*request));
                         }
                         for (const auto& proposal : proposals) {
                             estimate["choices"].push_back(OrderedJson(proposal.decision.refs));
@@ -1446,7 +1456,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             Json remaining = Json::array();
                             for (const auto& candidate : pendingReview) {
                                 const auto id = candidate.at("clauseId").get<std::string>();
-                                const auto potential = pendingCandidates.find(id);
+                                const auto potential = candidateStates.find(id);
                                 if (hasPotential(id) && size_t(gradeRank(potential->second.grade)) < bestRank)
                                     appendUnique(deferredGlobalReviews, id);
                                 else
@@ -1483,8 +1493,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (proposal.decision.grade.is_string())
                     bestProposalRank = std::min(bestProposalRank, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
             const bool pendingMayChangeGrade = !proposals.empty() &&
-                std::any_of(pendingCandidates.begin(), pendingCandidates.end(), [&](const auto& entry) {
-                    return !entry.second.reviewOnly && size_t(gradeRank(entry.second.grade)) < bestProposalRank;
+                std::any_of(candidateStates.begin(), candidateStates.end(), [&](const auto& entry) {
+                    return entry.second.pending && !entry.second.reviewOnly && size_t(gradeRank(entry.second.grade)) < bestProposalRank;
                 });
             const bool requiresExplicitComparison = !objectiveIds.empty() || additionalNeedsComparison || pendingMayChangeGrade;
             for (const auto& id : objectiveIds) {
@@ -1581,7 +1591,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& batch : batches)
                     for (const auto& candidate : batch) {
                         const auto id = candidate.at("clauseId").get<std::string>();
-                        if (hasPotential(id) && size_t(gradeRank(pendingCandidates.at(id).grade)) < bestProposalRank &&
+                        if (hasPotential(id) && size_t(gradeRank(candidateStates.at(id).grade)) < bestProposalRank &&
                             std::find(ids.begin(), ids.end(), id) == ids.end() &&
                             std::none_of(pending.begin(), pending.end(), [&](const Json& p) { return p.at("clauseId") == id; }))
                             pending.push_back(candidate);
@@ -1592,8 +1602,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     comparisonContext["reviewRequests"] = OrderedJson::array();
                     for (const auto& candidate : pending) {
                         const auto id = candidate.at("clauseId").get<std::string>();
-                        if (reviewRequests.contains(id))
-                            comparisonContext["reviewRequests"].push_back(OrderedJson(reviewRequests.at(id)));
+                        if (const auto* request = reviewRequest(id))
+                            comparisonContext["reviewRequests"].push_back(OrderedJson(*request));
                     }
                     comparisonContext["sourcePassages"] = OrderedJson::array();
                     for (const auto& p : material.passages)
@@ -1616,8 +1626,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         for (const auto& candidate : pending) {
                             collectPassages(candidate.at("logic"));
                             const auto id = candidate.at("clauseId").get<std::string>();
-                            if (reviewRequests.contains(id))
-                                for (const auto& check : reviewRequests.at(id).at("priorChecks")) {
+                            if (const auto* request = reviewRequest(id))
+                                for (const auto& check : request->at("priorChecks")) {
                                     const auto pid = check.value("passageId", std::string{});
                                     if (!pid.empty()) relevantPassages.insert(pid);
                                 }
@@ -1821,8 +1831,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             // silently discarded in favor of a lower verified grade.
             const auto selectedRank = comparisonValid && bestDecision.grade.is_string()
                 ? size_t(gradeRank(bestDecision.grade.get<std::string>())) : gradeOrder.size();
-            for (const auto& [id, candidate] : pendingCandidates)
-                if (candidate.reviewOnly && size_t(gradeRank(candidate.grade)) < selectedRank) {
+            for (const auto& [id, candidate] : candidateStates)
+                if (candidate.pending && candidate.reviewOnly && size_t(gradeRank(candidate.grade)) < selectedRank) {
                     bestDecision = baseDecision;
                     bestDecision.status = "needs_review";
                     appendUnique(bestDecision.warnings, "存在可能改变等级且条件尚待复核的条例。");
@@ -1832,8 +1842,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     break;
                 }
             if (comparisonValid)
-                for (const auto& [id, candidate] : pendingCandidates)
-                    if (!candidate.reviewOnly && size_t(gradeRank(candidate.grade)) < selectedRank) {
+                for (const auto& [id, candidate] : candidateStates)
+                    if (candidate.pending && !candidate.reviewOnly && size_t(gradeRank(candidate.grade)) < selectedRank) {
                         bestDecision = baseDecision;
                         bestDecision.status = "needs_review";
                         appendUnique(bestDecision.warnings, "较重候选存在原文依据但必要条件尚未解决，需复核。");
@@ -1851,7 +1861,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             // A plausible unresolved injury clause prevents a global negative
             // conclusion even when a different batch supplied exclusions.
             bool globallyExcluded = !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
-                                    && pendingCandidates.empty();
+                                    && std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
+                                        return entry.second.pending;
+                                    });
             if (globallyExcluded) {
                 Json allCandidates = Json::array();
                 for (const auto& batch : batches)
