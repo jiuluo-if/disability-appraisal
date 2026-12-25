@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <limits>
+#include <memory>
 
 namespace appraisal {
 namespace {
@@ -412,10 +413,39 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         std::vector<ModelBatch> batches;
         struct ValidatedProposal {
             Decision decision;
-            Evidence evidence;
+            std::shared_ptr<Evidence> evidence;
             Json independent;
         };
         std::vector<ValidatedProposal> proposals;
+        std::shared_ptr<Evidence> sharedEvidence;
+        auto sameEvidence = [](const Evidence& a, const Evidence& b) {
+            if (a.facts.size() != b.facts.size() || a.audit != b.audit || a.conflicts != b.conflicts ||
+                a.missing != b.missing || a.reviewReasons != b.reviewReasons || a.warnings != b.warnings ||
+                a.factLimitExceeded != b.factLimitExceeded) return false;
+            for (size_t i = 0; i < a.facts.size(); ++i) {
+                const auto& x = a.facts[i];
+                const auto& y = b.facts[i];
+                if (x.id != y.id || x.field != y.field || x.evidence != y.evidence || x.value != y.value ||
+                    x.refs != y.refs || x.parents != y.parents || x.sourceFactIds != y.sourceFactIds ||
+                    x.assertedCertainty != y.assertedCertainty || x.injuryEntity != y.injuryEntity ||
+                    x.eligible != y.eligible || x.number != y.number || x.unit != y.unit ||
+                    x.side != y.side || x.measurementAt != y.measurementAt || x.aggregateRegion != y.aggregateRegion ||
+                    x.regionEvidence != y.regionEvidence || x.origin != y.origin ||
+                    x.eventFromExtraction != y.eventFromExtraction || x.unpositionedQuotes != y.unpositionedQuotes ||
+                    x.attributes != y.attributes || x.source != y.source || x.event != y.event || x.certainty != y.certainty)
+                    return false;
+            }
+            return true;
+        };
+        auto storeProposal = [&](Decision decision, Evidence trial, Json independent) {
+            std::shared_ptr<Evidence> snapshot;
+            if (sharedEvidence && sameEvidence(trial, *sharedEvidence)) snapshot = sharedEvidence;
+            else if (!sharedEvidence && sameEvidence(trial, evidence)) {
+                sharedEvidence = std::make_shared<Evidence>(std::move(trial));
+                snapshot = sharedEvidence;
+            } else snapshot = std::make_shared<Evidence>(std::move(trial));
+            proposals.push_back({std::move(decision), std::move(snapshot), std::move(independent)});
+        };
         std::set<std::string> objectiveIds;
         auto groupCandidates = [&](const Json& items) {
             if (!evidenceDriven)
@@ -470,7 +500,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         candidate.at("clauseId").get<std::string>(), Json::array(), true);
                     if (verified.status == "preliminary") {
                         if (objectiveIds.insert(candidate.at("clauseId").get<std::string>()).second)
-                            proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                            storeProposal(std::move(verified), std::move(trial), Json::array());
                         continue;
                     }
                     const auto trace = verified.diagnostics.value("conditionValidation", Json::array());
@@ -1361,7 +1391,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     auto verified = confirmModelClause(standard, material, trial, id, restored, true);
                     rememberChecks(id, restored, verified);
                     if (verified.status == "preliminary") {
-                        proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                        storeProposal(std::move(verified), std::move(trial), Json::array());
                         additionalNeedsComparison = true;
                         clearPotential(id);
                     } else {
@@ -1560,7 +1590,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             // its primary choice failed validation. Ask it to
                             // select the final applicable clause explicitly.
                             additionalNeedsComparison = true;
-                            proposals.push_back({std::move(independent), std::move(extraEvidence), Json::array()});
+                            storeProposal(std::move(independent), std::move(extraEvidence), Json::array());
                             continue;
                         }
                         bool overlaps = false;
@@ -1577,7 +1607,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (overlaps) {
                             // Competing clauses for the same injury belong in the
                             // global comparison, including specific lower-grade clauses.
-                            proposals.push_back({std::move(independent), std::move(extraEvidence), Json::array()});
+                            storeProposal(std::move(independent), std::move(extraEvidence), Json::array());
                             continue;
                         }
                         // Independent injuries still compete for the final
@@ -1586,7 +1616,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         Json reciprocal = Json::array({{{"clauseId", selected}, {"grade", decision.grade},
                             {"references", decision.refs}, {"separationBasis", extra.at("separationBasis")},
                             {"requiresReview", true}}});
-                        proposals.push_back({independent, extraEvidence, std::move(reciprocal)});
+                        storeProposal(independent, extraEvidence, std::move(reciprocal));
                         trialEvidence = std::move(extraEvidence);
                         collectProof(independent);
                         independentConclusions.push_back({{"clauseId", id}, {"grade", independent.grade},
@@ -1595,7 +1625,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                           {"requiresReview", true}});
                     }
                     if (accepted)
-                        proposals.push_back({decision, std::move(trialEvidence), std::move(independentConclusions)});
+                        storeProposal(decision, std::move(trialEvidence), std::move(independentConclusions));
                 }
                 if (!accepted && proposals.empty()) {
                     bestDecision = decision;
@@ -1683,7 +1713,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         }
                         for (const auto& proposal : proposals) {
                             estimate["choices"].push_back(OrderedJson(proposal.decision.refs));
-                            for (const auto& fact : proposal.evidence.facts)
+                            for (const auto& fact : proposal.evidence->facts)
                                 for (const auto& ref : proposal.decision.refs)
                                     for (const auto& condition : ref.at("conditions"))
                                         if (std::find(condition.at("factIds").begin(), condition.at("factIds").end(), Json(fact.id)) !=
@@ -1759,7 +1789,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     const auto& ref = proposal.decision.refs.front();
                     const auto clauseId = ref.at("id").get<std::string>();
                     std::map<std::string, const Fact*> factsById;
-                    for (const auto& fact : proposal.evidence.facts)
+                    for (const auto& fact : proposal.evidence->facts)
                         factsById.emplace(fact.id, &fact);
                     appendUnique(ids, clauseId);
                     appendUnique(grades, proposal.decision.grade.get<std::string>());
@@ -1948,7 +1978,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
                                 rememberChecks(id, restored, verified);
                                 if (verified.status == "preliminary") {
-                                    proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                                    storeProposal(std::move(verified), std::move(trial), Json::array());
                                     appendUnique(programConfirmedIds, id);
                                     clearPotential(id);
                                     rebuildComparison = true;
@@ -2031,7 +2061,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 auto verified = confirmModelClause(standard, material, trial, otherId, restored, true);
                                 rememberChecks(otherId, restored, verified);
                                 if (verified.status == "preliminary") {
-                                    proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                                    storeProposal(std::move(verified), std::move(trial), Json::array());
                                     appendUnique(programConfirmedIds, otherId);
                                     clearPotential(otherId);
                                     rebuildComparison = true;
@@ -2052,7 +2082,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 comparison["pendingValidation"] = verified.diagnostics;
                                 if (verified.status == "preliminary") {
                                     appendUnique(programConfirmedIds, id);
-                                    proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                                    storeProposal(std::move(verified), std::move(trial), Json::array());
                                     clearPotential(id);
                                 }
                             }
@@ -2213,7 +2243,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (ref.contains("proofAlternatives"))
                     for (const auto& path : ref.at("proofAlternatives")) collectProof(path);
                 Json proof = Json::array();
-                for (const auto& fact : proposal.evidence.facts)
+                for (const auto& fact : proposal.evidence->facts)
                     if (usedFacts.count(fact.id))
                         proof.push_back({{"factId", fact.id}, {"sourceId", fact.source},
                             {"eventId", fact.event}, {"injuryId", fact.injuryEntity}, {"quote", fact.evidence}});
@@ -2224,8 +2254,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // Separate batches can prove the same clause for different
                 // injuries. Their trial evidence may reuse fact IDs.
                 auto& selectedProposal = proposals[chosen];
+                // Merging alternative proofs must not change a snapshot shared
+                // by other proposals.
+                if (!selectedProposal.evidence.unique())
+                    selectedProposal.evidence = std::make_shared<Evidence>(*selectedProposal.evidence);
                 auto& selectedRef = selectedProposal.decision.refs.front();
-                auto& selectedFacts = selectedProposal.evidence.facts;
+                auto& selectedFacts = selectedProposal.evidence->facts;
                 std::map<std::string, size_t> factPositions;
                 for (size_t i = 0; i < selectedFacts.size(); ++i) factPositions.emplace(selectedFacts[i].id, i);
                 for (size_t i = 0; i < proposals.size(); ++i) {
@@ -2253,17 +2287,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     needPath(ref.at("conditions"));
                     if (ref.contains("proofAlternatives"))
                         for (const auto& path : ref.at("proofAlternatives")) needPath(path);
-                    for (const auto& conflict : other.evidence.conflicts)
+                    for (const auto& conflict : other.evidence->conflicts)
                         if (conflict.contains("factIds")) need(conflict.at("factIds"));
                     std::map<std::string, const Fact*> sourceFacts;
-                    for (const auto& fact : other.evidence.facts) sourceFacts.emplace(fact.id, &fact);
+                    for (const auto& fact : other.evidence->facts) sourceFacts.emplace(fact.id, &fact);
                     for (size_t j = 0; j < pendingFacts.size(); ++j) {
                         const auto foundFact = sourceFacts.find(pendingFacts[j]);
                         if (foundFact == sourceFacts.end()) continue;
                         for (const auto& parent : foundFact->second->parents)
                             if (needed.insert(parent).second) pendingFacts.push_back(parent);
                     }
-                    for (const auto& fact : other.evidence.facts) {
+                    for (const auto& fact : other.evidence->facts) {
                         if (!needed.count(fact.id)) continue;
                         const auto position = factPositions.find(fact.id);
                         auto comparable = fact;
@@ -2294,12 +2328,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     for (auto at : added)
                         for (auto& parent : facts[at].parents)
                             if (remap.count(parent)) parent = remap.at(parent);
-                    for (auto conflict : other.evidence.conflicts) {
+                    for (auto conflict : other.evidence->conflicts) {
                         if (conflict.contains("factIds"))
                             for (auto& id : conflict["factIds"])
                                 if (id.is_string() && remap.count(id.get<std::string>())) id = remap.at(id.get<std::string>());
-                        if (std::find(selectedProposal.evidence.conflicts.begin(), selectedProposal.evidence.conflicts.end(), conflict) ==
-                            selectedProposal.evidence.conflicts.end()) selectedProposal.evidence.conflicts.push_back(std::move(conflict));
+                        if (std::find(selectedProposal.evidence->conflicts.begin(), selectedProposal.evidence->conflicts.end(), conflict) ==
+                            selectedProposal.evidence->conflicts.end()) selectedProposal.evidence->conflicts.push_back(std::move(conflict));
                     }
                     auto remapPath = [&](Json path) {
                         for (auto& condition : path) {
@@ -2330,7 +2364,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         for (const auto& path : ref.at("proofAlternatives")) appendPath(path);
                 }
                 bestDecision = std::move(proposals[chosen].decision);
-                bestEvidence = std::move(proposals[chosen].evidence);
+                bestEvidence = std::move(*proposals[chosen].evidence);
                 separateConclusions = std::move(proposals[chosen].independent);
             }
             // An opaque clause proposed as medically applicable cannot be
