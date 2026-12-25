@@ -1445,10 +1445,6 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
             return fail("quote_multiple_injuries");
         if (existing)
             return existing->id;
-        if (evidence.facts.size() >= 200) {
-            if (failureReason) *failureReason = "fact_limit";
-            continue;
-        }
         if (containedEntities.size() != 1)
             parents.clear();
         auto& fact = add(evidence, p, explicitAbsence ? "functional_absence" : "clinical_finding", quote, quote, "reported",
@@ -1468,7 +1464,7 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
 std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage, const Json& predicate,
                                       const std::string& quote, double value, const std::string& parent) {
     const auto pos = passage.text.find(quote);
-    if (pos == std::string::npos || evidence.facts.size() >= 200 || parent.empty())
+    if (pos == std::string::npos || parent.empty())
         return {};
     std::string entity;
     for (const auto& fact : evidence.facts)

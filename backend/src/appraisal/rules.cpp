@@ -2334,7 +2334,6 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             decision.diagnostics["conditionValidation"].push_back({{"conditionId", id}, {"reason", reason}});
         return decision;
     };
-    evidence.facts.reserve(200);
     const auto* found = standard.findClause(id);
     if (!found || found->at("conditionLogic").at("annotation") != "explicit" || !checks.is_array())
         return reject("invalid_clause_or_checks");
@@ -2350,6 +2349,9 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         }
     };
     collectLeaves(found->at("conditionLogic").at("logic"), nullptr);
+    // Proof paths hold Fact pointers while semantic and measurement evidence
+    // is recorded. Each leaf can append at most two quote/measurement pairs.
+    evidence.facts.reserve(evidence.facts.size() + 4 * leaves.size());
     auto exactLeaf = [&](size_t index, const std::string& quote) {
         if (index >= leaves.size() || quote.empty()) return false;
         const auto& node = *leaves[index];
@@ -2450,8 +2452,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 return std::any_of(group.begin(), group.end(), [](const Json& term) {
                     return term.is_string() && hasAny(term.get<std::string>(), {"致", "导致", "造成", "引起", "所致", "由", "因", "系"});
                 });
-            }) &&
-            evidence.facts.size() < 199) {
+            })) {
             const Passage* located = nullptr;
             std::string quote;
             std::optional<double> reading;

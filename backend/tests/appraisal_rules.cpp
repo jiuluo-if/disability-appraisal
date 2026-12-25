@@ -12,6 +12,12 @@ int main(int argc, char** argv) {
                      {"右肩胛骨骨折", false}, {"肩胛骨骨皮质见砍痕", true}}) {
                 Material material(std::vector<Source>{{"description", normalize(text)}}, "");
                 Evidence evidence;
+                // Existing facts must not prevent recording a necessary proof.
+                for (size_t i = 0; i < 200; ++i) {
+                    Fact filler{};
+                    filler.id = "F" + std::to_string(i + 1);
+                    evidence.facts.push_back(std::move(filler));
+                }
                 Json checks = Json::array({{{"conditionId", "5.12.5.a:0"}, {"quote", text},
                     {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
                     {"relation", "synonym"}, {"status", "satisfied"}, {"rationale", "核对骨皮质损伤性质"}}});
