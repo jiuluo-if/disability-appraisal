@@ -718,6 +718,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return checks;
         };
         Json exclusionChecks = Json::array();
+        bool globalNegativeProposed = false;
         Strings exclusionQuotes;
         auto sameExclusion = [](const Json& prior, const Json& check) {
             for (const char* key : {"conditionId", "status", "relation", "passageId", "quote"})
@@ -1435,6 +1436,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     !scopedExclusions.empty();
                 const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks, &evidence);
                 if (excluded) rememberExclusions(scopedChecks);
+                if (excluded && selected.is_null() && !reviewBatch && batches.size() == 1 &&
+                    deferredCandidates.empty() && batches[batchIndex].passages.empty() &&
+                    std::all_of(allAllowed.begin(), allAllowed.end(), [&](const std::string& id) {
+                        return std::find(allowed.begin(), allowed.end(), id) != allowed.end();
+                    }) && std::all_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                        return !material.inScope(p) || passageIds.count(p.id()) != 0;
+                    }))
+                    globalNegativeProposed = true;
                 // A batch may establish a clause-level exclusion while still
                 // lacking enough evidence for a case-level negative. Preserve
                 // that proof for the global comparison without accepting it.
@@ -2384,6 +2393,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 auto globalScope = exclusionScope(allCandidates, exclusionChecks, &evidence);
                 if (globalScope.empty())
                     globallyExcluded = false;
+                // A complete initial review already considered the entire case.
+                // Reuse its negative only after the same global coverage check
+                // required for a separate review has independently passed.
+                globallyExcluded = globallyExcluded && globalNegativeProposed &&
+                    confirmExclusions(material, globalScope, exclusionChecks, &evidence, true,
+                                      &exclusionValidation, &exclusionQuotes);
                 OrderedJson passages = OrderedJson::array();
                 for (const auto& p : material.passages)
                     if (material.inScope(p))
@@ -2413,8 +2428,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 OrderedJson context = {{"assessmentType", input.type}, {"otherCandidates", otherCandidates},
                                        {"exclusionCandidates", scoped}, {"sourcePassages", passages}, {"facts", facts},
                                        {"priorChecks", OrderedJson(exclusionChecks)}};
-                globallyExcluded = false;
-                if (!ids.empty() && withinBudget(context.dump(), 11500)) {
+                if (!globallyExcluded && !ids.empty() && withinBudget(context.dump(), 11500)) {
                     try {
                         for (const auto& id : ids)
                             appendUnique(globalModelIds, id);
