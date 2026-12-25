@@ -2336,17 +2336,30 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     break;
                 }
             if (comparisonValid)
-                for (const auto& [id, candidate] : candidateStates)
-                    if (candidate.pending && !candidate.reviewOnly && size_t(gradeRank(candidate.grade)) < selectedRank) {
+                for (const auto& [id, candidate] : candidateStates) {
+                    if (!candidate.pending || candidate.reviewOnly) continue;
+                    const auto rank = size_t(gradeRank(candidate.grade));
+                    // A lower nominal grade can still be the more specific
+                    // applicable clause for the same injury. Use the same
+                    // relevance test as the comparison, including when its
+                    // context budget prevented a complete review.
+                    bool affectsGrade = rank < selectedRank;
+                    if (rank > selectedRank)
+                        for (const auto& batch : batches)
+                            for (const auto& item : batch.candidates)
+                                if (item.at("clauseId") == id && reviewCanAffect(item, selectedRank))
+                                    affectsGrade = true;
+                    if (affectsGrade) {
                         bestDecision = baseDecision;
                         bestDecision.status = "needs_review";
-                        appendUnique(bestDecision.warnings, "较重候选存在原文依据但必要条件尚未解决，需复核。");
+                        appendUnique(bestDecision.warnings, "可能改变等级的候选存在原文依据但必要条件尚未解决，需复核。");
                         comparisonValid = false;
-                        comparison["validationReason"] = "unresolved_higher_grade_clause";
+                        comparison["validationReason"] = "unresolved_relevant_clause";
                         comparison["unresolvedClauseId"] = id;
                         separateConclusions = Json::array();
                         break;
                     }
+                }
             decision = std::move(bestDecision);
             if (haveAccepted && decision.status == "preliminary")
                 evidence = std::move(bestEvidence);
