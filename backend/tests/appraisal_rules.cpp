@@ -711,6 +711,42 @@ int main(int argc, char** argv) {
         }
     }
     {
+        auto standard = catalog("injury");
+        const Strings labels{"临床证据甲", "临床证据乙", "临床证据丙", "临床证据丁", "临床证据戊"};
+        std::vector<Source> sources{{"description", normalize(join(labels, "。") + "。")}};
+        Material material(sources, "");
+        Json children = Json::array();
+        Evidence evidence;
+        for (const auto& label : labels) {
+            children.push_back({{"op", "condition"}, {"sourceText", label}, {"conditionText", label},
+                {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({label})}}}});
+            for (int i = 0; i < 6; ++i) {
+                Fact fact{};
+                fact.id = "F" + std::to_string(evidence.facts.size() + 1);
+                fact.field = "clinical_finding"; fact.value = label; fact.evidence = label;
+                fact.source = "description"; fact.event = "E1"; fact.injuryEntity = "I1";
+                fact.certainty = "reported"; fact.eligible = true;
+                evidence.facts.push_back(fact);
+            }
+        }
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.3.4.b")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "all"}, {"children", children}}}};
+        auto first = confirmModelClause(standard, material, evidence, "5.3.4.b", Json::array(), true);
+        evidence.conflicts.push_back({{"factIds", Json::array({"F1", "F-disputed"})}, {"reason", "原文冲突"}});
+        auto alternate = confirmModelClause(standard, material, evidence, "5.3.4.b", Json::array(), true);
+        bool disputed = false;
+        if (!alternate.refs.empty())
+            for (const auto& condition : alternate.refs.front().at("conditions"))
+                for (const auto& id : condition.at("factIds"))
+                    disputed |= id == "F1";
+        if (first.status != "preliminary" || alternate.status != "preliminary" || disputed) {
+            std::cerr << "Complete proofs and undisputed alternatives must remain available\n";
+            return 1;
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                  {"面部创口长4cm，左颊部创口长4cm。", false},

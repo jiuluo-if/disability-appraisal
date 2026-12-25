@@ -1203,7 +1203,8 @@ bool multipleUnboundInjuries(const std::string& quote) {
     return false;
 }
 
-Check combineChecks(const Json& node, const std::vector<Check>& children, const std::string& relationText) {
+Check combineChecks(const Json& node, const std::vector<Check>& children, const std::string& relationText,
+                    bool firstProofOnly = false) {
     const bool all = node.at("op") == "all";
     auto decisive = std::find_if(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
     if (decisive != children.end() && all)
@@ -1221,6 +1222,12 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                     std::sort(ids.begin(), ids.end());
                     if (seen.emplace(std::move(ids), path.leaves).second)
                         result.paths.push_back(std::move(path));
+                    if (firstProofOnly && !result.paths.empty()) {
+                        result.met = true;
+                        result.proof = result.paths.front().facts;
+                        result.leaves = result.paths.front().leaves;
+                        return result;
+                    }
                 }
             }
         if (!result.paths.empty()) {
@@ -1267,21 +1274,15 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
         const auto count = [](const Check* check) { return check->paths.empty() ? check->proof.size() : check->paths.size(); };
         return count(left) < count(right);
     });
-    for (const auto* child : orderedChildren) {
-        std::vector<ProofPath> next;
-        std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
-        const auto alternatives = proofPaths(*child);
-        for (const auto& prefix : paths) {
+    auto extend = [&](const ProofPath& prefix, const ProofPath& alternative) -> std::optional<ProofPath> {
+            if (alternative.facts.empty()) return {};
             const auto anchor = std::find_if(prefix.facts.begin(), prefix.facts.end(),
                 [](const Fact* fact) { return !eventFact(fact); });
-            for (const auto& alternative : alternatives) {
-                if (alternative.facts.empty())
-                    continue;
                 // Appending facts cannot change an existing non-event anchor.
                 // Reject incompatible alternatives before copying the path.
                 if (anchor != prefix.facts.end() && std::any_of(alternative.facts.begin(), alternative.facts.end(),
                     [&](const Fact* fact) { return !compatible(*anchor, fact); }))
-                    continue;
+                    return {};
                 ProofPath path = prefix;
                 bool ambiguousReuse = false;
                 for (const auto* fact : alternative.facts)
@@ -1292,7 +1293,7 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                               hasAny(fact->evidence, {"另有", "另见", "另一", "分别"})))
                         ambiguousReuse = true;
                 if (ambiguousReuse)
-                    continue;
+                    return {};
                 path.leaves.insert(path.leaves.end(), alternative.leaves.begin(), alternative.leaves.end());
                 std::sort(path.leaves.begin(), path.leaves.end());
                 if (path.facts.size() > 1) {
@@ -1302,17 +1303,55 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                         [](const Fact* fact) { return !eventFact(fact); });
                     const auto* first = anchor == path.facts.end() ? path.facts.front() : *anchor;
                     if (std::any_of(path.facts.begin(), path.facts.end(),
-                                    [&](const Fact* fact) { return !compatible(first, fact); })) continue;
+                                    [&](const Fact* fact) { return !compatible(first, fact); })) return {};
                 }
+            return path;
+    };
+    if (firstProofOnly) {
+        // At the root, without disputed facts, no parent needs the alternative
+        // paths. Search depth first and stop at the first complete proof.
+        std::vector<std::vector<ProofPath>> alternatives;
+        for (const auto* child : orderedChildren) alternatives.push_back(proofPaths(*child));
+        using Signature = std::pair<std::vector<std::string>, std::vector<size_t>>;
+        std::vector<std::set<Signature>> visited(alternatives.size());
+        std::function<bool(size_t, const ProofPath&)> search = [&](size_t depth, const ProofPath& prefix) {
+            if (depth == alternatives.size()) {
+                result.met = true;
+                result.proof = prefix.facts;
+                result.leaves = prefix.leaves;
+                result.paths = {prefix};
+                return true;
+            }
+            for (const auto& alternative : alternatives[depth]) {
+                auto path = extend(prefix, alternative);
+                if (!path) continue;
                 std::vector<std::string> ids;
-                for (const auto* fact : path.facts)
+                for (const auto* fact : path->facts)
                     ids.push_back(fact->id);
                 std::sort(ids.begin(), ids.end());
-                if (!seen.emplace(std::move(ids), path.leaves).second)
+                if (depth + 1 < visited.size() && !visited[depth].emplace(std::move(ids), path->leaves).second)
                     continue;
-                next.push_back(std::move(path));
+                if (search(depth + 1, *path)) return true;
             }
-        }
+            return false;
+        };
+        if (!orderedChildren.empty()) search(0, ProofPath{});
+        return result;
+    }
+    for (const auto* child : orderedChildren) {
+        std::vector<ProofPath> next;
+        std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
+        const auto alternatives = proofPaths(*child);
+        for (const auto& prefix : paths)
+            for (const auto& alternative : alternatives) {
+                auto path = extend(prefix, alternative);
+                if (!path) continue;
+                std::vector<std::string> ids;
+                for (const auto* fact : path->facts) ids.push_back(fact->id);
+                std::sort(ids.begin(), ids.end());
+                if (seen.emplace(std::move(ids), path->leaves).second)
+                    next.push_back(std::move(*path));
+            }
         paths = std::move(next);
         if (paths.empty())
             return {};
@@ -1348,7 +1387,8 @@ Check tree(const Json& node, const Context& ctx, const std::string& relationText
     std::vector<Check> children;
     for (const auto& child : node.at("children"))
         children.push_back(tree(child, ctx));
-    return combineChecks(node, children, relationText.empty() ? node.value("sourceText", std::string{}) : relationText);
+    return combineChecks(node, children, relationText.empty() ? node.value("sourceText", std::string{}) : relationText,
+                         !relationText.empty() && ctx.evidence.conflicts.empty());
 }
 
 Json condition(const Json& node, const Check& check) {
@@ -2626,7 +2666,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             for (const auto& child : node.at("children"))
                 children.push_back(evaluateModel(child));
             return combineChecks(node, children, &node == &root ? found->at("text").get<std::string>()
-                                                                : node.value("sourceText", std::string{}));
+                                                                : node.value("sourceText", std::string{}),
+                                 &node == &root && evidence.conflicts.empty());
         }
         const size_t at = index++;
         auto known = tree(node, ctx);
