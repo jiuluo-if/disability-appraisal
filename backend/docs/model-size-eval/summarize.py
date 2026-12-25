@@ -164,6 +164,10 @@ def pipeline_metrics(rows):
         cases[row["caseId"]].append(row)
     graded = [r for r in rows if r.get("expectedGrade") in rank]
     comparable = [r for r in graded if r.get("actualGrade") in rank]
+    outputs = [r for r in rows if r.get("actualGrade") in rank]
+    output_errors = sum(r.get("actualGrade") != r.get("expectedGrade") for r in outputs)
+    negatives = [r for r in rows if r.get("expectedStatus") == "not_minor"]
+    joint = [r for r in rows if r.get("statusMatch") is not None]
     wrong_grades = sum(r["actualGrade"] != r["expectedGrade"] for r in comparable)
     refusals = sum(not r.get("actualGrade") and not r.get("errorCode") and
                    r.get("actualStatus") in ("insufficient", "needs_review", "review") for r in graded)
@@ -199,6 +203,13 @@ def pipeline_metrics(rows):
         "gradeCoverage": len(comparable) / len(graded) if graded else None,
         "correctGradeCoverage": (len(comparable) - wrong_grades) / len(graded) if graded else None,
         "wrongGradeRateAmongGraded": wrong_grades / len(comparable) if comparable else None,
+        "outputGradeCases": len(outputs),
+        "outputGradeErrors": output_errors,
+        "outputGradeErrorRate": output_errors / len(outputs) if outputs else None,
+        "jointStatusGradeMatchRate": sum(r["exactMatch"] for r in joint) / len(joint) if joint else None,
+        "notMinorCases": len(negatives),
+        "notMinorMatchRate": (sum(r.get("actualStatus") == "not_minor" and not r.get("actualGrade") for r in negatives)
+                              / len(negatives) if negatives else None),
         "wrongGradeRateAmongGradable": wrong_grades / len(graded) if graded else None,
         "refusalRateAmongGradable": refusals / len(graded) if graded else None,
         "gradeOnInsufficientOrNotMinor": sum(r.get("expectedStatus") in ("insufficient", "not_minor")
