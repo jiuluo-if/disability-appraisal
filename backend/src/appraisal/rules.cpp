@@ -34,6 +34,24 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             leaves.emplace(node.at("conditionId").get<std::string>(), &node);
     };
     collect(candidate.at("logic"));
+    // In an explicitly associated finding, evidence of the accompanying
+    // symptom alone cannot establish the primary injury as a competitor.
+    // Only apply this distinction when the primary text maps to a leaf.
+    const auto clause = normalize(candidate.value("text", std::string{}));
+    size_t association = std::string::npos;
+    for (const char* marker : {",伴", ",合并", ",并发"}) {
+        const auto at = clause.find(marker);
+        if (at != std::string::npos) association = std::min(association, at);
+    }
+    std::set<std::string> primary;
+    if (association != std::string::npos) {
+        const auto prefix = clause.substr(0, association);
+        for (const auto& [id, node] : leaves) {
+            const auto text = normalize(node->value("text", std::string{}));
+            if (!text.empty() && (text == prefix || contains(text, prefix))) primary.insert(id);
+        }
+    }
+    std::set<std::string> supported;
     for (const auto& item : validation) {
         const auto id = item.value("conditionId", std::string{});
         const auto leaf = leaves.find(id);
@@ -42,7 +60,7 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
         if (reason == "objective_satisfied" && leaf->second->contains("factIds")) {
             for (const auto& fid : leaf->second->at("factIds"))
                 for (const auto& fact : evidence.facts)
-                    if (fact.id == fid && medicalFact(fact)) return true;
+                    if (fact.id == fid && medicalFact(fact)) supported.insert(id);
         }
         if (reason != "semantic_supported" && reason != "measurement_verified" &&
             reason != "measurement_not_verified" && reason != "measurement_threshold_unconfirmed" &&
@@ -62,7 +80,24 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             const auto text = leaf->second->value("text", std::string{});
             const bool absence = hasAny(text, {"无功能障碍", "无明显功能障碍", "无活动受限"});
             auto trial = evidence;
-            if (!recordSemanticQuote(trial, material, quote, passage, nullptr, absence).empty()) return true;
+            if (!recordSemanticQuote(trial, material, quote, passage, nullptr, absence).empty()) supported.insert(id);
+        }
+    }
+    if (primary.empty()) return !supported.empty();
+    if (std::any_of(primary.begin(), primary.end(), [&](const std::string& id) { return supported.count(id) != 0; }))
+        return true;
+    if (supported.empty()) return false;
+    // A model can omit the primary finding even when it is explicitly in the
+    // source. Keep that candidate for review if the original confirms it.
+    for (const auto& id : primary) {
+        auto text = normalize(leaves.at(id)->value("text", std::string{}));
+        for (const std::string qualifier : {"外伤性", "创伤性"})
+            if (text.rfind(qualifier, 0) == 0) text.erase(0, qualifier.size());
+        if (length16(text) < 2) continue;
+        for (const auto& passage : material.passages) {
+            if (!material.inScope(passage) || !contains(passage.text, text)) continue;
+            auto trial = evidence;
+            if (!recordSemanticQuote(trial, material, text, passage.id()).empty()) return true;
         }
     }
     return false;

@@ -7,6 +7,31 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            Material material(std::vector<Source>{{"description", normalize("腹痛。未见肝破裂。")}}, "");
+            Evidence evidence;
+            Fact injury{}, symptom{};
+            injury.id = "injury"; injury.field = "diagnosis"; injury.eligible = true;
+            symptom.id = "symptom"; symptom.field = "symptom"; symptom.eligible = true;
+            evidence.facts = {injury, symptom};
+            Json children = Json::array({
+                Json{{"conditionId", "C:0"}, {"text", "肝破裂"}, {"factIds", Json::array({"injury"})}},
+                Json{{"conditionId", "C:1"}, {"text", "腹痛"}, {"factIds", Json::array({"symptom"})}}
+            });
+            Json candidate = {{"text", "肝破裂，伴腹痛"}, {"logic", {{"op", "all"}, {"children", children}}}};
+            auto symptomOnly = Json::array({{{"conditionId", "C:1"}, {"reason", "objective_satisfied"}}});
+            auto primary = Json::array({{{"conditionId", "C:0"}, {"reason", "objective_satisfied"}}});
+            if (medicalPendingSupport(candidate, symptomOnly, Json::array(), material, evidence) ||
+                !medicalPendingSupport(candidate, primary, Json::array(), material, evidence)) {
+                std::cerr << "An accompanying symptom cannot establish the primary injury\n";
+                return 1;
+            }
+            Material explicitInjury(std::vector<Source>{{"description", normalize("肝破裂，伴腹痛。")}}, "");
+            if (!medicalPendingSupport(candidate, symptomOnly, Json::array(), explicitInjury, evidence)) {
+                std::cerr << "An omitted primary finding must remain available for review\n";
+                return 1;
+            }
+        }
+        {
             const auto& standard = catalog("injury");
             for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
                      {"右胫骨平台骨折，右腓骨上端骨折。", true},
@@ -332,8 +357,15 @@ int main(int argc, char** argv) {
                                                 checks, material, trial);
                 auto result = confirmModelClause(standard, material, trial,
                     proposal.at("clauseId").get<std::string>(), checks, true);
+                const auto candidate = std::find_if(replayCandidates.begin(), replayCandidates.end(), [&](const Json& c) {
+                    return c.at("clauseId") == proposal.at("clauseId");
+                });
+                const auto validation = result.diagnostics.value("conditionValidation", Json::array());
+                const bool pendingSupport = candidate != replayCandidates.end() &&
+                    medicalPendingSupport(*candidate, validation, checks, material, trial);
                 replay.push_back({{"clauseId", proposal.at("clauseId")}, {"status", result.status},
-                                  {"grade", result.grade}, {"references", result.refs}, {"validation", result.diagnostics}});
+                                  {"grade", result.grade}, {"references", result.refs}, {"validation", result.diagnostics},
+                                  {"medicalPendingSupport", pendingSupport}});
             }
         }
         auto ids = request.at("clauses").get<Strings>();
