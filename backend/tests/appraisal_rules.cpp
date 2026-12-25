@@ -3533,5 +3533,16 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    {
+        for (const auto& [source, expected] : std::vector<std::pair<std::string, std::string>>{
+                 {"查体左膝活动受限。\n三、鉴定结论：十级伤残", "查体左膝活动受限。\n"},
+                 {"左膝骨折。鉴定为十级伤残。", "左膝骨折。"},
+                 {"影像检查。\n结论：左膝骨折。", "影像检查。\n结论：左膝骨折。"}}) {
+            if (clinicalSourceText(source) != expected) {
+                std::cerr << "Appraisal conclusions must be excluded while clinical findings remain available\n";
+                return 1;
+            }
+        }
+    }
     return failures ? 1 : 0;
 }

@@ -76,15 +76,19 @@ def normalize_cases(raw):
     cases = []
     for source in raw:
         case = dict(source)
+        # Apply the same boundary to both label formats before any request.
+        section = re.search(
+            r"(?m)^[ \t]*(?:[一二三四五六七八九十0-9]+[、.．]|\([一二三四五六七八九十0-9]+\))[ \t]*"
+            r"【?(?:论证|分析说明|分析意见|鉴定意见|鉴定结论|鉴定结果|结论)(?:[:：】]|[ \t]*$)"
+            r"|(?:原|既往|此前|上次|前次|伤情|伤残)?鉴定(?:结论|意见|结果)(?:[:：]|认为|认定|为)"
+            r"|(?:评定为|鉴定为|评为|构成)(?:[一二三四五六七八九十0-9]+级伤残|[轻重]伤[一二]级|轻微伤)",
+            case["description"])
+        if section:
+            case["description"] = case["description"][:section.start()].rstrip()
+            case["inputPolicy"] = "facts-before-analysis-heading"
         if isinstance(case["expected"], str):
             label = case["expected"]
-            # The supplied development records sometimes include the examiner's analysis.
-            # Keep it out of model input while leaving the source file unchanged.
-            section = re.search(r"(?m)^\s*(?:[一二三四五六七八九十]+|[0-9]+)[、.．]\s*"
-                                r"(?:论证|分析说明|分析意见|鉴定意见|鉴定结论|鉴定结果|结论)", case["description"])
-            if section:
-                case["description"] = case["description"][:section.start()].rstrip()
-            case["inputPolicy"] = "facts-before-analysis-heading"
+            case.setdefault("inputPolicy", "facts-before-analysis-heading")
             status = {"材料不足": "insufficient", "不构成轻微伤": "not_minor"}.get(label, "preliminary")
             case["expected"] = {"status": status, "grade": label if status == "preliminary" else None}
             case["referenceClauses"] = case.get("referenceClauses") or {"allowed": [], "primary": None}

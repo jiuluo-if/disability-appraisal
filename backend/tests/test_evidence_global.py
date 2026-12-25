@@ -75,6 +75,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                     if instruction.startswith(retry_instructions[0]) and "siteMapping" in instruction:
                         steps.append("retry_preserved")
                 if "facts" in properties:
+                    if direct_batch:
+                        if "鉴定结论" in context.get("description", "") or "轻伤二级" in context.get("description", ""):
+                            raise AssertionError("历史鉴定结论不得进入事实提取")
+                        steps.append("clean_input")
                     if extraction_gap:
                         self.reply({"choices": [{"finish_reason": "length", "message": {"content": ""}}]})
                         return
@@ -369,7 +373,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
             if direct_batch:
-                description = "左眶内壁骨折。"
+                description = "左眶内壁骨折。\n三、鉴定结论：轻伤二级"
             elif joint_comparison:
                 description = ("本次外伤后左肩关节活动度受限。关节功能丧失80%。"
                                "左肘关节活动度受限。关节功能丧失80%。左腕关节活动度受限。关节功能丧失80%。")
@@ -413,6 +417,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                 self.assertIn("joint_comparison", steps, (result["status"], steps))
                 return result
             if direct_batch:
+                self.assertIn("clean_input", steps)
                 self.assertIn("direct_batch", steps, (result["status"], steps))
                 self.assertNotIn("global", steps, (result["status"], steps))
                 return result

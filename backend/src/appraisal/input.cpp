@@ -94,7 +94,8 @@ Input parseInput(Json body) {
     auto description = trimInput(stringField(body, "description"));
     if (length16(description) > 40000)
         invalid("病历文字超过 40000 个 UTF-16 码元。");
-    input.description = std::move(description);
+    input.description = clinicalSourceText(description);
+    input.excludedAppraisalText = input.description != description;
     input.date = body.contains("injuryDate") && body["injuryDate"].is_null() ? "" : stringField(body, "injuryDate");
     if (!input.date.empty() && !validDate(input.date))
         invalid("受伤日期须为有效的 YYYY-MM-DD，且不能晚于上海时区当天。");

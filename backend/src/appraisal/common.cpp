@@ -101,6 +101,13 @@ std::string normalize(const std::string& text) {
     return utf8(result.trim());
 }
 
+std::string clinicalSourceText(const std::string& text) {
+    const auto normalized = normalize(text);
+    const auto markers = matches(normalized,
+        R"((?m)^[ \t]*(?:[一二三四五六七八九十0-9]+[、.．]|\([一二三四五六七八九十0-9]+\))[ \t]*【?(?:论证|分析说明|分析意见|鉴定意见|鉴定结论|鉴定结果|结论)(?:[:：】]|[ \t]*$)|(?:原|既往|此前|上次|前次|伤情|伤残)?鉴定(?:结论|意见|结果)(?:[:：]|认为|认定|为)|(?:评定为|鉴定为|评为|构成)(?:[一二三四五六七八九十0-9]+级伤残|[轻重]伤[一二]级|轻微伤))", 1);
+    return markers.empty() ? text : slice16(normalized, 0, markers.front().start);
+}
+
 int length16(const std::string& text) { return icu::UnicodeString::fromUTF8(text).length(); }
 
 std::string slice16(const std::string& text, int start, int end) {

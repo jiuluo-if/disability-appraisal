@@ -29,6 +29,7 @@ std::string timestamp(std::time_t when, const char* format);
 std::time_t utc_mktime(std::tm* value);
 std::string trimInput(const std::string& text);
 std::string normalize(const std::string& text);
+std::string clinicalSourceText(const std::string& text);
 int length16(const std::string& text);
 Strings chunks(const std::string& text, int limit);
 std::string slice16(const std::string& text, int start, int end);
@@ -49,7 +50,7 @@ Match firstQuotedClause(const std::string& source, const std::string& phrase);
 struct Input {
     std::string type, description, date, treatment;
     Json images;
-    bool force;
+    bool force, excludedAppraisalText = false;
 };
 Input parseInput(Json request);
 
