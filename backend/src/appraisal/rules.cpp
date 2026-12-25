@@ -1172,15 +1172,16 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
     return false;
 }
 
-std::vector<ProofPath> proofPaths(const Check& check) {
+const std::vector<ProofPath>& proofPaths(const Check& check, std::vector<ProofPath>& scratch) {
     if (!check.paths.empty())
         return check.paths;
+    scratch.clear();
     if (check.met != true)
-        return {{check.proof, check.leaves}};
-    std::vector<ProofPath> paths;
-    for (const auto* fact : check.proof)
-        paths.push_back({{fact}, check.leaves});
-    return paths;
+        scratch.push_back({check.proof, check.leaves});
+    else
+        for (const auto* fact : check.proof)
+            scratch.push_back({{fact}, check.leaves});
+    return scratch;
 }
 
 Strings injuryStatements(const std::string& quote) {
@@ -1221,13 +1222,14 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
         std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
         for (const auto& child : children)
             if (child.met == true) {
-                for (auto& path : proofPaths(child)) {
+                std::vector<ProofPath> scratch;
+                for (const auto& path : proofPaths(child, scratch)) {
                     std::vector<std::string> ids;
                     for (const auto* fact : path.facts)
                         ids.push_back(fact->id);
                     std::sort(ids.begin(), ids.end());
                     if (seen.emplace(std::move(ids), path.leaves).second)
-                        result.paths.push_back(std::move(path));
+                        result.paths.push_back(path);
                     if (firstProofOnly && !collectAlternatives && !result.paths.empty()) {
                         result.met = true;
                         result.proof = result.paths.front().facts;
@@ -1316,8 +1318,10 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     if (firstProofOnly) {
         // At the root, without disputed facts, no parent needs the alternative
         // paths. Search depth first and stop at the first complete proof.
-        std::vector<std::vector<ProofPath>> alternatives;
-        for (const auto* child : orderedChildren) alternatives.push_back(proofPaths(*child));
+        std::vector<std::vector<ProofPath>> scratch(orderedChildren.size());
+        std::vector<const std::vector<ProofPath>*> alternatives;
+        for (size_t i = 0; i < orderedChildren.size(); ++i)
+            alternatives.push_back(&proofPaths(*orderedChildren[i], scratch[i]));
         using Signature = std::pair<std::vector<std::string>, std::vector<size_t>>;
         std::vector<std::set<Signature>> visited(alternatives.size());
         std::set<Signature> completed;
@@ -1334,7 +1338,7 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                 if (completed.emplace(std::move(ids), prefix.leaves).second) result.paths.push_back(prefix);
                 return !collectAlternatives;
             }
-            for (const auto& alternative : alternatives[depth]) {
+            for (const auto& alternative : *alternatives[depth]) {
                 auto path = extend(prefix, alternative);
                 if (!path) continue;
                 std::vector<std::string> ids;
@@ -1353,7 +1357,8 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     for (const auto* child : orderedChildren) {
         std::vector<ProofPath> next;
         std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
-        const auto alternatives = proofPaths(*child);
+        std::vector<ProofPath> scratch;
+        const auto& alternatives = proofPaths(*child, scratch);
         for (const auto& prefix : paths)
             for (const auto& alternative : alternatives) {
                 auto path = extend(prefix, alternative);
@@ -2738,7 +2743,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             if (&node == &root)
                 for (const auto& child : children) {
                     std::set<std::string> injuries;
-                    for (const auto& path : proofPaths(child))
+                    std::vector<ProofPath> scratch;
+                    for (const auto& path : proofPaths(child, scratch))
                         for (const auto* fact : path.facts)
                             if (!fact->injuryEntity.empty()) injuries.insert(fact->injuryEntity);
                     independentWitnesses |= injuries.size() > 1;
@@ -3014,7 +3020,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             if (result.met != true) return;
             if (reason == "semantic_supported" || reason == "measurement_verified")
                 decision.diagnostics["validatedConditionAlternatives"].push_back(check);
-            for (auto path : proofPaths(result)) {
+            std::vector<ProofPath> scratch;
+            for (auto path : proofPaths(result, scratch)) {
                 for (const auto* fact : path.facts)
                     if (std::find(witnesses.begin(), witnesses.end(), fact) == witnesses.end()) witnesses.push_back(fact);
                 combined.paths.push_back(std::move(path));
@@ -3063,13 +3070,15 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     };
     // Keep a complete alternative together even when several measurements
     // independently satisfy a single leaf. Their thresholds may differ.
-    if (evidenceDriven)
-        for (const auto& path : proofPaths(met))
+    if (evidenceDriven) {
+        std::vector<ProofPath> scratch;
+        for (const auto& path : proofPaths(met, scratch))
             if (!disputedProof(path.facts)) {
                 met.proof = path.facts;
                 met.leaves = path.leaves;
                 break;
             }
+    }
     // Alternatives are evaluated for diagnostics, but only the branch used
     // by the proof belongs in the reference passed to global comparison.
     auto pathConditions = [&](const ProofPath& path) {
