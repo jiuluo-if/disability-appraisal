@@ -378,13 +378,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     Decision decision;
     if (evidenceDriven) {
         decision.missing = evidence.missing;
-        if (!material.reviewReason.empty() || evidence.factLimitExceeded || incompleteExtraction) {
+        if (!material.reviewReason.empty() || evidence.factLimitExceeded) {
             decision.status = "needs_review";
             decision.warnings = evidence.reviewReasons;
             appendUnique(decision.warnings, material.reviewReason);
-            if (incompleteExtraction)
-                appendUnique(decision.warnings, "部分原文在分段重试后仍未完整提取，需核对缺失证据后定级。");
         }
+        if (incompleteExtraction && decision.status != "needs_review")
+            appendUnique(warnings, "部分原文事实提取不完整，已将对应原文保留在判级核验输入中。");
     } else {
         decision = evaluate(standard, material, evidence, input);
     }
@@ -841,7 +841,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             }
             std::set<size_t> requiredPassageIndexes;
+            std::set<std::string> unprocessedPassages;
             if (evidenceDriven) {
+                if (incompleteExtraction)
+                    for (size_t i = 0; i < material.passages.size(); ++i) {
+                        const auto& p = material.passages[i];
+                        if (!material.inScope(p)) continue;
+                        for (const auto& range : extractionCoverage) {
+                            const auto status = range.value("status", std::string{});
+                            if (range.value("sourceId", std::string{}) != p.source || status == "processed" || status == "empty") continue;
+                            const int start = range.value("start", -1), end = range.value("end", -1);
+                            if (start < 0 || end < 0 || (p.start < end && p.start + length16(p.text) > start)) {
+                                requiredPassageIndexes.insert(i);
+                                unprocessedPassages.insert(p.id());
+                                break;
+                            }
+                        }
+                    }
                 if (!deferredCandidates.empty()) {
                     Strings categories;
                     for (const auto& candidate : deferredCandidates)
@@ -881,6 +897,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     }
                 }
                 context["sourcePassages"] = OrderedJson::array();
+                if (!unprocessedPassages.empty()) context["unprocessedPassageIds"] = OrderedJson(unprocessedPassages);
                 for (const auto& [score, i] : ranked) {
                     const auto& p = material.passages[i];
                     const auto linked = passageFacts.find(p.id());
@@ -913,8 +930,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             Json answer;
             try {
-                answer = model.complete(reviewBatch ? Stage::Review : Stage::Reference,
-                assessmentInstruction(reviewBatch, evidenceDriven),
+                std::string instruction = assessmentInstruction(reviewBatch, evidenceDriven);
+                if (!unprocessedPassages.empty())
+                    instruction += "unprocessedPassageIds对应原文未完整提取事实，请直接核对原文；缺少事实条目不能作为否定依据。";
+                answer = model.complete(reviewBatch ? Stage::Review : Stage::Reference, instruction,
                     context.dump(), allowed, grades, true);
             } catch (const Error& error) {
                 if (!evidenceDriven || (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&

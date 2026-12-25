@@ -17,7 +17,8 @@ def leaves(node):
 
 
 class GlobalAssessmentTest(unittest.TestCase):
-    def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False, budget_probe=False):
+    def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
+                 budget_probe=False, extraction_gap=False):
         steps = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
 
@@ -52,8 +53,15 @@ class GlobalAssessmentTest(unittest.TestCase):
                     steps.append("targeted_overflow")
                 properties = request["response_format"]["json_schema"]["schema"]["properties"]
                 if "facts" in properties:
+                    if extraction_gap:
+                        self.reply({"choices": [{"finish_reason": "length", "message": {"content": ""}}]})
+                        return
                     output = {"facts": [], "missingMaterials": [], "requiresReview": False, "conflicts": []}
                 else:
+                    if extraction_gap:
+                        ids = set(context.get("unprocessedPassageIds", []))
+                        if ids and ids <= {p["passageId"] for p in context["sourcePassages"]}:
+                            steps.append("raw_gap_visible")
                     clauses = {c["clauseId"]: c for c in context.get("clauses", [])}
                     passages = {p["passageId"]: p["text"] for p in context.get("sourcePassages", [])}
                     for evidence in context.get("evidence", []):
@@ -331,6 +339,9 @@ class GlobalAssessmentTest(unittest.TestCase):
             if padding == "overflow":
                 self.assertIn("targeted_overflow", steps)
                 return result
+            if extraction_gap:
+                self.assertIn("raw_gap_visible", steps)
+                return result
             if nonunion == "bare_with_evidence":
                 return result
             if nonunion is False:
@@ -420,6 +431,12 @@ class GlobalAssessmentTest(unittest.TestCase):
     def test_review_exposes_proven_leaves_when_injury_binding_is_unresolved(self):
         result = self.run_case("binding_review")
         self.assertNotEqual(result["status"], "preliminary")
+
+    def test_incomplete_extraction_uses_original_passages(self):
+        result = self.run_case(False, extraction_gap=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "轻伤一级")
+        self.assertIn("truncated", {r["status"] for r in result["retrievalDiagnostics"]["extractionCoverage"]})
 
     def test_full_packet_controls_batch_size(self):
         result = self.run_case(False, budget_probe=True)
