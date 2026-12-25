@@ -1279,7 +1279,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     }
                 }
             }
-            if (evidenceDriven && !reviewBatch && !answer.at("checks").empty()) {
+            if (evidenceDriven && !answer.at("checks").empty()) {
                 const auto bound = bindCitations(answer.at("checks"));
                 for (const auto& candidate : candidates) {
                     const auto id = candidate.at("clauseId").get<std::string>();

@@ -48,6 +48,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                     global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
                     count = len(content) // (8 if padding else 2)
+                    if cross_checks == "review" and '"choices":[[' in content:
+                        count = 9000
                     if budget_probe and content.lstrip().startswith("[") and '"clauseId"' in content:
                         count = 9000
                     self.reply({"tokens": [0] * (12000 if global_full else count)})
@@ -238,6 +240,14 @@ class GlobalAssessmentTest(unittest.TestCase):
                             "passageId": passage["passageId"], "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
                         if padding == "overflow" and not context.get("sourcePassagesScoped"):
                             output.update(status="review", checks=[])
+                    elif cross_checks == "review" and "reviewRequests" in context and "5.9.2.l" in clauses:
+                        leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                    if "conditionId" in l and "不愈合" in l.get("text", ""))
+                        passage = next(p for p in context["sourcePassages"] if quote in p["text"])
+                        steps.append("cross_checks")
+                        output.update(status="review", clauseId=None, checks=[{
+                            "conditionId": leaf["conditionId"], "quote": quote, "passageId": passage["passageId"],
+                            "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
                     elif "5.9.2.l" in clauses and "high" not in steps:
                         steps.append("high")
                         output.update(status="grade", clauseId="5.9.2.l")
@@ -260,7 +270,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 "passageId": passage["passageId"], "factIds": [],
                                 "relation": "subtype", "rationale": "明确不愈合，整体待核"
                             }])
-                            if cross_checks:
+                            if cross_checks is True:
                                 steps.append("cross_checks")
                                 output.update(status="review", clauseId=None)
                     elif "5.9.3.e" in clauses:
@@ -387,7 +397,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                                           [(b.get("modelClauseId"), b.get("status"), "5.9.3.e" in b.get("clauseIds", []))
                                            for b in diagnostics.get("inputBatches", [])],
                                           len(diagnostics.get("validatedProposals", []))))
-            if padding:
+            if padding and cross_checks != "review":
                 self.assertIn("scoped", steps)
             if count_comparison_tokens:
                 self.assertTrue(comparison_tokenizations)
@@ -522,6 +532,12 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(True, cross_checks=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
+
+    def test_review_batch_retains_other_candidate_checks(self):
+        result = self.run_case(True, padding=True, cross_checks="review")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+        self.assertNotIn("pendingValidation", result["retrievalDiagnostics"]["globalComparison"])
 
 
 
