@@ -943,14 +943,23 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                 return true;
             auto match = std::find_if(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
                 const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
-                const auto coordinated = coordinatedFractureFindings(first->evidence);
-                const auto expanded = [&](const Fact* fact) {
-                    return fact->origin == FactOrigin::Parser && fact->certainty == "derived" &&
-                        fact->field == "diagnosis" && fact->value.is_string() &&
-                        std::find(coordinated.begin(), coordinated.end(), fact->value.get<std::string>()) != coordinated.end();
-                };
-                const bool explicitCoordination = !linkedInjury && first->source == f->source &&
-                    first->event == f->event && first->evidence == f->evidence && expanded(first) && expanded(f);
+                const bool sameEvent = !first->event.empty() && first->event == f->event;
+                const bool sameSourceQuote = first->event == f->event && first->source == f->source &&
+                                             first->evidence == f->evidence;
+                // These cases already satisfy every injury-link constraint below.
+                if (sameEntity || first == f)
+                    return sameEvent || sameSourceQuote || (sharedFact && first == f);
+                bool explicitCoordination = false;
+                if (!linkedInjury && first->source == f->source && first->event == f->event &&
+                    first->evidence == f->evidence) {
+                    const auto coordinated = coordinatedFractureFindings(first->evidence);
+                    const auto expanded = [&](const Fact* fact) {
+                        return fact->origin == FactOrigin::Parser && fact->certainty == "derived" &&
+                            fact->field == "diagnosis" && fact->value.is_string() &&
+                            std::find(coordinated.begin(), coordinated.end(), fact->value.get<std::string>()) != coordinated.end();
+                    };
+                    explicitCoordination = expanded(first) && expanded(f);
+                }
                 auto explicitLink = [](const Fact* effect, const Fact* cause) {
                     return !cause->id.empty() && !cause->evidence.empty() &&
                         std::find(effect->parents.begin(), effect->parents.end(), cause->id) != effect->parents.end() &&
@@ -961,11 +970,14 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                 const bool causalLink = linkedInjury && !first->event.empty() && first->event.front() != 'U' &&
                     first->event == f->event && first->source == f->source &&
                     (explicitLink(first, f) || explicitLink(f, first));
-                std::set<std::string> bones;
-                for (const auto& bone : matches(first->evidence, "肋骨|股骨|胫骨|腓骨|肱骨|桡骨|尺骨|锁骨|颅骨|椎骨|掌骨|指骨|跖骨|趾骨"))
-                    bones.insert(bone.group[0]);
+                const auto singleBone = [&]() {
+                    std::set<std::string> bones;
+                    for (const auto& bone : matches(first->evidence, "肋骨|股骨|胫骨|腓骨|肱骨|桡骨|尺骨|锁骨|颅骨|椎骨|掌骨|指骨|跖骨|趾骨"))
+                        bones.insert(bone.group[0]);
+                    return bones.size() <= 1;
+                };
                 const bool sameFractureCount = first->source == f->source && first->evidence == f->evidence &&
-                    contains(first->evidence, "骨折") && bones.size() <= 1 &&
+                    contains(first->evidence, "骨折") && singleBone() &&
                     !hasAny(first->evidence, {"，", ",", "。", "；", ";", "另", "分别"}) &&
                     (((first->field == "fracture_site_count" || first->field == "fractured_rib_count") &&
                       (f->field == "injury_type" || f->field == "clinical_finding")) ||
@@ -986,8 +998,7 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                 if (linkedInjury && first != f && !sameEntity && !causalLink && !eventFact(first) && !eventFact(f) &&
                     !hasAny(first->evidence, {"致", "所致", "遗留", "后遗", "继发"}))
                     return false;
-                return (!first->event.empty() && first->event == f->event) ||
-                       (first->event == f->event && first->source == f->source && first->evidence == f->evidence) ||
+                return sameEvent || sameSourceQuote ||
                        (sharedFact && first == f);
             });
             return match != c.proof.end();
@@ -1104,8 +1115,15 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
         std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
         const auto alternatives = proofPaths(*child);
         for (const auto& prefix : paths) {
+            const auto anchor = std::find_if(prefix.facts.begin(), prefix.facts.end(),
+                [](const Fact* fact) { return !eventFact(fact); });
             for (const auto& alternative : alternatives) {
                 if (alternative.facts.empty())
+                    continue;
+                // Appending facts cannot change an existing non-event anchor.
+                // Reject incompatible alternatives before copying the path.
+                if (anchor != prefix.facts.end() && std::any_of(alternative.facts.begin(), alternative.facts.end(),
+                    [&](const Fact* fact) { return !compatible(*anchor, fact); }))
                     continue;
                 ProofPath path = prefix;
                 bool ambiguousReuse = false;
