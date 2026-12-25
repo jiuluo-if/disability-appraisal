@@ -19,7 +19,8 @@ def leaves(node):
 class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
-                 cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False):
+                 cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
+                 joint_comparison=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -106,7 +107,20 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if duplicate_proof and "5.9.2.l" in clauses and "choices" not in context:
+                    if joint_comparison and "choices" in context:
+                        choice = next(c for c in context["choices"] if c["clauseId"] == "5.7.6.4")
+                        evidence_by_id = {e["id"]: e for e in context["evidence"]}
+                        for proof in choice["proofAlternatives"]:
+                            measurements = proof[0]["measurements"]
+                            ids = {m["evidenceId"] for m in measurements}
+                            joints = {evidence_by_id[i].get("anatomy") for i in ids}
+                            if len(ids) != 2 or len(joints) != 2 or None in joints:
+                                raise AssertionError("相同数值的不同关节必须保留独立证据")
+                        steps.append("joint_comparison")
+                        output = {"clauseId": "5.7.6.4", "reason": "核对两个独立关节"}
+                        if "status" in properties:
+                            output.update(status="grade", checks=[], additionalSelections=[])
+                    elif duplicate_proof and "5.9.2.l" in clauses and "choices" not in context:
                         leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                     if "conditionId" in l and "不愈合" in l.get("text", ""))
                         order = ("右股骨骨折不愈合", "左股骨骨折不愈合") if steps.count("separate_witness") % 2 == 0 else ("左股骨骨折不愈合", "右股骨骨折不愈合")
@@ -341,7 +355,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.fail("鉴定服务启动失败")
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
-            if duplicate_proof:
+            if joint_comparison:
+                description = ("本次外伤后左肩关节活动度受限。关节功能丧失80%。"
+                               "左肘关节活动度受限。关节功能丧失80%。左腕关节活动度受限。关节功能丧失80%。")
+            elif duplicate_proof:
                 description = "右股骨骨折不愈合。" + "资料归档完成。" * 300 + "左股骨骨折不愈合。"
             elif nonunion == "rebound_proof":
                 description = "额骨粉碎性骨折。出现脑受压症状和体征。须手术治疗。"
@@ -367,7 +384,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description += "左手背有一长4.2cm瘢痕。"
             if ribs:
                 description += "左侧第1-6肋骨骨折。"
-            body = json.dumps({"assessmentType": "injury", "description": description,
+            body = json.dumps({"assessmentType": "disability" if joint_comparison else "injury",
+                               "treatmentStatus": "stable" if joint_comparison else "unknown", "description": description,
                                "forceReanalysis": True}, ensure_ascii=False).encode()
             request = urllib.request.Request(base + "/api/analyze", body, {"Content-Type": "application/json"})
             try:
@@ -376,6 +394,9 @@ class GlobalAssessmentTest(unittest.TestCase):
             except urllib.error.HTTPError as error:
                 self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps}")
             diagnostics = result.get("retrievalDiagnostics") or {}
+            if joint_comparison:
+                self.assertIn("joint_comparison", steps, (result["status"], steps))
+                return result
             supporting = [ref for ref in result.get("references", []) if ref.get("relation") == "supports"]
             if result["status"] == "preliminary":
                 self.assertTrue(any(ref.get("grade") == result.get("grade") for ref in supporting))
@@ -455,6 +476,9 @@ class GlobalAssessmentTest(unittest.TestCase):
             process.wait(timeout=10)
             server.shutdown()
             server.server_close()
+
+    def test_global_comparison_keeps_distinct_joint_evidence(self):
+        self.assertEqual(self.run_case(False, joint_comparison=True)["status"], "preliminary")
 
     def test_structured_retry_preserves_assessment_instruction(self):
         result = self.run_case(False, retry_contract=True)

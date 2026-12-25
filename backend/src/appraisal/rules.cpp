@@ -3259,12 +3259,13 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     }
     // Alternatives are evaluated for diagnostics, but only the branch used
     // by the proof belongs in the reference passed to global comparison.
+    const auto evaluatedConditions = std::move(conditions);
     auto pathConditions = [&](const ProofPath& path) {
     Json selectedConditions = Json::array();
     for (auto index : path.leaves) {
-        if (index >= conditions.size())
+        if (index >= evaluatedConditions.size())
             continue;
-        auto detail = conditions.at(index);
+        auto detail = evaluatedConditions.at(index);
         Check selected{true};
         for (const auto* fact : path.facts)
             if (std::find(detail.at("factIds").begin(), detail.at("factIds").end(), Json(fact->id)) !=

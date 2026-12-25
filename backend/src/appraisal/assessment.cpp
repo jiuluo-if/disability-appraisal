@@ -1782,7 +1782,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 OrderedJson comparisonEvidence = OrderedJson::array();
                 OrderedJson proofPassages = OrderedJson::array();
                 std::set<std::string> includedPassages;
-                std::map<std::tuple<std::string, std::string, std::string, std::string>, std::string> evidenceIds;
+                std::map<std::string, std::string> evidenceIds;
                 std::map<std::string, size_t> choicePositions;
                 std::map<std::string, std::set<std::string>> proofSignatures;
                 Strings ids, grades;
@@ -1807,7 +1807,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             const auto foundFact = factsById.find(fid.get<std::string>());
                             if (foundFact != factsById.end()) {
                                 const auto& fact = *foundFact->second;
-                                auto key = std::make_tuple(fact.source, fact.event, fact.injuryEntity, fact.evidence);
+                                // Identical measurement wording can describe different joints.
+                                // Keep the scoped observation distinct in the comparison packet.
+                                const auto key = Json::array({fact.source, fact.event, fact.injuryEntity, fact.evidence,
+                                    fact.field, fact.value, fact.side, fact.unit, fact.measurementAt,
+                                    fact.attributes.value("anatomy", Json(nullptr))}).dump();
                                 auto [entry, inserted] = evidenceIds.emplace(key, "Q" + std::to_string(evidenceIds.size() + 1));
                                 if (inserted) {
                                     OrderedJson item = {{"id", entry->second}, {"quote", fact.evidence},
