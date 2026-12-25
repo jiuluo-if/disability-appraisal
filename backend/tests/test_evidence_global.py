@@ -85,7 +85,17 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if nonunion == "rebound_proof" and "5.1.2.c" in clauses:
+                    if nonunion == "site_mapping" and "5.9.2.l" in clauses:
+                        quote_text = "右大腿骨骨折不愈合"
+                        passage = next(p for p in context["sourcePassages"] if quote_text in p["text"])
+                        output.update(status="grade", clauseId="5.9.2.l", checks=[{
+                            "conditionId": "5.9.2.l:0", "quote": quote_text, "passageId": passage["passageId"],
+                            "factIds": [], "relation": "subtype", "rationale": "部位对应",
+                            "siteMapping": {"source": "大腿骨", "standard": "四肢长骨"}}])
+                    elif nonunion == "site_mapping":
+                        if "choices" in context:
+                            output = {"clauseId": "5.9.2.l", "reason": "比较已核验条件"}
+                    elif nonunion == "rebound_proof" and "5.1.2.c" in clauses:
                         passage = next(p for p in context["sourcePassages"] if "额骨粉碎性骨折" in p["text"])
                         output.update(status="grade", clauseId="5.1.2.c", checks=[{
                             "conditionId": "5.1.2.c:0", "quote": "额骨粉碎性骨折", "passageId": passage["passageId"],
@@ -281,6 +291,8 @@ class GlobalAssessmentTest(unittest.TestCase):
             description = "右股骨粉碎性骨折。"
             if nonunion == "rebound_proof":
                 description = "额骨粉碎性骨折。出现脑受压症状和体征。须手术治疗。"
+            elif nonunion == "site_mapping":
+                description = "右大腿骨骨折不愈合。"
             elif nonunion == "binding_review":
                 description = "左正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。"
             elif nonunion in ("partial_proof", "repeated_proof"):
@@ -340,6 +352,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 return result
             if nonunion == "binding_review":
                 self.assertIn("binding_exposed", steps, (steps, result["status"]))
+                return result
+            if nonunion == "site_mapping":
                 return result
             if nonunion == "rebound_proof":
                 return result
@@ -444,6 +458,13 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "轻伤一级")
         self.assertIn("truncated", {r["status"] for r in result["retrievalDiagnostics"]["extractionCoverage"]})
+
+    def test_explicit_site_mapping_preserves_original_quote(self):
+        result = self.run_case("site_mapping")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+        self.assertTrue(any("右大腿骨骨折不愈合" in c.get("evidence", "")
+                            for ref in result["references"] for c in ref.get("conditions", [])))
 
     def test_full_packet_controls_batch_size(self):
         result = self.run_case(False, budget_probe=True)

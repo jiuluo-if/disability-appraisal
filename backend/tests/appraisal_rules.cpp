@@ -623,6 +623,22 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, source, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
+                 {"右大腿骨骨折不愈合", "大腿骨", true}, {"右肋骨骨折不愈合", "肋骨", false}}) {
+            Material material(std::vector<Source>{{"description", normalize(quote)}}, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"conditionId", "5.9.2.l:0"}, {"status", "satisfied"}, {"relation", "subtype"},
+                {"quote", quote}, {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                {"rationale", "部位对应"}, {"siteMapping", {{"source", source}, {"standard", "四肢长骨"}}}}});
+            const auto result = confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true);
+            if ((result.status == "preliminary") != expected) {
+                std::cerr << "Site mapping must retain the quoted finding and reject explicit other sites\n";
+                ++failures;
+            }
+        }
+    }
+    {
         auto standard = catalog("injury");
         for (auto& clause : standard.document.at("clauses")) {
             clause["category"] = "同一类别";

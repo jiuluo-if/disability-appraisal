@@ -419,6 +419,9 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             check["properties"]["rationale"] = OrderedJson(str(100));
             check["properties"]["relation"] = OrderedJson(enumeration(
                 {"direct", "synonym", "subtype", "causal", "contradiction", "unknown", "missing", "conflict"}));
+            check["properties"]["siteMapping"] = {{"type", "object"}, {"additionalProperties", false},
+                {"properties", {{"source", OrderedJson(str(16))}, {"standard", OrderedJson(str(16))}}},
+                {"required", {"source", "standard"}}};
             check["required"] = OrderedJson{"conditionId", "quote", "passageId", "factIds",
                                             "rationale", "relation"};
         }
@@ -453,9 +456,11 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             }
         }
     }
-    const auto instruction = structuredPrompt ? system
+    auto instruction = structuredPrompt ? system
                                                : std::string("只输出符合以下JSON Schema的完整JSON对象：") +
                                                      schemaText.at(static_cast<size_t>(stage)) + "\n\n" + system;
+    if (evidenceDriven && structuredAssessment)
+        instruction += "解剖部位使用不同称呼时，可用siteMapping填写引文中的部位原词source和条例中的对应部位standard。";
     auto messages =
         OrderedJson::array({{{"role", "system"}, {"content", instruction}}, {{"role", "user"}, {"content", user}}});
     for (int attempt = 0; attempt < 2; ++attempt) {

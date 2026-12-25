@@ -1717,6 +1717,32 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
     return true;
 }
 
+std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote) {
+    if (!check.contains("siteMapping") || !check.at("siteMapping").is_object() ||
+        !hasAny(check.value("relation", std::string{}), {"synonym", "subtype"})) return quote;
+    const auto& mapping = check.at("siteMapping");
+    const auto source = normalize(mapping.value("source", std::string{}));
+    const auto standard = normalize(mapping.value("standard", std::string{}));
+    const auto condition = node.value("conditionText", node.value("sourceText", std::string{}));
+    if (length16(source) < 2 || length16(source) > 16 || standard.empty() || !contains(condition, standard) ||
+        !contains(quote, source) || contains(condition, source) || hasAny(source, {"左", "右", "双", "两", "未", "无", "非"}) ||
+        !matches(source, R"([0-9，。；、,;\n])", 1).empty()) return quote;
+    bool standardSite = false;
+    for (const auto& group : anatomicalGroups())
+        for (const auto& site : group) {
+            standardSite |= standard == site;
+            // An explicitly named anatomical site cannot be relabeled.
+            if (contains(quote, site)) return quote;
+        }
+    for (const auto& group : injuryTypeGroups())
+        for (const auto& injury : group)
+            if (contains(source, injury)) return quote;
+    if (!standardSite) return quote;
+    auto result = quote;
+    result.replace(result.find(source), source.size(), standard);
+    return result;
+}
+
 bool semanticRelationSupported(const Json& node, const Json& check, const std::string& quote,
                                const std::string& clinicalContext) {
     const auto relation = check.value("relation", std::string{});
@@ -2792,7 +2818,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             if (evidenceDriven) {
                 detail["conditionId"] = id + ":" + std::to_string(at);
                 if (verdict != indexed.end())
-                    for (const char* key : {"status", "quote", "passageId", "factIds", "rationale", "relation"})
+                    for (const char* key : {"status", "quote", "passageId", "factIds", "rationale", "relation", "siteMapping"})
                         if (verdict->second.contains(key))
                             detail["model"][key] = verdict->second.at(key);
             }
@@ -2910,8 +2936,9 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     traumaCausationSupported(quote, clinicalContext);
                 const bool quantitySupported = !hasQuantifiedRequirement(text) ||
                     (!hasAny(quote, {",", "，", "。", ";", "；", "\n"}) && quantifiedSupport(text, quote));
-                const bool grounded = !evidenceDriven || semanticRelationSupported(node, verdict->second, quote, clinicalContext);
-                if (traumaSupported && quantitySupported && grounded && semanticSite(text, quote)) {
+                const auto siteQuote = evidenceDriven ? semanticSiteQuote(node, verdict->second, quote) : quote;
+                const bool grounded = !evidenceDriven || semanticRelationSupported(node, verdict->second, siteQuote, clinicalContext);
+                if (traumaSupported && quantitySupported && grounded && semanticSite(text, siteQuote)) {
                     std::string quoteFailure;
                     const bool absence = evidenceDriven && hasAny(text, {"无功能障碍", "无明显功能障碍", "无活动受限"}) &&
                         !matches(quote, R"((?:未见|未发现|未提示|无明显|无)(?:关节)?(?:功能障碍|功能受损|活动受限|活动障碍))", 1).empty();
