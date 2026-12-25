@@ -624,10 +624,19 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     return item.value("conditionId", std::string{}) == cid;
                 });
                 if (current == checks.end()) checks.push_back(check);
-                else if (current->value("status", std::string{}) == "satisfied" &&
-                         current->value("relation", std::string{}) == "causal") {
-                    // Keep the new causal witness as well as the verified leaf.
-                    if (*current != check) checks.push_back(check);
+                else if (current->value("status", std::string{}) == "satisfied") {
+                    // Preserve independently located witnesses for the same leaf.
+                    // The validator checks each witness and its injury binding.
+                    const auto quote = normalize(current->value("quote", std::string{}));
+                    const auto passage = current->value("passageId", std::string{});
+                    const bool grounded = !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(),
+                        [&](const Passage& p) { return p.id() == passage && material.inScope(p) && contains(p.text, quote); });
+                    const bool distinct = quote != normalize(check.value("quote", std::string{})) ||
+                        passage != check.value("passageId", std::string{}) ||
+                        current->value("relation", std::string{}) != check.value("relation", std::string{});
+                    if ((grounded || current->value("relation", std::string{}) == "causal") && distinct)
+                        checks.push_back(check);
+                    else *current = check;
                 }
                 else if (current->value("status", std::string{}) != "contradicted") *current = check;
                 else {
