@@ -571,16 +571,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         // its source checks forward and validate them again in the next trial.
         auto rememberChecks = [&](const std::string& id, const Json& checks, const Decision& result) {
             const auto trace = result.diagnostics.value("conditionValidation", Json::array());
+            const auto rebindings = result.diagnostics.value("conditionRebindings", Json::array());
             for (const auto& item : trace) {
                 const auto reason = item.value("reason", std::string{});
                 if (reason != "semantic_supported" && reason != "measurement_verified") continue;
                 const auto cid = item.value("conditionId", std::string{});
-                for (const auto& check : checks)
-                    if (check.value("conditionId", std::string{}) == cid &&
-                        check.value("status", std::string{}) == "satisfied") {
+                for (const auto& check : checks) {
+                    const auto original = check.value("conditionId", std::string{});
+                    const auto binding = std::find_if(rebindings.begin(), rebindings.end(), [&](const Json& entry) {
+                        return entry.value("from", std::string{}) == original;
+                    });
+                    const auto resolved = binding == rebindings.end() ? original : binding->value("to", original);
+                    if (resolved == cid && check.value("status", std::string{}) == "satisfied") {
                         auto& saved = candidateStates[id].verifiedChecks;
                         saved[cid] = check;
+                        saved[cid]["conditionId"] = cid;
                     }
+                }
             }
         };
         auto restoreChecks = [&](const std::string& id, Json checks) {
