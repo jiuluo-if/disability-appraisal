@@ -17,7 +17,7 @@ def leaves(node):
 
 
 class GlobalAssessmentTest(unittest.TestCase):
-    def run_case(self, nonunion, padding=False, ribs=False):
+    def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False):
         steps = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
 
@@ -61,7 +61,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 if condition.get("state") != "satisfied":
                                     raise AssertionError("全局比较应复用已核验条件状态")
                                 for measurement in condition.get("measurements", []):
-                                    if not isinstance(measurement["value"], (int, float)) or not measurement["unit"]:
+                                    if (not isinstance(measurement["value"], (int, float)) or
+                                            condition.get("requirement", {}).get("unit") and not measurement["unit"]):
                                         raise AssertionError("已核验测量须保留数值及单位")
                                     if ribs and measurement.get("verifiedMinimum"):
                                         minimum = measurement["verifiedMinimum"]
@@ -108,7 +109,14 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="grade", clauseId="5.9.3.e")
                     elif "choices" in context and "clauses" not in context:
                         steps.append("global")
-                        output = {"clauseId": "5.9.3.e", "reason": "比较已核验条例"}
+                        if global_conflict and context.get("selectionConflict"):
+                            steps.append("reconsidered")
+                            output = {"clauseId": None if unresolved_recheck else "5.9.2.l", "reason": "核实不愈合条件"}
+                        elif global_conflict:
+                            lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
+                            output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
+                        else:
+                            output = {"clauseId": "5.9.3.e", "reason": "比较已核验条例"}
                     elif "choices" in context and "clauses" in context:
                         steps.append("global")
                         if context.get("sourcePassagesScoped"):
@@ -167,7 +175,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                     elif "5.9.2.l" in clauses and "high" not in steps:
                         steps.append("high")
                         output.update(status="grade", clauseId="5.9.2.l")
-                        if nonunion == "excluded" and "5.9.3.e" in clauses:
+                        if (nonunion == "excluded" or global_conflict) and "5.9.3.e" in clauses:
                             leaf = next(l for l in leaves(clauses["5.9.3.e"]["logic"])
                                         if "conditionId" in l and "粉碎性" in l.get("text", ""))
                             passage = next(p for p in context["sourcePassages"] if "右股骨粉碎性骨折" in p["text"])
@@ -179,7 +187,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                             leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                         if "conditionId" in l and "不愈合" in l.get("text", ""))
                             passage = next(p for p in context["sourcePassages"] if quote in p["text"])
-                            output.update(status="review", checks=[{
+                            output.update(status="grade" if global_conflict else "review", checks=[{
                                 "conditionId": leaf["conditionId"], "quote": quote,
                                 "passageId": passage["passageId"], "factIds": [],
                                 "relation": "subtype", "rationale": "明确不愈合，整体待核"
@@ -233,6 +241,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description += "肾损伤致肾性高血压。"
             if padding:
                 description += "资料归档完成。" * 600
+            if global_conflict:
+                description += "左手背有一长4.2cm瘢痕。"
             if ribs:
                 description += "左侧第1-6肋骨骨折。"
             body = json.dumps({"assessmentType": "injury", "description": description,
@@ -276,6 +286,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 self.assertIn("scoped", steps)
             if ribs:
                 self.assertIn("rib_minimum", steps)
+            if global_conflict:
+                self.assertIn("reconsidered", steps)
             return result
         finally:
             process.terminate()
@@ -335,6 +347,17 @@ class GlobalAssessmentTest(unittest.TestCase):
             (b.get("modelClauseId"), b.get("validation")) for b in
             result["retrievalDiagnostics"].get("inputBatches", []) if b.get("modelClauseId") == "5.9.2.c"])
         self.assertEqual(result["grade"], "重伤二级")
+
+    def test_global_conflict_requires_model_reconsideration(self):
+        result = self.run_case(True, global_conflict=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+        self.assertEqual(result["retrievalDiagnostics"]["globalComparison"]["selectionRecheck"]["clauseId"], "5.9.2.l")
+
+    def test_unresolved_global_conflict_remains_for_review(self):
+        result = self.run_case(True, global_conflict=True, unresolved_recheck=True)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
 
 
 

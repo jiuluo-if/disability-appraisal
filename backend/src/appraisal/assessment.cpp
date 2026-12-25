@@ -1720,12 +1720,56 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。", comparisonContext.dump(), ids, grades);
                 } else
                     comparison = {{"clauseId", nullptr}, {"reason", "全局比较证据超过上下文预算"}};
-                const auto selected = comparePending && comparison.value("status", std::string{}) != "grade"
+                auto selected = comparePending && comparison.value("status", std::string{}) != "grade"
                     ? Json(nullptr) : comparison.value("clauseId", Json(nullptr));
-                const auto selectedId = selected.is_string() ? selected.get<std::string>() : std::string{};
+                auto selectedId = selected.is_string() ? selected.get<std::string>() : std::string{};
                 auto found = std::find_if(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
                     return p.decision.refs.front().at("id") == selectedId;
                 });
+                Strings validatedGrades;
+                for (const auto& proposal : proposals)
+                    appendUnique(validatedGrades, proposal.decision.grade.get<std::string>());
+                // A conflicting model choice needs an explicit medical comparison.
+                // Retry only when both the selected and higher verified proofs
+                // were actually present in the comparison packet.
+                if (found != proposals.end() &&
+                    !gradeSelectionConsistent(gradeOrder, found->decision.grade.get<std::string>(), validatedGrades) &&
+                    choicePositions.count(selectedId)) {
+                    OrderedJson retry = {{"assessmentType", input.type}, {"choices", choices},
+                                         {"evidence", comparisonEvidence}, {"selectionConflict", selectedId}};
+                    if (!proofPassages.empty()) retry["sourcePassages"] = proofPassages;
+                    Strings verifiedIds, verifiedOrder;
+                    for (const auto& choice : choices) {
+                        appendUnique(verifiedIds, choice.at("clauseId").get<std::string>());
+                        appendUnique(verifiedOrder, choice.at("grade").get<std::string>());
+                    }
+                    if (withinBudget(retry.dump(), 11500)) {
+                        Json reconsidered;
+                        try {
+                            reconsidered = model.complete(Stage::Reference,
+                                "上次选择与已核验的较重条例冲突。比较choices中各条例的医学适用范围及原文归属，"
+                                "核对是否为同一损伤、不同损伤或更具体的条件。只能选择实际适用且与已核验等级一致的主条例。"
+                                "若无法消除冲突，clauseId填null。简述依据。", retry.dump(), verifiedIds, verifiedOrder);
+                        } catch (const Error& error) {
+                            if (error.code == "CLIENT_CANCELLED") throw;
+                            reconsidered = {{"clauseId", nullptr}, {"errorCode", error.code}};
+                        }
+                        comparison["selectionRecheck"] = reconsidered;
+                        const auto revised = reconsidered.value("clauseId", Json(nullptr));
+                        if (revised.is_string()) {
+                            const auto revisedId = revised.get<std::string>();
+                            auto match = std::find_if(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
+                                return p.decision.refs.front().at("id") == revisedId;
+                            });
+                            if (match != proposals.end() && choicePositions.count(revisedId) &&
+                                gradeSelectionConsistent(gradeOrder, match->decision.grade.get<std::string>(), validatedGrades)) {
+                                selected = revised;
+                                selectedId = revisedId;
+                                found = match;
+                            }
+                        }
+                    }
+                }
                 if (found == proposals.end()) {
                     bestDecision = baseDecision;
                     bestDecision.status = "needs_review";
@@ -1734,9 +1778,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     // A conflicting higher proposal requires review. Entity
                     // identity alone cannot decide which medical condition
                     // applies, so never replace the model's global choice.
-                    Strings validatedGrades;
-                    for (const auto& proposal : proposals)
-                        appendUnique(validatedGrades, proposal.decision.grade.get<std::string>());
                     if (gradeSelectionConsistent(gradeOrder, found->decision.grade.get<std::string>(), validatedGrades)) {
                         comparison["programSelectedClauseId"] = found->decision.refs.front().at("id");
                         chosen = size_t(found - proposals.begin());
