@@ -1434,20 +1434,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             const bool haveAccepted = !proposals.empty();
             Json comparison = nullptr;
-            Json validatedProposals = Json::array();
-            for (const auto& proposal : proposals) {
-                Json proofEvidence = Json::array();
-                std::set<std::string> usedFacts;
-                for (const auto& condition : proposal.decision.refs.front().at("conditions"))
-                    for (const auto& id : condition.at("factIds"))
-                        usedFacts.insert(id.get<std::string>());
-                for (const auto& fact : proposal.evidence.facts)
-                    if (usedFacts.count(fact.id))
-                        proofEvidence.push_back({{"factId", fact.id}, {"sourceId", fact.source},
-                            {"eventId", fact.event}, {"injuryId", fact.injuryEntity}, {"quote", fact.evidence}});
-                validatedProposals.push_back({{"grade", proposal.decision.grade}, {"references", proposal.decision.refs},
-                                               {"proofEvidence", proofEvidence}, {"independent", proposal.independent}});
-            }
             size_t chosen = 0;
             bool comparisonValid = uniqueProposals.size() == 1 && !requiresExplicitComparison;
             if (uniqueProposals.size() > 1 || requiresExplicitComparison) {
@@ -1649,17 +1635,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 comparison["pendingValidation"] = verified.diagnostics;
                                 if (verified.status == "preliminary") {
                                     appendUnique(programConfirmedIds, id);
-                                    std::set<std::string> proofIds;
-                                    for (const auto& condition : verified.refs.front().at("conditions"))
-                                        for (const auto& fid : condition.at("factIds"))
-                                            proofIds.insert(fid.get<std::string>());
-                                    Json proof = Json::array();
-                                    for (const auto& fact : trial.facts)
-                                        if (proofIds.count(fact.id))
-                                            proof.push_back({{"factId", fact.id}, {"sourceId", fact.source},
-                                                {"eventId", fact.event}, {"injuryId", fact.injuryEntity}, {"quote", fact.evidence}});
-                                    validatedProposals.push_back({{"grade", verified.grade}, {"references", verified.refs},
-                                        {"proofEvidence", proof}, {"independent", Json::array()}});
                                     proposals.push_back({std::move(verified), std::move(trial), Json::array()});
                                     clearPotential(id);
                                 }
@@ -1705,6 +1680,21 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         comparison["validationReason"] = "higher_validated_grade";
                     }
                 }
+            }
+            // Collect diagnostics once, including proposals resolved by global review.
+            Json validatedProposals = Json::array();
+            for (const auto& proposal : proposals) {
+                std::set<std::string> usedFacts;
+                for (const auto& condition : proposal.decision.refs.front().at("conditions"))
+                    for (const auto& id : condition.at("factIds"))
+                        usedFacts.insert(id.get<std::string>());
+                Json proof = Json::array();
+                for (const auto& fact : proposal.evidence.facts)
+                    if (usedFacts.count(fact.id))
+                        proof.push_back({{"factId", fact.id}, {"sourceId", fact.source},
+                            {"eventId", fact.event}, {"injuryId", fact.injuryEntity}, {"quote", fact.evidence}});
+                validatedProposals.push_back({{"grade", proposal.decision.grade}, {"references", proposal.decision.refs},
+                    {"proofEvidence", proof}, {"independent", proposal.independent}});
             }
             if (comparisonValid) {
                 bestDecision = std::move(proposals[chosen].decision);
