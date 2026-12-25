@@ -670,6 +670,20 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             state.reviewOnly = reviewOnly;
             state.pending = true;
         };
+        auto reviewCanAffect = [&](const Json& candidate, size_t bestRank) {
+            if (size_t(gradeRank(candidate.at("grade").get<std::string>())) <= bestRank) return true;
+            if (!hasPotential(candidate.at("clauseId").get<std::string>())) return false;
+            const auto group = candidate.value("retrievalInjuryId", std::string{});
+            for (const auto& proposal : proposals) {
+                const auto& ref = proposal.decision.refs.front();
+                const auto found = retrievalGroups.find(ref.at("id").get<std::string>());
+                // A more specific clause for the same injury can change which
+                // standard applies even when its nominal grade is lower.
+                if ((!group.empty() && found != retrievalGroups.end() && group == found->second) ||
+                    candidate.at("category") == ref.at("category")) return true;
+            }
+            return false;
+        };
         auto reviewRequest = [&](const std::string& id) -> const Json* {
             const auto state = candidateStates.find(id);
             return state == candidateStates.end() || state->second.reviewRequest.is_null()
@@ -773,7 +787,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         bestRank = std::min(bestRank, size_t(gradeRank(p.decision.grade.get<std::string>())));
                 Json relevant = Json::array();
                 for (const auto& candidate : batches[batchIndex])
-                    if (size_t(gradeRank(candidate.at("grade").get<std::string>())) <= bestRank)
+                    if (reviewCanAffect(candidate, bestRank))
                         relevant.push_back(candidate);
                 batches[batchIndex] = std::move(relevant);
                 if (batches[batchIndex].empty()) {
@@ -1558,9 +1572,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             unverified.push_back(candidate);
                     }
                     pendingReview = std::move(unverified);
-                    // Once an injury grade is verified, lower-grade pending
-                    // clauses cannot change the result. Reserve the review
-                    // context for proposals that can still change it.
+                    // Keep lower-grade clauses when they may be a more
+                    // specific match for the same injury or category.
                     if (input.type == "injury" && !proposals.empty()) {
                         size_t bestRank = gradeOrder.size();
                         for (const auto& p : proposals)
@@ -1568,7 +1581,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 bestRank = std::min(bestRank, size_t(gradeRank(p.decision.grade.get<std::string>())));
                         Json relevant = Json::array();
                         for (const auto& candidate : pendingReview)
-                            if (size_t(gradeRank(candidate.at("grade").get<std::string>())) <= bestRank)
+                            if (reviewCanAffect(candidate, bestRank))
                                 relevant.push_back(candidate);
                         pendingReview = std::move(relevant);
                     }
@@ -1639,10 +1652,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             for (const auto& proposal : proposals)
                 if (proposal.decision.grade.is_string())
                     bestProposalRank = std::min(bestProposalRank, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
-            const bool pendingMayChangeGrade = !proposals.empty() &&
-                std::any_of(candidateStates.begin(), candidateStates.end(), [&](const auto& entry) {
-                    return entry.second.pending && !entry.second.reviewOnly && size_t(gradeRank(entry.second.grade)) < bestProposalRank;
-                });
+            bool pendingMayChangeGrade = false;
+            if (!proposals.empty())
+                for (const auto& batch : batches)
+                    for (const auto& candidate : batch)
+                        if (hasPotential(candidate.at("clauseId").get<std::string>()) && reviewCanAffect(candidate, bestProposalRank))
+                            pendingMayChangeGrade = true;
             const bool hasProofAlternatives = std::any_of(proposals.begin(), proposals.end(), [](const ValidatedProposal& p) {
                 return p.decision.refs.front().contains("proofAlternatives");
             });
@@ -1748,7 +1763,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& batch : batches)
                     for (const auto& candidate : batch) {
                         const auto id = candidate.at("clauseId").get<std::string>();
-                        if (hasPotential(id) && size_t(gradeRank(candidateStates.at(id).grade)) < bestProposalRank &&
+                        if (hasPotential(id) && reviewCanAffect(candidate, bestProposalRank) &&
                             std::find(ids.begin(), ids.end(), id) == ids.end() &&
                             std::none_of(pending.begin(), pending.end(), [&](const Json& p) { return p.at("clauseId") == id; }))
                             pending.push_back(candidate);
