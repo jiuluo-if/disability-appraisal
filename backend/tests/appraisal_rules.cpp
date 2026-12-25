@@ -475,7 +475,8 @@ int main(int argc, char** argv) {
             }
         Strings evidenceIds;
         Json deferred = Json::array();
-        auto evidenceOptions = evidenceCandidates(standard, material, evidence, evidenceIds, nullptr, &deferred);
+        Json retrievalStages = Json::object();
+        auto evidenceOptions = evidenceCandidates(standard, material, evidence, evidenceIds, &retrievalStages, &deferred);
         Json replayCandidates = evidenceOptions;
         for (const auto& candidate : deferred) replayCandidates.push_back(candidate);
         Json replay = Json::array();
@@ -528,6 +529,7 @@ int main(int argc, char** argv) {
                           {"candidateCount", candidates.size()},
                           {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks},
                           {"evidenceCandidateIds", evidenceIds}, {"evidenceCandidateBytes", evidenceOptions.dump().size()},
+                          {"evidenceRetrievalStages", retrievalStages},
                           {"deferredCandidateIds", deferredIds},
                           {"evidenceReviewOnlyCount", reviewOnly}}.dump();
         return 0;
