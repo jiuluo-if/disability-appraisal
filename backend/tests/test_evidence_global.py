@@ -72,8 +72,6 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if "reviewRequests" in context:
-                        steps.append("review_batch")
                     if nonunion == "partial_proof":
                         clause = clauses.get("5.9.2.c")
                         if clause:
@@ -111,7 +109,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="grade", clauseId="5.9.3.e")
                     elif "choices" in context and "clauses" not in context:
                         steps.append("global")
-                        if global_conflict and context.get("selectionConflict"):
+                        if (global_conflict or nonunion == "bare_with_evidence") and context.get("selectionConflict"):
                             steps.append("reconsidered")
                             output = {"clauseId": None if unresolved_recheck else "5.9.2.l", "reason": "核实不愈合条件"}
                         elif global_conflict:
@@ -174,9 +172,19 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 if opaque["grade"] not in ("重伤一级", "重伤二级"):
                                     raise AssertionError("测试候选须高于已验证等级")
                                 output.update(status="review", clauseId=opaque["clauseId"])
+                    elif nonunion == "bare_with_evidence" and "reviewRequests" in context and "5.9.2.l" in clauses:
+                        steps.append("evidence_review")
+                        leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                    if "conditionId" in l and "不愈合" in l.get("text", ""))
+                        passage = next(p for p in context["sourcePassages"] if "右股骨骨折不愈合" in p["text"])
+                        output.update(status="grade", clauseId="5.9.2.l", checks=[{
+                            "conditionId": leaf["conditionId"], "quote": "右股骨骨折不愈合",
+                            "passageId": passage["passageId"], "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
                     elif "5.9.2.l" in clauses and "high" not in steps:
                         steps.append("high")
                         output.update(status="grade", clauseId="5.9.2.l")
+                        if nonunion == "bare_with_evidence":
+                            output.update(status="review")
                         if (nonunion == "excluded" or global_conflict) and "5.9.3.e" in clauses:
                             leaf = next(l for l in leaves(clauses["5.9.3.e"]["logic"])
                                         if "conditionId" in l and "粉碎性" in l.get("text", ""))
@@ -233,6 +241,8 @@ class GlobalAssessmentTest(unittest.TestCase):
             description = "右股骨粉碎性骨折。"
             if nonunion == "partial_proof":
                 description = "右正中神经肘上段损伤遗留右手肌瘫（肌力2级）。"
+            elif nonunion == "bare_with_evidence":
+                description += "右股骨骨折不愈合。"
             elif nonunion is True:
                 description += "右股骨骨折不愈合。"
             elif nonunion in ("excluded", "negative_review"):
@@ -277,9 +287,7 @@ class GlobalAssessmentTest(unittest.TestCase):
             if nonunion == "partial_proof":
                 self.assertIn("partial_review", steps, (steps, result["status"]))
                 return result
-            if nonunion == "bare_review":
-                self.assertIn("high", steps)
-                self.assertNotIn("review_batch", steps)
+            if nonunion == "bare_with_evidence":
                 return result
             if nonunion is False:
                 self.assertNotIn("global", steps)
@@ -365,10 +373,10 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["status"], "needs_review")
         self.assertIsNone(result["grade"])
 
-    def test_bare_selection_does_not_trigger_repeat_review(self):
-        result = self.run_case("bare_review")
+    def test_higher_candidate_can_locate_omitted_evidence_in_review(self):
+        result = self.run_case("bare_with_evidence")
         self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["grade"], "轻伤一级")
+        self.assertEqual(result["grade"], "重伤二级")
 
 
 
