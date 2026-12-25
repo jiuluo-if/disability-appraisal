@@ -2194,6 +2194,86 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     {"proofEvidence", proof}, {"independent", proposal.independent}});
             }
             if (comparisonValid) {
+                // Separate batches can prove the same clause for different
+                // injuries. Their trial evidence may reuse fact IDs.
+                auto& selectedProposal = proposals[chosen];
+                auto& selectedRef = selectedProposal.decision.refs.front();
+                auto& selectedFacts = selectedProposal.evidence.facts;
+                std::map<std::string, size_t> factPositions;
+                for (size_t i = 0; i < selectedFacts.size(); ++i) factPositions.emplace(selectedFacts[i].id, i);
+                for (size_t i = 0; i < proposals.size(); ++i) {
+                    if (i == chosen) continue;
+                    const auto& other = proposals[i];
+                    const auto& ref = other.decision.refs.front();
+                    if (ref.at("id") != selectedRef.at("id")) continue;
+                    auto& facts = selectedFacts;
+                    std::map<std::string, std::string> remap;
+                    std::vector<size_t> added;
+                    for (const auto& fact : other.evidence.facts) {
+                        const auto position = factPositions.find(fact.id);
+                        auto comparable = fact;
+                        bool parentsResolved = true;
+                        for (auto& parent : comparable.parents) {
+                            const auto mapped = remap.find(parent);
+                            if (mapped == remap.end()) parentsResolved = false;
+                            else parent = mapped->second;
+                        }
+                        const auto* existing = position == factPositions.end() ? nullptr : &facts[position->second];
+                        if (existing && parentsResolved && existing->event == comparable.event &&
+                            existing->eligible == comparable.eligible && existing->number == comparable.number &&
+                            existing->unit == comparable.unit && existing->side == comparable.side && existing->json() == comparable.json()) {
+                            remap[fact.id] = fact.id;
+                            continue;
+                        }
+                        auto copy = fact;
+                        if (existing) {
+                            size_t next = facts.size() + 1;
+                            do { copy.id = "F" + std::to_string(next++); }
+                            while (factPositions.count(copy.id));
+                        }
+                        remap[fact.id] = copy.id;
+                        added.push_back(facts.size());
+                        factPositions.emplace(copy.id, facts.size());
+                        facts.push_back(std::move(copy));
+                    }
+                    for (auto at : added)
+                        for (auto& parent : facts[at].parents)
+                            if (remap.count(parent)) parent = remap.at(parent);
+                    for (auto conflict : other.evidence.conflicts) {
+                        if (conflict.contains("factIds"))
+                            for (auto& id : conflict["factIds"])
+                                if (id.is_string() && remap.count(id.get<std::string>())) id = remap.at(id.get<std::string>());
+                        if (std::find(selectedProposal.evidence.conflicts.begin(), selectedProposal.evidence.conflicts.end(), conflict) ==
+                            selectedProposal.evidence.conflicts.end()) selectedProposal.evidence.conflicts.push_back(std::move(conflict));
+                    }
+                    auto remapPath = [&](Json path) {
+                        for (auto& condition : path) {
+                            for (auto& id : condition.at("factIds"))
+                                if (id.is_string() && remap.count(id.get<std::string>())) id = remap.at(id.get<std::string>());
+                            if (condition.contains("model") && condition.at("model").contains("factIds"))
+                                for (auto& id : condition["model"]["factIds"])
+                                    if (id.is_string() && remap.count(id.get<std::string>())) id = remap.at(id.get<std::string>());
+                        }
+                        return path;
+                    };
+                    auto appendPath = [&](const Json& path) {
+                        auto mapped = remapPath(path);
+                        auto samePath = [&](const Json& existing) {
+                            if (existing.size() != mapped.size()) return false;
+                            for (size_t j = 0; j < mapped.size(); ++j)
+                                if (existing[j].at("condition") != mapped[j].at("condition") ||
+                                    existing[j].at("factIds") != mapped[j].at("factIds")) return false;
+                            return true;
+                        };
+                        if (samePath(selectedRef.at("conditions"))) return;
+                        if (!selectedRef.contains("proofAlternatives")) selectedRef["proofAlternatives"] = Json::array();
+                        auto& alternatives = selectedRef["proofAlternatives"];
+                        if (std::none_of(alternatives.begin(), alternatives.end(), samePath)) alternatives.push_back(std::move(mapped));
+                    };
+                    appendPath(ref.at("conditions"));
+                    if (ref.contains("proofAlternatives"))
+                        for (const auto& path : ref.at("proofAlternatives")) appendPath(path);
+                }
                 bestDecision = std::move(proposals[chosen].decision);
                 bestEvidence = std::move(proposals[chosen].evidence);
                 separateConclusions = std::move(proposals[chosen].independent);

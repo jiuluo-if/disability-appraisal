@@ -19,7 +19,7 @@ def leaves(node):
 class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
-                 cross_checks=False, passage_split=False):
+                 cross_checks=False, passage_split=False, duplicate_proof=False):
         steps = []
         comparison_tokenizations = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
@@ -50,7 +50,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                     count = len(content) // (8 if padding else 2)
                     if passage_split and content.startswith("{"):
                         packet = json.loads(content)
-                        if len(packet.get("clauses", [])) == 1 and len(packet.get("sourcePassages", [])) > 250:
+                        if "choices" not in packet and len(packet.get("sourcePassages", [])) > 250:
                             count = 12000
                     if cross_checks == "review" and '"choices":[[' in content:
                         count = 9000
@@ -97,7 +97,21 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if passage_split and "5.9.2.l" in clauses and not any(quote in p for p in passages.values()):
+                    if duplicate_proof and "5.9.2.l" in clauses and "choices" not in context:
+                        leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                    if "conditionId" in l and "不愈合" in l.get("text", ""))
+                        order = ("右股骨骨折不愈合", "左股骨骨折不愈合") if steps.count("separate_witness") % 2 == 0 else ("左股骨骨折不愈合", "右股骨骨折不愈合")
+                        witness = next(((q, pid) for q in order
+                                        for pid, text in passages.items() if q in text), None)
+                        if witness:
+                            q, pid = witness
+                            steps.append("separate_witness")
+                            output.update(status="grade", clauseId="5.9.2.l", checks=[{
+                                "conditionId": leaf["conditionId"], "quote": q, "passageId": pid,
+                                "factIds": [], "relation": "subtype", "rationale": "骨折不愈合"}])
+                    elif duplicate_proof and "5.9.3.e" in clauses and not any("右股骨粉碎性骨折" in p for p in passages.values()):
+                        pass
+                    elif passage_split and "5.9.2.l" in clauses and not any(quote in p for p in passages.values()):
                         pass
                     elif nonunion == "site_mapping" and "5.9.2.l" in clauses:
                         quote_text = "右大腿骨骨折不愈合"
@@ -180,7 +194,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                             lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
                             output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
                         else:
-                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks else "5.9.3.e", "reason": "比较已核验条例"}
+                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks or duplicate_proof else "5.9.3.e", "reason": "比较已核验条例"}
                     elif "choices" in context and "clauses" in context:
                         steps.append("global")
                         if context.get("sourcePassagesScoped"):
@@ -318,7 +332,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.fail("鉴定服务启动失败")
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
-            if nonunion == "rebound_proof":
+            if duplicate_proof:
+                description = "右股骨骨折不愈合。" + "资料归档完成。" * 300 + "左股骨骨折不愈合。"
+            elif nonunion == "rebound_proof":
                 description = "额骨粉碎性骨折。出现脑受压症状和体征。须手术治疗。"
             elif nonunion == "site_mapping":
                 description = "右大腿骨骨折不愈合。"
@@ -396,6 +412,9 @@ class GlobalAssessmentTest(unittest.TestCase):
             if nonselected_proof:
                 self.assertIn("nonselected_proof", steps)
                 self.assertGreaterEqual(steps.count("global"), 2)
+            if duplicate_proof:
+                self.assertGreaterEqual(steps.count("separate_witness"), 2)
+                return result
             if nonunion == "bare_with_evidence":
                 return result
             if nonunion is False:
@@ -537,6 +556,15 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(True, padding=True, passage_split=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
+
+    def test_same_clause_keeps_separate_batch_proofs(self):
+        result = self.run_case(True, padding=True, passage_split=True, duplicate_proof=True)
+        ref = next(r for r in result["references"] if r["id"] == "5.9.2.l" and r["relation"] == "supports")
+        self.assertTrue(ref.get("proofAlternatives"))
+        facts = {f["id"]: f["evidence"] for f in result["facts"]}
+        paths = [ref["conditions"], *ref["proofAlternatives"]]
+        quotes = {facts[fid] for path in paths for condition in path for fid in condition["factIds"]}
+        self.assertTrue({"右股骨骨折不愈合", "左股骨骨折不愈合"} <= quotes)
 
     def test_global_comparison_retains_nonselected_complete_proof(self):
         result = self.run_case(True, nonselected_proof=True)
