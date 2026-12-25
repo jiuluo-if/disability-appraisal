@@ -406,6 +406,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         std::vector<Json> batches;
         std::vector<bool> reviewFlags;
+        std::vector<std::set<std::string>> batchPassages;
         struct ValidatedProposal {
             Decision decision;
             Evidence evidence;
@@ -457,6 +458,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             // the actual context or output cannot fit.
             batches.push_back(items);
             reviewFlags.push_back(review);
+            batchPassages.emplace_back();
         };
         auto partitionForModel = [&](const Json& items) {
             Json pending = Json::array();
@@ -804,6 +806,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 batches[batchIndex] = std::move(left);
                 batches.insert(batches.begin() + batchIndex + 1, std::move(right));
                 reviewFlags.insert(reviewFlags.begin() + batchIndex + 1, reviewBatch);
+                const auto scope = batchPassages[batchIndex];
+                batchPassages.insert(batchPassages.begin() + batchIndex + 1, scope);
             };
             decision = baseDecision;
             Strings allowed, grades;
@@ -980,10 +984,60 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
+            if (evidenceDriven && !batchPassages[batchIndex].empty()) {
+                const auto& scope = batchPassages[batchIndex];
+                auto& passages = context["sourcePassages"];
+                for (auto it = passages.begin(); it != passages.end();)
+                    if (!scope.count(it->at("passageId").get<std::string>())) it = passages.erase(it);
+                    else ++it;
+                auto& scopedFacts = context["facts"];
+                for (auto it = scopedFacts.begin(); it != scopedFacts.end();) {
+                    if (!it->contains("passageIds")) { ++it; continue; }
+                    auto& ids = it->at("passageIds");
+                    for (auto p = ids.begin(); p != ids.end();)
+                        if (!scope.count(p->get<std::string>())) p = ids.erase(p);
+                        else ++p;
+                    if (ids.empty()) it = scopedFacts.erase(it);
+                    else ++it;
+                }
+                context["sourcePassagesScoped"] = true;
+            }
             bool contextTooLong = evidenceDriven && !withinBudget(context.dump(), 11500);
             if (contextTooLong) {
                 if (candidates.size() > 1) {
                     splitBatch();
+                    continue;
+                }
+                // Split the source passages for one clause while retaining
+                // objective witnesses and prior review citations in both packets.
+                std::set<std::string> required;
+                for (const auto& id : relevantIds)
+                    for (const auto& passage : factPassages[id]) required.insert(passage);
+                const auto id = candidates.front().at("clauseId").get<std::string>();
+                if (reviewRequest(id)) {
+                    const auto packet = reviewPacket(id);
+                    for (const char* field : {"priorChecks", "verifiedChecks", "verifiedAlternatives"})
+                        if (packet.contains(field))
+                            for (const auto& check : packet.at(field))
+                                required.insert(check.value("passageId", std::string{}));
+                }
+                if (!batchPassages[batchIndex].empty())
+                    for (auto it = required.begin(); it != required.end();)
+                        if (!batchPassages[batchIndex].count(*it)) it = required.erase(it);
+                        else ++it;
+                std::vector<std::string> movable;
+                for (const auto& passage : context.at("sourcePassages")) {
+                    const auto pid = passage.at("passageId").get<std::string>();
+                    if (!required.count(pid)) movable.push_back(pid);
+                }
+                if (movable.size() >= 2) {
+                    std::set<std::string> left = required, right = required;
+                    for (size_t i = 0; i < movable.size(); ++i)
+                        (i < (movable.size() + 1) / 2 ? left : right).insert(movable[i]);
+                    batchPassages[batchIndex] = std::move(left);
+                    batches.insert(batches.begin() + batchIndex + 1, candidates);
+                    reviewFlags.insert(reviewFlags.begin() + batchIndex + 1, reviewBatch);
+                    batchPassages.insert(batchPassages.begin() + batchIndex + 1, std::move(right));
                     continue;
                 }
                 throw Error(502, "CONTEXT_TOO_LONG", "单条条例的证据超过判级输入预算，请人工复核。");
@@ -991,6 +1045,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json answer;
             try {
                 std::string instruction = assessmentInstruction(reviewBatch, evidenceDriven);
+                if (evidenceDriven && !batchPassages[batchIndex].empty())
+                    instruction += "本批仅提供部分原文，缺少记录不能作为否定依据；复用已核验条件。";
                 if (!unprocessedPassages.empty())
                     instruction += "unprocessedPassageIds对应原文未完整提取事实，请直接核对原文；缺少事实条目不能作为否定依据。";
                 answer = model.complete(reviewBatch ? Stage::Review : Stage::Reference, instruction,

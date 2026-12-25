@@ -19,7 +19,7 @@ def leaves(node):
 class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
-                 cross_checks=False):
+                 cross_checks=False, passage_split=False):
         steps = []
         comparison_tokenizations = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
@@ -48,6 +48,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                     global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
                     count = len(content) // (8 if padding else 2)
+                    if passage_split and content.startswith("{"):
+                        packet = json.loads(content)
+                        if len(packet.get("clauses", [])) == 1 and len(packet.get("sourcePassages", [])) > 250:
+                            count = 12000
                     if cross_checks == "review" and '"choices":[[' in content:
                         count = 9000
                     if budget_probe and content.lstrip().startswith("[") and '"clauseId"' in content:
@@ -70,6 +74,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                             steps.append("raw_gap_visible")
                     clauses = {c["clauseId"]: c for c in context.get("clauses", [])}
                     passages = {p["passageId"]: p["text"] for p in context.get("sourcePassages", [])}
+                    if passage_split and context.get("sourcePassagesScoped") and "choices" not in context:
+                        steps.append("source_scoped")
                     for evidence in context.get("evidence", []):
                         for passage_id in evidence.get("passageIds", []):
                             if evidence["quote"] not in passages.get(passage_id, ""):
@@ -91,7 +97,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if nonunion == "site_mapping" and "5.9.2.l" in clauses:
+                    if passage_split and "5.9.2.l" in clauses and not any(quote in p for p in passages.values()):
+                        pass
+                    elif nonunion == "site_mapping" and "5.9.2.l" in clauses:
                         quote_text = "右大腿骨骨折不愈合"
                         if any(r["clauseId"] == "5.9.2.l" for r in context.get("reviewRequests", [])):
                             steps.append("site_mapping_review")
@@ -397,8 +405,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                                           [(b.get("modelClauseId"), b.get("status"), "5.9.3.e" in b.get("clauseIds", []))
                                            for b in diagnostics.get("inputBatches", [])],
                                           len(diagnostics.get("validatedProposals", []))))
-            if padding and cross_checks != "review":
+            if padding and cross_checks != "review" and not passage_split:
                 self.assertIn("scoped", steps)
+            if passage_split:
+                self.assertIn("source_scoped", steps)
             if count_comparison_tokens:
                 self.assertTrue(comparison_tokenizations)
                 self.assertEqual(len(comparison_tokenizations), len(set(comparison_tokenizations)),
@@ -520,6 +530,11 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_overflow_resolves_pending_candidate_separately(self):
         result = self.run_case(True, padding="overflow")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_single_candidate_splits_source_passages(self):
+        result = self.run_case(True, padding=True, passage_split=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 
