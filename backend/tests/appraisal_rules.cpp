@@ -624,6 +624,25 @@ int main(int argc, char** argv) {
     int failures = 0;
     {
         const auto& standard = catalog("injury");
+        for (const auto& [clause, condition, quote, expected] :
+             std::vector<std::tuple<std::string, std::string, std::string, bool>>{
+                 {"5.10.2.d", "5.10.2.d:1", "右拇指损伤", false},
+                 {"5.10.2.d", "5.10.2.d:1", "右拇指缺失超过指间关节", true},
+                 {"5.6.4.h", "5.6.4.h:0", "呼吸困难", false},
+                 {"5.6.4.h", "5.6.4.h:0", "胸部挤压出现窒息征象", true}}) {
+            Material material(std::vector<Source>{{"description", normalize(quote)}}, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"conditionId", condition}, {"status", "satisfied"}, {"relation", "synonym"},
+                {"quote", quote}, {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                {"rationale", "医学语义对应"}}});
+            if ((confirmModelClause(standard, material, evidence, clause, checks, true).status == "preliminary") != expected) {
+                std::cerr << "Semantic support must retain explicit boundaries and occurrence context\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize(
             "左正中神经肘上段损伤。右正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。左手遗留肌瘫（肌力2级）。")}};
         Material material(sources, "");

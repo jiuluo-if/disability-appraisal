@@ -1724,6 +1724,17 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
     if (rationale.empty() && relation != "direct")
         return false;
     const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
+    // A semantic equivalence must still locate the explicit boundary or both
+    // sides of an occurrence relation in the cited text.
+    if (const auto at = text.find("超过"); at != std::string::npos) {
+        const auto boundary = text.substr(at);
+        if (!contains(quote, boundary) && !hasQuantifiedRequirement(text)) return false;
+    }
+    if (const auto at = text.find("出现"); at != std::string::npos && at > 0) {
+        const auto subject = text.substr(0, at);
+        const auto located = quote.find(subject);
+        if (located == std::string::npos || length16(quote.substr(located + subject.size())) < 2) return false;
+    }
     // A positive verdict cannot use a rationale that explicitly denies or
     // leaves unconfirmed the very condition it claims to satisfy.
     if (!hasAny(text, {"无功能障碍", "无活动受限", "未见", "不伴", "无明显"})) {
