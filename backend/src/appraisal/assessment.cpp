@@ -1601,6 +1601,38 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             std::none_of(pending.begin(), pending.end(), [&](const Json& p) { return p.at("clauseId") == id; }))
                             pending.push_back(candidate);
                     }
+                auto scopedLocations = [&](const Json& candidates, std::set<std::string> locations) {
+                    std::set<std::string> candidateIds;
+                    std::function<void(const Json&)> collect = [&](const Json& node) {
+                        if (node.contains("children"))
+                            for (const auto& child : node.at("children")) collect(child);
+                        if (node.contains("factIds"))
+                            for (const auto& fid : node.at("factIds"))
+                                for (const auto& pid : factPassages[fid.get<std::string>()]) locations.insert(pid);
+                    };
+                    for (const auto& candidate : candidates) {
+                        const auto id = candidate.at("clauseId").get<std::string>();
+                        candidateIds.insert(id);
+                        collect(candidate.at("logic"));
+                        if (const auto* request = reviewRequest(id))
+                            for (const auto* field : {"priorChecks", "verifiedChecks"})
+                                if (request->contains(field))
+                                    for (const auto& check : request->at(field))
+                                        locations.insert(check.value("passageId", std::string{}));
+                    }
+                    for (size_t i = 0; i < passageHits.size(); ++i) {
+                        const bool hit = std::any_of(passageHits[i].begin(), passageHits[i].end(), [&](const std::pair<size_t, int>& entry) {
+                            return candidateIds.count(standard.document.at("clauses")[entry.first].at("id").get<std::string>()) != 0;
+                        });
+                        if (!hit || !material.inScope(material.passages[i])) continue;
+                        locations.insert(material.passages[i].id());
+                        if (i && material.passages[i-1].source == material.passages[i].source)
+                            locations.insert(material.passages[i-1].id());
+                        if (i+1 < material.passages.size() && material.passages[i+1].source == material.passages[i].source)
+                            locations.insert(material.passages[i+1].id());
+                    }
+                    return locations;
+                };
                 bool comparePending = !pending.empty();
                 if (comparePending) {
                     bool scopedComparison = false;
@@ -1617,42 +1649,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             comparisonContext["sourcePassages"].push_back({{"passageId", p.id()},
                                 {"sourceId", p.source}, {"eventId", p.event}, {"text", p.text}});
                     if (!withinBudget(comparisonContext.dump(), 11500)) {
-                        // Keep the original context for every cited or already
-                        // verified condition before dropping the pending comparison.
-                        std::set<std::string> relevantPassages = includedPassages;
-                        std::function<void(const Json&)> collectPassages = [&](const Json& node) {
-                            if (node.contains("children"))
-                                for (const auto& child : node.at("children")) collectPassages(child);
-                            if (node.contains("factIds"))
-                                for (const auto& fid : node.at("factIds"))
-                                    if (fid.is_string())
-                                        for (const auto& pid : factPassages[fid.get<std::string>()])
-                                            relevantPassages.insert(pid);
-                        };
-                        for (const auto& candidate : pending) {
-                            collectPassages(candidate.at("logic"));
-                            const auto id = candidate.at("clauseId").get<std::string>();
-                            if (const auto* request = reviewRequest(id))
-                                for (const auto& check : request->at("priorChecks")) {
-                                    const auto pid = check.value("passageId", std::string{});
-                                    if (!pid.empty()) relevantPassages.insert(pid);
-                                }
-                        }
-                        std::set<std::string> pendingIds;
-                        for (const auto& candidate : pending)
-                            pendingIds.insert(candidate.at("clauseId").get<std::string>());
-                        for (size_t i = 0; i < passageHits.size(); ++i) {
-                            const bool relevant = std::any_of(passageHits[i].begin(), passageHits[i].end(), [&](const std::pair<size_t, int>& hit) {
-                                return pendingIds.count(standard.document.at("clauses")[hit.first].at("id").get<std::string>()) != 0;
-                            });
-                            if (!relevant || !material.inScope(material.passages[i])) continue;
-                            const auto& p = material.passages[i];
-                            relevantPassages.insert(p.id());
-                            if (i > 0 && material.passages[i - 1].source == p.source)
-                                relevantPassages.insert(material.passages[i - 1].id());
-                            if (i + 1 < material.passages.size() && material.passages[i + 1].source == p.source)
-                                relevantPassages.insert(material.passages[i + 1].id());
-                        }
+                        const auto relevantPassages = scopedLocations(pending, includedPassages);
                         OrderedJson scopedPassages = OrderedJson::array();
                         for (const auto& p : material.passages)
                             if (material.inScope(p) && relevantPassages.count(p.id()))
@@ -1669,34 +1666,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         for (const auto& candidate : pending) {
                             const auto id = candidate.at("clauseId").get<std::string>();
                             if (!targetedComparisons.insert(id).second) continue;
-                            std::set<std::string> locations;
+                            const auto locations = scopedLocations(Json::array({candidate}), {});
                             const auto* request = reviewRequest(id);
-                            if (request) {
-                                for (const auto& check : request->at("priorChecks"))
-                                    locations.insert(check.value("passageId", std::string{}));
-                                if (request->contains("verifiedChecks"))
-                                    for (const auto& check : request->at("verifiedChecks"))
-                                        locations.insert(check.value("passageId", std::string{}));
-                            }
-                            std::function<void(const Json&)> collect = [&](const Json& node) {
-                                if (node.contains("children"))
-                                    for (const auto& child : node.at("children")) collect(child);
-                                if (node.contains("factIds"))
-                                    for (const auto& fid : node.at("factIds"))
-                                        for (const auto& pid : factPassages[fid.get<std::string>()]) locations.insert(pid);
-                            };
-                            collect(candidate.at("logic"));
-                            for (size_t i = 0; i < passageHits.size(); ++i) {
-                                const bool hit = std::any_of(passageHits[i].begin(), passageHits[i].end(), [&](const auto& entry) {
-                                    return standard.document.at("clauses")[entry.first].at("id") == id;
-                                });
-                                if (!hit || !material.inScope(material.passages[i])) continue;
-                                locations.insert(material.passages[i].id());
-                                if (i && material.passages[i-1].source == material.passages[i].source)
-                                    locations.insert(material.passages[i-1].id());
-                                if (i+1 < material.passages.size() && material.passages[i+1].source == material.passages[i].source)
-                                    locations.insert(material.passages[i+1].id());
-                            }
                             OrderedJson passages = OrderedJson::array();
                             std::set<std::string> sent;
                             for (const auto& p : material.passages)
