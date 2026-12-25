@@ -3439,6 +3439,25 @@ int main(int argc, char** argv) {
             ++failures;
         }
     }
+    {
+        const auto& standard = catalog("injury");
+        for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"左眶内壁骨折伴右眶内壁未见骨折。", true},
+                 {"未见左眶内壁骨折。", false}, {"未见合并左眶内壁骨折。", false}}) {
+            std::vector<Source> sources{{"description", normalize(text)}};
+            Material material(sources, "");
+            Evidence evidence;
+            Fact fact{};
+            fact.id = "F1"; fact.field = "clinical_finding"; fact.value = "左眶内壁骨折";
+            fact.evidence = "左眶内壁骨折"; fact.source = "description"; fact.event = material.passages.front().event;
+            fact.eligible = true; fact.certainty = "reported"; fact.injuryEntity = "I1";
+            evidence.facts.push_back(fact);
+            if ((checkClause(standard, "5.2.5.d", material, evidence) == true) != expected) {
+                std::cerr << "Negation must apply to the quoted finding\n";
+                return 1;
+            }
+        }
+    }
     semantic("本次外伤后检查明确创伤性脑脓肿。", true);
     semantic("本次检查未见创伤性脑脓肿。", false);
     check("injury", "既往外伤性脑脓肿，本次外伤后检查正常。", "5.1.2.j", false);

@@ -864,10 +864,28 @@ bool counterexample(const Context& ctx, const Fact& fact) {
             continue;
         auto pos = p.text.find(fact.evidence);
         while (pos != std::string::npos) {
-            auto comma = pos ? p.text.rfind(',', pos - 1) : std::string::npos;
-            auto end = p.text.find(',', pos + fact.evidence.size());
-            size_t start = comma == std::string::npos ? 0 : comma + 1;
-            auto local = p.text.substr(start, end == std::string::npos ? end : end - start);
+            // A coordinated finding may have its own negative qualifier.
+            // Bound the surrounding context without cutting the quoted fact.
+            size_t start = 0, end = p.text.size();
+            for (const std::string boundary : {",", "。", "；", ";", "伴有", "合并", "另见", "另有", "并见", "伴"}) {
+                const auto left = pos ? p.text.rfind(boundary, pos - 1) : std::string::npos;
+                bool negatedBoundary = false;
+                for (const std::string negation : {"未", "不", "无"})
+                    if (left != std::string::npos && left >= negation.size() &&
+                        p.text.compare(left - negation.size(), negation.size(), negation) == 0)
+                        negatedBoundary = true;
+                if (left != std::string::npos) {
+                    const auto comma = left ? p.text.rfind(',', left - 1) : std::string::npos;
+                    const auto prefix = p.text.substr(comma == std::string::npos ? 0 : comma + 1,
+                        left - (comma == std::string::npos ? 0 : comma + 1));
+                    negatedBoundary |= hasAny(prefix, {"未见", "未发现", "否认", "排除", "未证实", "可疑", "待核"});
+                }
+                if (left != std::string::npos && !negatedBoundary && left + boundary.size() <= pos)
+                    start = std::max(start, left + boundary.size());
+                const auto right = p.text.find(boundary, pos + fact.evidence.size());
+                if (right != std::string::npos) end = std::min(end, right);
+            }
+            auto local = p.text.substr(start, end - start);
             if (hasAny(local, {"未见", "否认", "未发现", "排除", "未证实", "可疑", "待核", "已纠正"}))
                 return true;
             pos = p.text.find(fact.evidence, pos + fact.evidence.size());
