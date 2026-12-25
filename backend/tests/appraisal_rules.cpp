@@ -409,13 +409,15 @@ int main(int argc, char** argv) {
         std::vector<Source> sources{{"description", normalize(request.at("description").get<std::string>())}};
         Material material(sources, "");
         auto evidence = verify(material, sources, request.value("extractions", Json::array()), true, &standard);
+        std::map<std::string, std::string> snapshotIds;
         // Offline snapshots do not expose internal eligibility. Locate every
         // restored quote and conservatively infer eligibility for diagnostics.
         if (request.contains("snapshotFacts")) {
-            Evidence snapshot;
             for (const auto& item : request.at("snapshotFacts")) {
                 Fact f{};
-                f.id = item.value("id", std::string{});
+                const auto savedId = item.value("id", std::string{});
+                if (savedId.empty()) continue;
+                f.id = "snapshot-" + savedId;
                 f.field = item.value("field", std::string{});
                 f.evidence = item.value("evidence", std::string{});
                 f.certainty = item.value("certainty", std::string{});
@@ -441,9 +443,27 @@ int main(int argc, char** argv) {
                 const bool located = !f.evidence.empty() && std::any_of(material.passages.begin(), material.passages.end(),
                     [&](const Passage& p) { return p.source == f.source && material.inScope(p) && contains(p.text, f.evidence); });
                 f.eligible = located && (f.certainty == "reported" || f.certainty == "observed" || f.certainty == "derived");
-                if (located && !f.id.empty()) snapshot.facts.push_back(std::move(f));
+                if (!located) continue;
+                // Reuse an identical current fact so conflicts also cover the
+                // parser's copy. Other snapshot IDs occupy a separate namespace.
+                Strings matches;
+                for (const auto& other : evidence.facts)
+                    if (other.field == f.field && other.source == f.source &&
+                        (other.event == f.event || (f.event.empty() && !other.event.empty() && other.event.front() == 'U')) &&
+                        other.evidence == f.evidence && other.value == f.value)
+                        matches.push_back(other.id);
+                if (matches.size() == 1) snapshotIds[savedId] = matches.front();
+                else {
+                    snapshotIds[savedId] = f.id;
+                    evidence.facts.push_back(std::move(f));
+                }
             }
-            evidence = std::move(snapshot);
+            for (auto& fact : evidence.facts)
+                if (fact.id.rfind("snapshot-", 0) == 0)
+                    for (auto& parent : fact.parents) {
+                        const auto mapped = snapshotIds.find(parent);
+                        parent = mapped == snapshotIds.end() ? "snapshot-" + parent : mapped->second;
+                    }
         }
         // Optional conflict-only snapshot for offline diagnostic replay. Restore
         // only quotes located in the supplied source; never mark them eligible.
@@ -451,6 +471,7 @@ int main(int argc, char** argv) {
             for (const auto& saved : request.at("conflictedFacts")) {
                 if (saved.value("certainty", "") != "conflicted" || saved.value("source", "") != "description")
                     continue;
+                if (snapshotIds.count(saved.at("id").get<std::string>())) continue;
                 const auto quote = saved.value("evidence", std::string{});
                 if (quote.empty()) continue;
                 for (const auto& p : material.passages) {
@@ -469,8 +490,11 @@ int main(int argc, char** argv) {
         if (request.contains("conflicts"))
             for (const auto& conflict : request.at("conflicts")) {
                 Strings ids;
-                for (const auto& id : conflict.at("factIds"))
-                    ids.push_back("snapshot-" + id.get<std::string>());
+                for (const auto& id : conflict.at("factIds")) {
+                    const auto saved = id.get<std::string>();
+                    const auto mapped = snapshotIds.find(saved);
+                    ids.push_back(mapped == snapshotIds.end() ? "snapshot-" + saved : mapped->second);
+                }
                 evidence.conflicts.push_back({{"factIds", ids}, {"reason", conflict.value("reason", std::string{})}});
             }
         Strings evidenceIds;
