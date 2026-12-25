@@ -40,11 +40,14 @@ class GlobalAssessmentTest(unittest.TestCase):
                 if self.path == "/tokenize":
                     content = request["content"]
                     # Simulate a full global packet exceeding the model budget.
-                    global_full = padding and '"proofAlternatives"' in content and '"clauses"' in content and '"sourcePassagesScoped"' not in content
+                    global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
+                                   (padding == "overflow" or '"sourcePassagesScoped"' not in content))
                     count = len(content) // (8 if padding else 2)
                     self.reply({"tokens": [0] * (12000 if global_full else count)})
                     return
                 context = json.loads(request["messages"][1]["content"])
+                if padding == "overflow" and context.get("sourcePassagesScoped") and "choices" not in context:
+                    steps.append("targeted_overflow")
                 properties = request["response_format"]["json_schema"]["schema"]["properties"]
                 if "facts" in properties:
                     output = {"facts": [], "missingMaterials": [], "requiresReview": False, "conflicts": []}
@@ -114,7 +117,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="grade", clauseId="5.9.3.e")
                     elif "choices" in context and "clauses" not in context:
                         steps.append("global")
-                        if (global_conflict or nonunion == "bare_with_evidence") and context.get("selectionConflict"):
+                        if padding == "overflow":
+                            output = {"clauseId": "5.9.2.l", "reason": "比较已核验条例"}
+                        elif (global_conflict or nonunion == "bare_with_evidence") and context.get("selectionConflict"):
                             steps.append("reconsidered")
                             output = {"clauseId": None if unresolved_recheck else "5.9.2.l", "reason": "核实不愈合条件"}
                         elif global_conflict:
@@ -177,7 +182,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 if opaque["grade"] not in ("重伤一级", "重伤二级"):
                                     raise AssertionError("测试候选须高于已验证等级")
                                 output.update(status="review", clauseId=opaque["clauseId"])
-                    elif nonunion == "bare_with_evidence" and "reviewRequests" in context and "5.9.2.l" in clauses:
+                    elif (nonunion == "bare_with_evidence" or padding == "overflow") and "reviewRequests" in context and "5.9.2.l" in clauses:
                         steps.append("evidence_review")
                         leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                     if "conditionId" in l and "不愈合" in l.get("text", ""))
@@ -185,6 +190,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="grade", clauseId="5.9.2.l", checks=[{
                             "conditionId": leaf["conditionId"], "quote": "右股骨骨折不愈合",
                             "passageId": passage["passageId"], "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
+                        if padding == "overflow" and not context.get("sourcePassagesScoped"):
+                            output.update(status="review", checks=[])
                     elif "5.9.2.l" in clauses and "high" not in steps:
                         steps.append("high")
                         output.update(status="grade", clauseId="5.9.2.l")
@@ -292,6 +299,9 @@ class GlobalAssessmentTest(unittest.TestCase):
             if nonunion in ("partial_proof", "repeated_proof"):
                 self.assertIn("partial_review", steps, (steps, result["status"]))
                 return result
+            if padding == "overflow":
+                self.assertIn("targeted_overflow", steps)
+                return result
             if nonunion == "bare_with_evidence":
                 return result
             if nonunion is False:
@@ -385,6 +395,11 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_higher_candidate_can_locate_omitted_evidence_in_review(self):
         result = self.run_case("bare_with_evidence")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_overflow_resolves_pending_candidate_separately(self):
+        result = self.run_case(True, padding="overflow")
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 
