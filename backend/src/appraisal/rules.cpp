@@ -1006,6 +1006,8 @@ Check leaf(const Json& node, const Context& ctx) {
         node["predicate"]["operator"] == "gte";
     std::vector<const Fact*> readings;
     std::vector<const Fact*> localNegatives;
+    bool disputedRelevant = false;
+    const auto disputed = disputedFactIds(ctx.evidence);
     std::map<std::string, double> exact;
     std::set<std::string> excludedSides;
     bool ambiguous = false;
@@ -1014,6 +1016,14 @@ Check leaf(const Json& node, const Context& ctx) {
     for (const auto& f : ctx.evidence.facts) {
         if (f.source != "description")
             continue;
+        if (disputed.count(f.id)) {
+            const auto finding = node.value("conditionText", node.value("sourceText", std::string{}));
+            const bool relevant = measured ? fitsMeasurement(node.at("predicate"), f, ctx.evidence.facts) :
+                (f.certainty == "excluded" ? semanticSite(finding, f.evidence) && explicitNegation(node.at("factMatch"), f.evidence)
+                                           : matchWords(node.at("factMatch"), f, finding));
+            disputedRelevant |= relevant;
+            continue;
+        }
         if (measured && treatmentWound(node, f, ctx.material))
             continue;
         if (!measured && !f.eligible && !hasField(node.at("factMatch"), f))
@@ -1098,6 +1108,9 @@ Check leaf(const Json& node, const Context& ctx) {
                     no.proof.push_back(&f);
         }
     }
+    // A disputed witness cannot establish or exclude this condition. An
+    // independent injury can still provide a complete positive witness.
+    if (disputedRelevant && !yes.met && no.met == false) return {};
     if (measured && yes.met && no.met && !ambiguous) {
         // A below-threshold measurement of another established injury does
         // not contradict a qualifying measurement of this injury.

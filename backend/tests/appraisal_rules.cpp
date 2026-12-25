@@ -3553,5 +3553,25 @@ int main(int argc, char** argv) {
             }
         }
     }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("左眶内壁骨折。右眶内壁骨折。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact left{};
+        left.id = "F1"; left.field = "clinical_finding"; left.value = "左眶内壁骨折";
+        left.evidence = "左眶内壁骨折"; left.source = "description"; left.event = "E1";
+        left.injuryEntity = "I1"; left.eligible = true; left.certainty = "reported";
+        auto right = left;
+        right.id = "F2"; right.value = "右眶内壁骨折"; right.evidence = "右眶内壁骨折"; right.injuryEntity = "I2";
+        evidence.facts = {left, right};
+        evidence.conflicts.push_back({{"factIds", Json::array({"F1"})}, {"reason", "test"}});
+        const bool independent = checkClause(standard, "5.2.5.d", material, evidence) == true;
+        evidence.conflicts.push_back({{"factIds", Json::array({"F2"})}, {"reason", "test"}});
+        if (!independent || checkClause(standard, "5.2.5.d", material, evidence) == true) {
+            std::cerr << "Only independent undisputed findings may establish a condition\n";
+            return 1;
+        }
+    }
     return failures ? 1 : 0;
 }
