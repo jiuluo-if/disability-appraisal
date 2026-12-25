@@ -631,6 +631,12 @@ int main(int argc, char** argv) {
             Json checks = Json::array({{{"conditionId", "5.9.2.l:0"}, {"status", "satisfied"}, {"relation", "subtype"},
                 {"quote", quote}, {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
                 {"rationale", "部位对应"}, {"siteMapping", {{"source", source}, {"standard", "四肢长骨"}}}}});
+            const auto unreviewed = confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true);
+            if (unreviewed.status == "preliminary") {
+                std::cerr << "An unreviewed anatomical mapping cannot establish a grade\n";
+                ++failures;
+            }
+            checks[0]["siteMappingVerified"] = true;
             const auto result = confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true);
             if ((result.status == "preliminary") != expected) {
                 std::cerr << "Site mapping must retain the quoted finding and reject explicit other sites\n";

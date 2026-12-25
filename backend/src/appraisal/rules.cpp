@@ -1718,7 +1718,7 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
 }
 
 std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote) {
-    if (!check.contains("siteMapping") || !check.at("siteMapping").is_object() ||
+    if (!check.value("siteMappingVerified", false) || !check.contains("siteMapping") || !check.at("siteMapping").is_object() ||
         !hasAny(check.value("relation", std::string{}), {"synonym", "subtype"})) return quote;
     const auto& mapping = check.at("siteMapping");
     const auto source = normalize(mapping.value("source", std::string{}));

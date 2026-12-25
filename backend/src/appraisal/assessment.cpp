@@ -674,6 +674,22 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             if (!state.verifiedAlternatives.empty()) packet["verifiedAlternatives"] = state.verifiedAlternatives;
             return packet;
         };
+        auto confirmSiteMappings = [&](const std::string& id, Json checks) {
+            const auto* request = reviewRequest(id);
+            if (!request) return checks;
+            for (auto& check : checks) {
+                if (!check.contains("siteMapping")) continue;
+                for (const auto& prior : request->at("priorChecks"))
+                    if (prior.value("conditionId", std::string{}) == check.value("conditionId", std::string{}) &&
+                        prior.value("passageId", std::string{}) == check.value("passageId", std::string{}) &&
+                        prior.value("quote", std::string{}) == check.value("quote", std::string{}) &&
+                        prior.contains("siteMapping") && prior.at("siteMapping") == check.at("siteMapping")) {
+                        check["siteMappingVerified"] = true;
+                        break;
+                    }
+            }
+            return checks;
+        };
         Json exclusionChecks = Json::array();
         Strings exclusionQuotes;
         Json inputBatches = Json::array();
@@ -1047,6 +1063,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             };
             auto unresolvedChecks = [&](const std::string& id, const Json& checks) {
                 auto bound = bindCitations(checks);
+                if (reviewBatch) bound = confirmSiteMappings(id, std::move(bound));
                 return evidenceDriven ? selectUnresolvedChecks(candidates, id, bound, material, evidence) : bound;
             };
             // An opaque clause cannot be proved by the local tree. A model's
@@ -1785,6 +1802,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     (check.value("status", std::string{}) == "unknown" ||
                                      sent.count(check.value("passageId", std::string{}))))
                                     checks.push_back(check);
+                            checks = confirmSiteMappings(id, std::move(checks));
                             if (confirmExclusions(material, Json::array({candidate}), checks, &evidence, true)) {
                                 clearPotential(id);
                                 rebuildComparison = true;
@@ -1860,7 +1878,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 [&](const Json& c) { return c.at("clauseId") == id; });
                             if (candidate != pending.end()) {
                                 auto trial = evidence;
-                                auto checks = selectUnresolvedChecks(pending, id, comparison.at("checks"), material, trial);
+                                auto checks = selectUnresolvedChecks(pending, id,
+                                    confirmSiteMappings(id, comparison.at("checks")), material, trial);
                                 const auto restored = restoreChecks(id, checks);
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
                                 comparison["pendingValidation"] = verified.diagnostics;

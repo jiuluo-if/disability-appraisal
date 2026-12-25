@@ -460,7 +460,8 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
                                                : std::string("只输出符合以下JSON Schema的完整JSON对象：") +
                                                      schemaText.at(static_cast<size_t>(stage)) + "\n\n" + system;
     if (evidenceDriven && structuredAssessment)
-        instruction += "解剖部位使用不同称呼时，可用siteMapping填写引文中的部位原词source和条例中的对应部位standard。";
+        instruction += "解剖部位使用不同称呼时，可用siteMapping填写引文中的部位原词source和条例中的对应部位standard。"
+                       "复核时独立核对该对应，无法确认时填unknown。";
     auto messages =
         OrderedJson::array({{{"role", "system"}, {"content", instruction}}, {{"role", "user"}, {"content", user}}});
     for (int attempt = 0; attempt < 2; ++attempt) {
