@@ -531,16 +531,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             while (batches.size() == consumed && !deferredCandidates.empty()) {
                 auto bestRank = gradeOrder.size();
                 std::set<std::string> proposedGroups;
-                std::set<std::string> visitedGroups;
-                for (const auto& id : allAllowed) {
-                    auto group = retrievalGroups.find(id);
-                    if (group != retrievalGroups.end())
-                        visitedGroups.insert(group->second);
-                }
+                std::set<std::string> proposedCategories;
                 for (const auto& proposal : proposals)
                     if (proposal.decision.grade.is_string()) {
                         bestRank = std::min(bestRank, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
-                        const auto id = proposal.decision.refs.front().at("id").get<std::string>();
+                        const auto& ref = proposal.decision.refs.front();
+                        const auto id = ref.at("id").get<std::string>();
+                        proposedCategories.insert(ref.at("category").get<std::string>());
                         auto group = retrievalGroups.find(id);
                         if (group != retrievalGroups.end())
                             proposedGroups.insert(group->second);
@@ -551,8 +548,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     const auto group = candidate.value("retrievalInjuryId", std::string{});
                     // A lower or equal grade can still be the more specific
                     // applicable clause for the same retrieved injury.
+                    // Sending a candidate for an injury does not establish
+                    // that another clause for it was resolved. Unassigned
+                    // candidates in the same category can also be more specific.
                     if (proposals.empty() || requestExpansion || size_t(rank) < bestRank ||
-                        (!group.empty() && (proposedGroups.count(group) || !visitedGroups.count(group))))
+                        (!group.empty() && !proposedGroups.count(group)) ||
+                        (group.empty() && proposedCategories.count(candidate.at("category").get<std::string>())) ||
+                        proposedGroups.count(group))
                         expand.push_back(candidate);
                     else
                         remaining.push_back(candidate);
