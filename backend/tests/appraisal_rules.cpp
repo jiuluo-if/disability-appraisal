@@ -129,6 +129,22 @@ int main(int argc, char** argv) {
         {
             const auto& standard = catalog("injury");
             for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"右股骨骨折，左肋骨粉碎性骨折。", true},
+                     {"右股骨粉碎性骨折，左肋骨骨折。", false},
+                     {"右股骨骨折，复查右股骨为粉碎性骨折。", false},
+                     {"右股骨骨折，左肋骨骨折，复查为粉碎性骨折。", false}}) {
+                std::vector<Source> sources{{"description", normalize(text)}};
+                Material material(sources, "");
+                auto evidence = verify(material, sources, Json::array(), true, &standard);
+                if ((checkClause(standard, "5.9.4.f", material, evidence) == true) != expected) {
+                    std::cerr << "Fracture qualifiers must apply to the same named bone\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
                      {"右胫骨平台骨折，右腓骨上端骨折。", true},
                      {"右胫骨平台骨折，复查右胫骨平台骨折。", false},
                      {"右胫骨平台骨折，未见右腓骨上端骨折。", false},

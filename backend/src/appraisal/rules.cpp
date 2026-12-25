@@ -732,7 +732,7 @@ std::optional<double> threshold(const Json& node, const EventAges& age) {
     return target;
 }
 
-bool limbCounterexample(const std::string& report, const Fact& fact) {
+bool limbCounterexampleInScope(const std::string& report, const Fact& fact) {
     if (hasAny(report, {"与本次无关", "仍未证实", "诊断已排除", "畸形愈合", "骨折不愈合", "骺板断裂", "假关节",
                         "慢性骨髓炎", "关节面是否受累", "粉碎", "撕脱", "胫腓骨", "尺桡骨", "桡尺骨"}))
         return true;
@@ -772,6 +772,43 @@ bool limbCounterexample(const std::string& report, const Fact& fact) {
             return false;
         }
     return true;
+}
+
+bool limbCounterexample(const std::string& report, const Fact& fact) {
+    const Strings bones = {"肱骨", "桡骨", "尺骨", "股骨", "胫骨", "腓骨", "肋骨", "颅骨", "椎骨"};
+    std::string target;
+    for (const auto& bone : bones)
+        if (contains(fact.side, bone)) {
+            if (!target.empty()) return limbCounterexampleInScope(report, fact);
+            target = bone;
+        }
+    if (target.empty() || hasAny(report, {"胫腓骨", "尺桡骨", "桡尺骨"}))
+        return limbCounterexampleInScope(report, fact);
+    std::set<std::string> sites;
+    std::string scope, current;
+    for (const auto& part : matches(report, R"([^,，。;；\n]+)")) {
+        std::string site;
+        for (const auto& bone : bones)
+            if (contains(part.group[0], bone)) {
+                if (!site.empty()) return limbCounterexampleInScope(report, fact);
+                site = bone;
+            }
+        if (!site.empty()) {
+            current = site;
+            sites.insert(site);
+        } else if (!current.empty() && current != target) {
+            // An unanchored follow-up may qualify an earlier injury.
+            return limbCounterexampleInScope(report, fact);
+        }
+        if (current == target) {
+            if (!scope.empty()) scope += ",";
+            scope += part.group[0];
+        }
+    }
+    // Only separate explicitly named sites. Ambiguous reports retain the full check.
+    if (sites.size() < 2 || !sites.count(target) || scope.empty())
+        return limbCounterexampleInScope(report, fact);
+    return limbCounterexampleInScope(scope, fact);
 }
 
 bool counterexample(const Context& ctx, const Fact& fact) {
