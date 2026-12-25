@@ -2489,11 +2489,12 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
                     if (!child.contains("children") && child.contains("conditionId") &&
                         child.value("state", "") != "satisfied" && child.value("state", "") != "contradicted")
                         pending = true;
-                if (pending)
-                    for (const auto& child : node.at("children"))
-                        if (!child.contains("children") && child.contains("conditionId") &&
-                            child.value("state", "") == "satisfied")
-                            alternativeSources.insert(child.at("conditionId").get<std::string>());
+                // A direct quote may have been assigned to a contradicted
+                // sibling. Let the exact, unique rebind validator inspect it.
+                for (const auto& child : node.at("children"))
+                    if (!child.contains("children") && child.contains("conditionId") &&
+                        (pending || child.value("state", "") == "contradicted"))
+                        alternativeSources.insert(child.at("conditionId").get<std::string>());
             }
             for (const auto& child : node.at("children"))
                 collect(child);

@@ -75,7 +75,12 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if nonunion in ("partial_proof", "repeated_proof"):
+                    if nonunion == "rebound_proof" and "5.1.2.c" in clauses:
+                        passage = next(p for p in context["sourcePassages"] if "额骨粉碎性骨折" in p["text"])
+                        output.update(status="grade", clauseId="5.1.2.c", checks=[{
+                            "conditionId": "5.1.2.c:0", "quote": "额骨粉碎性骨折", "passageId": passage["passageId"],
+                            "factIds": [], "relation": "direct", "rationale": "定位骨折类型"}])
+                    elif nonunion in ("partial_proof", "repeated_proof"):
                         clause = clauses.get("5.9.2.c")
                         if clause:
                             nodes = [n for n in leaves(clause["logic"]) if "conditionId" in n]
@@ -251,7 +256,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.fail("鉴定服务启动失败")
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
-            if nonunion in ("partial_proof", "repeated_proof"):
+            if nonunion == "rebound_proof":
+                description = "额骨粉碎性骨折。出现脑受压症状和体征。须手术治疗。"
+            elif nonunion in ("partial_proof", "repeated_proof"):
                 description = "右正中神经肘上段损伤遗留右手肌瘫（肌力2级）。"
             elif nonunion == "bare_with_evidence":
                 description += "右股骨骨折不愈合。"
@@ -298,6 +305,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 return result
             if nonunion in ("partial_proof", "repeated_proof"):
                 self.assertIn("partial_review", steps, (steps, result["status"]))
+                return result
+            if nonunion == "rebound_proof":
                 return result
             if padding == "overflow":
                 self.assertIn("targeted_overflow", steps)
@@ -381,6 +390,12 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case("repeated_proof")
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
+
+    def test_misassigned_alternative_quote_reaches_rebinding(self):
+        result = self.run_case("rebound_proof")
+        bindings = [binding for batch in result["retrievalDiagnostics"].get("inputBatches", [])
+                    for binding in batch.get("validation", {}).get("conditionRebindings", [])]
+        self.assertTrue(any(b.get("from") == "5.1.2.c:0" and b.get("to") == "5.1.2.c:1" for b in bindings), bindings)
 
     def test_global_conflict_requires_model_reconsideration(self):
         result = self.run_case(True, global_conflict=True)
