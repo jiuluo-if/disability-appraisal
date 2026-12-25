@@ -1058,6 +1058,24 @@ Check leaf(const Json& node, const Context& ctx) {
             if (f->side != yes.proof.front()->side || f->number != yes.proof.front()->number)
                 return {};
     }
+    if (!measured && no.met == false && !no.proof.empty()) {
+        const auto condition = node.value("conditionText", node.value("sourceText", std::string{}));
+        for (const auto& fact : ctx.evidence.facts) {
+            if (!medicalFact(fact) || fact.source != "description" || fact.injuryEntity.empty()) continue;
+            const bool separate = std::all_of(no.proof.begin(), no.proof.end(), [&](const Fact* negative) {
+                return !negative->injuryEntity.empty() && negative->injuryEntity != fact.injuryEntity;
+            });
+            if (!separate) continue;
+            // A negative scoped to one injury cannot exclude another injury
+            // at the same anatomical site. Leave that condition unresolved.
+            for (const auto& group : anatomicalGroups()) {
+                const auto mentions = [&](const std::string& text) {
+                    return std::any_of(group.begin(), group.end(), [&](const auto& site) { return contains(text, site); });
+                };
+                if (mentions(condition) && mentions(fact.evidence)) return {};
+            }
+        }
+    }
     return yes.met ? yes : no;
 }
 

@@ -129,8 +129,11 @@ def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recal
         selected = batch.get("modelClauseId")
         if not isinstance(selected, str):
             continue
-        checked = {check.get("conditionId") for check in batch.get("checks") or []}
-        for item in (batch.get("validation") or {}).get("conditionValidation") or []:
+        validation = batch.get("validation") or {}
+        rebound = {entry.get("from"): entry.get("to") for entry in validation.get("conditionRebindings") or []}
+        checked = {rebound.get(check.get("conditionId"), check.get("conditionId"))
+                   for check in batch.get("checks") or []}
+        for item in validation.get("conditionValidation") or []:
             cid, reason = item.get("conditionId"), item.get("reason")
             if not isinstance(cid, str) or not cid.startswith(selected + ":"):
                 continue

@@ -3352,6 +3352,27 @@ int main(int argc, char** argv) {
             }
         }
     }
+    {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("未见眶内壁骨折。左眶内壁挫伤。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact negative{};
+        negative.id = "F1"; negative.field = "clinical_finding"; negative.evidence = "未见眶内壁骨折";
+        negative.source = "description"; negative.event = "E1"; negative.injuryEntity = "I1";
+        negative.certainty = "excluded";
+        evidence.facts.push_back(negative);
+        const auto excluded = checkClause(standard, "5.2.5.d", material, evidence);
+        Fact other{};
+        other.id = "F2"; other.field = "clinical_finding"; other.evidence = "左眶内壁挫伤";
+        other.source = "description"; other.event = "E2"; other.injuryEntity = "I2";
+        other.eligible = true; other.certainty = "reported";
+        evidence.facts.push_back(other);
+        if (excluded != false || checkClause(standard, "5.2.5.d", material, evidence).has_value()) {
+            std::cerr << "A negative finding must not exclude a separate injury\n";
+            ++failures;
+        }
+    }
     semantic("本次外伤后检查明确创伤性脑脓肿。", true);
     semantic("本次检查未见创伤性脑脓肿。", false);
     check("injury", "既往外伤性脑脓肿，本次外伤后检查正常。", "5.1.2.j", false);
