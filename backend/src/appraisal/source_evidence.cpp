@@ -512,6 +512,7 @@ void mergeClinicalFindings(Evidence& evidence) {
             prior = std::find_if(merged.begin(), merged.end(), [&](const Fact& item) {
                 return item.source != f.source && item.event == f.event && item.field == f.field &&
                        item.value == f.value && item.evidence == f.evidence && item.side == f.side &&
+                       item.attributes.value("anatomy", Json(nullptr)) == f.attributes.value("anatomy", Json(nullptr)) &&
                        item.number == f.number && item.unit == f.unit && item.certainty == f.certainty &&
                        item.parents.empty() && !distinctInBatch(item, f);
             });

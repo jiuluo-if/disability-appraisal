@@ -3496,5 +3496,23 @@ int main(int argc, char** argv) {
             }
         }
     }
+    {
+        const auto& standard = catalog("disability");
+        for (const auto& [description, high, low] : std::vector<std::tuple<std::string, bool, bool>>{
+                 {"本次外伤后左肩关节活动度受限。关节功能丧失50%。左肘关节活动度受限。关节功能丧失50%。左腕关节活动度受限。关节功能丧失50%。", true, true},
+                 {"本次外伤后左肩关节活动度受限。关节功能丧失50%。右肘关节活动度受限。关节功能丧失50%。左腕关节活动度受限。关节功能丧失50%。", false, false},
+                 {"本次外伤后左侧肩关节活动度受限。关节功能丧失50%。左侧肘关节活动度受限。关节功能丧失50%。左侧腕关节活动度受限。关节功能丧失50%。", true, true},
+                 {"本次外伤后左肩关节活动度受限。关节功能丧失25%。左肘关节活动度受限。关节功能丧失25%。左腕关节活动度受限。关节功能丧失25%。", false, true},
+                 {"本次外伤后右髋关节活动度受限。关节功能丧失50%。右膝关节活动度受限。关节功能丧失50%。右踝关节活动度受限。关节功能丧失50%。", true, true}}) {
+            std::vector<Source> sources{{"description", normalize(description)}};
+            Material material(sources, "");
+            auto evidence = verify(material, sources, Json::array(), true, &standard);
+            if ((checkClause(standard, "5.8.6.10", material, evidence) == true) != high ||
+                (checkClause(standard, "5.9.6.11", material, evidence) == true) != low) {
+                std::cerr << "All joints must belong to the same limb and independently meet the threshold\n";
+                return 1;
+            }
+        }
+    }
     return failures ? 1 : 0;
 }

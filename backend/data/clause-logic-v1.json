@@ -15952,12 +15952,17 @@
         }
       },
       "5.8.6.10": {
-        "annotation": "opaque",
-        "reason": "条款要求同一肢体各大关节的功能丧失均达到50%。当前事实结构不能分别核验同一肢体各关节的侧别、关节功能丧失百分比及附录C计算依据；单条总体结论或不完整的活动度、肌力记录不能替代逐关节客观资料。需由专业人员核对各相关关节的活动度和肌力原始记录及计算结果。",
+        "annotation": "explicit",
         "logic": {
           "op": "condition",
           "sourceText": "一肢体各大关节功能丧失均达50%；",
-          "conditionText": "一肢体各大关节功能丧失均达50%；"
+          "conditionText": "一肢体各大关节功能丧失均达50%；",
+          "predicate": {
+            "field": "joint_function_loss_percent", "operator": "gte", "value": 50, "unit": "%",
+            "distinctMinimum": 3,
+            "evidenceGroups": [["肩关节", "肘关节", "腕关节", "髋关节", "膝关节", "踝关节"], ["功能丧失"]],
+            "limbGroups": [["肩关节", "肘关节", "腕关节"], ["髋关节", "膝关节", "踝关节"]]
+          }
         }
       },
       "5.8.7.1": {
@@ -16462,12 +16467,17 @@
         }
       },
       "5.9.6.11": {
-        "annotation": "opaque",
-        "reason": "条款要求同一肢体各大关节的功能丧失均达到25%。当前事实结构不能分别核验同一肢体各关节的侧别、关节功能丧失百分比及附录C计算依据；单条总体结论或不完整的活动度、肌力记录不能替代逐关节客观资料。需由专业人员核对各相关关节的活动度和肌力原始记录及计算结果。",
+        "annotation": "explicit",
         "logic": {
           "op": "condition",
           "sourceText": "一肢体各大关节功能丧失均达25%；",
-          "conditionText": "一肢体各大关节功能丧失均达25%；"
+          "conditionText": "一肢体各大关节功能丧失均达25%；",
+          "predicate": {
+            "field": "joint_function_loss_percent", "operator": "gte", "value": 25, "unit": "%",
+            "distinctMinimum": 3,
+            "evidenceGroups": [["肩关节", "肘关节", "腕关节", "髋关节", "膝关节", "踝关节"], ["功能丧失"]],
+            "limbGroups": [["肩关节", "肘关节", "腕关节"], ["髋关节", "膝关节", "踝关节"]]
+          }
         }
       },
       "5.9.6.13": {

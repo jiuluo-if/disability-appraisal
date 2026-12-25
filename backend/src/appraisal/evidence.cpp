@@ -195,13 +195,16 @@ Json ref(const Passage& p, const std::string& evidence, int at) {
 
 Fact& add(Evidence& e, const Passage& p, const std::string& field, const Json& value, const std::string& quote,
           const std::string& certainty, int at, std::optional<double> number = {}, const std::string& unit = "",
-          const std::string& side = "", int measurementAt = -1, FactOrigin origin = FactOrigin::Parser) {
+          const std::string& side = "", int measurementAt = -1, FactOrigin origin = FactOrigin::Parser,
+          const std::string& anatomy = "") {
     auto citation = ref(p, quote, at);
     for (auto& fact : e.facts) {
         if (fact.field != field ||
             fact.value != value || fact.evidence != quote || fact.event != p.event ||
             (fact.source == "description") != (p.source == "description") || fact.certainty != certainty ||
             fact.side != side || fact.number != number || fact.measurementAt != measurementAt)
+            continue;
+        if (!anatomy.empty() && (!fact.attributes.contains("anatomy") || fact.attributes.at("anatomy") != anatomy))
             continue;
         auto reference = std::find_if(fact.refs.begin(), fact.refs.end(),
                                       [&](const Json& r) { return r["sourceId"] == p.source; });
@@ -1644,11 +1647,12 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
         }
         if (historic(context) || uncertain(context) || negative(context) || otherSubject(context) ||
             !hasAny(context, {"关节活动度", "关节活动范围", "关节功能检查"})) continue;
-        const auto joints = matches(context, R"((?:左|右)?(?:肩|肘|腕|髋|膝|踝)关节)");
+        const auto joints = matches(context, R"((?:[左右]侧?)?(?:肩|肘|腕|髋|膝|踝)关节)");
         if (joints.size() != 1) continue;
         const double value = std::strtod(loss[0].group[1].c_str(), nullptr);
         if (value < 0 || value > 100) continue;
-        auto& fact = add(out, p, "joint_function_loss_percent", value, reading.group[0], "derived", reading.start, value, "%");
+        auto& fact = add(out, p, "joint_function_loss_percent", value, reading.group[0], "derived", reading.start, value, "%",
+                         {}, -1, FactOrigin::Parser, joints[0].group[0]);
         fact.attributes["anatomy"] = joints[0].group[0];
         fact.refs.push_back(ref(*scope, context, 0));
     }

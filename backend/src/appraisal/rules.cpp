@@ -939,7 +939,16 @@ Check leaf(const Json& node, const Context& ctx) {
             if (side.empty() || anatomy.empty() || !predicate.contains("evidenceGroups") ||
                 std::none_of(predicate.at("evidenceGroups").at(0).begin(), predicate.at("evidenceGroups").at(0).end(),
                     [&](const Json& term) { return term.is_string() && contains(anatomy, term.get<std::string>()); })) continue;
-            auto [entry, inserted] = events[fact.event].emplace(side + ":" + anatomy, Reading{&fact});
+            std::string scope = fact.event;
+            if (predicate.contains("limbGroups")) {
+                size_t group = 0, matched = 0;
+                for (size_t i = 0; i < predicate.at("limbGroups").size(); ++i)
+                    for (const auto& joint : predicate.at("limbGroups").at(i))
+                        if (joint.is_string() && anatomy == joint.get<std::string>()) { group = i; ++matched; }
+                if (matched != 1) continue;
+                scope += ":" + side + ":" + std::to_string(group);
+            }
+            auto [entry, inserted] = events[scope].emplace(side + ":" + anatomy, Reading{&fact});
             if (!inserted && entry->second.fact->number != fact.number) entry->second.conflict = true;
         }
         for (const auto& [event, joints] : events) {
@@ -3253,6 +3262,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     {"value", *effective}};
                 if (predicate.contains("unit")) requirement["unit"] = predicate.at("unit");
                 if (predicate.contains("distinctMinimum")) requirement["distinctMinimum"] = predicate.at("distinctMinimum");
+                if (predicate.contains("limbGroups")) requirement["limbGroups"] = predicate.at("limbGroups");
                 if (node.contains("ageAdjustment")) {
                     requirement["standardValue"] = predicate.at("value");
                     requirement["ageAdjustment"] = node.at("ageAdjustment");
