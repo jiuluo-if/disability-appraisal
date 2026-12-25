@@ -7,6 +7,24 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            Json candidate = {{"text", "四肢长骨粉碎性骨折或者两处以上骨折"},
+                {"logic", {{"op", "any"}, {"children", Json::array({
+                    Json{{"conditionId", "C:0"}, {"text", "四肢长骨粉碎性骨折"}},
+                    Json{{"conditionId", "C:1"}, {"text", "四肢长骨两处以上骨折"}}
+                })}}}};
+            Json validation = Json::array({{{"conditionId", "C:1"}, {"reason", "measurement_not_verified"}}});
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"右第八肋骨骨折", false}, {"右股骨骨折", true}}) {
+                Material material(std::vector<Source>{{"description", normalize(text)}}, "");
+                Json checks = Json::array({{{"conditionId", "C:1"}, {"relation", "direct"},
+                    {"quote", text}, {"passageId", material.passages.front().id()}}});
+                if (medicalPendingSupport(candidate, validation, checks, material, Evidence{}) != expected) {
+                    std::cerr << "Pending support must match the specific condition's anatomical scope\n";
+                    return 1;
+                }
+            }
+        }
+        {
             const auto& standard = catalog("injury");
             for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
                      {"左肩肿胀、呈畸形，有压痛及反常活动。", false},

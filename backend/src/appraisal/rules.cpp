@@ -75,13 +75,14 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             if (relation != "direct" && relation != "synonym" && relation != "subtype" && relation != "causal") continue;
             const auto quote = normalize(check.value("quote", std::string{}));
             const auto passage = check.value("passageId", std::string{});
-            if (quote.empty() || !clauseEvidenceSiteCompatible(candidate.value("text", std::string{}), quote)) continue;
+            const auto text = leaf->second->value("text", std::string{});
+            if (quote.empty() || !clauseEvidenceSiteCompatible(candidate.value("text", std::string{}), quote) ||
+                (!text.empty() && !clauseEvidenceSiteCompatible(text, quote))) continue;
             if (std::none_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
                     return p.id() == passage && material.inScope(p) && contains(p.text, quote);
                 })) continue;
             // Reuse the ordinary source-context check so a cropped denial,
             // historical finding or another person's finding cannot hold a grade.
-            const auto text = leaf->second->value("text", std::string{});
             const bool absence = hasAny(text, {"无功能障碍", "无明显功能障碍", "无活动受限"});
             auto trial = evidence;
             if (!recordSemanticQuote(trial, material, quote, passage, nullptr, absence).empty()) supported.insert(id);
