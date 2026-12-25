@@ -2142,10 +2142,16 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         for (auto hit : standard.searchEvidence("", 8, observations))
             initialCandidates.insert(hit);
     }
+    std::set<std::string> medicalWitnesses;
+    for (const auto& fact : evidence.facts)
+        if (medicalFact(fact)) medicalWitnesses.insert(fact.id);
     std::function<bool(const Json&)> hasVerifiedCondition = [&](const Json& node) {
         if (node.contains("children"))
             return std::any_of(node.at("children").begin(), node.at("children").end(), hasVerifiedCondition);
-        return node.value("state", "") == "satisfied" && node.contains("factIds") && !node.at("factIds").empty();
+        return node.value("state", "") == "satisfied" && node.contains("factIds") &&
+            std::any_of(node.at("factIds").begin(), node.at("factIds").end(), [&](const Json& id) {
+                return id.is_string() && medicalWitnesses.count(id.get<std::string>()) != 0;
+            });
     };
     Json rawIds = Json::array(), retainedIds = Json::array(), filtered = Json::array();
     for (const auto& entry : ranked) {
@@ -2195,8 +2201,8 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         }
         if (!retrievalInjury.empty())
             candidate["retrievalInjuryId"] = retrievalInjury;
-        // Category membership alone is too broad to send every clause to the
-        // model. Keep other candidates available for grade-sensitive expansion.
+        // Age and dates alone do not establish a relevant injury. Keep those
+        // candidates available for grade-sensitive expansion as well.
         if (!initialCandidates.count(entry.first) && !hasVerifiedCondition(logic) &&
             !measurementCandidates.count(entry.first)) {
             if (deferred)

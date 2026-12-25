@@ -623,6 +623,32 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        auto standard = catalog("injury");
+        for (auto& clause : standard.document.at("clauses")) {
+            clause["category"] = "同一类别";
+            clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                {"op", "condition"}, {"sourceText", "受伤时年龄"}, {"conditionText", "受伤时年龄"},
+                {"predicate", {{"field", "age_at_injury_years"}, {"operator", "gte"}, {"value", 18}, {"unit", "岁"}}}}}};
+        }
+        std::vector<Source> sources{{"description", normalize("左膝关节骨折。受伤时年龄30岁。")}};
+        Material material(sources, "");
+        Fact age{};
+        age.id = "F1"; age.field = "age_at_injury_years"; age.value = 30; age.number = 30; age.unit = "岁";
+        age.source = "description"; age.event = material.passages.back().event; age.evidence = "受伤时年龄30岁";
+        age.eligible = true; age.certainty = "reported";
+        Evidence evidence;
+        evidence.facts.push_back(age);
+        Strings ids;
+        Json deferred = Json::array();
+        const auto initial = evidenceCandidates(standard, material, evidence, ids, nullptr, &deferred);
+        const bool ageVerified = !deferred.empty() &&
+            checkClause(standard, deferred.front().at("clauseId").get<std::string>(), material, evidence) == true;
+        if (initial.size() > 1 || !ageVerified) {
+            std::cerr << "Age alone must not promote unrelated clauses or discard deferred candidates\n";
+            ++failures;
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         for (const auto& [clause, condition, quote, expected] :
              std::vector<std::tuple<std::string, std::string, std::string, bool>>{
