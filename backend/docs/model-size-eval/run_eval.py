@@ -7,8 +7,9 @@ import hashlib
 import json
 import math
 import re
+import subprocess
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -245,9 +246,63 @@ def failure_stage(allowed, expected_grade, actual_grade, actual_status, diagnost
     return "model_not_proposed"
 
 
+def replay_snapshot(cases, args):
+    """Recheck stored proposals locally without calling an inference service."""
+    by_id = {case["caseId"]: case for case in cases}
+    totals, reasons, seen_cases = Counter(), Counter(), set()
+    with args.replay_snapshot.open(encoding="utf-8") as source:
+        for line in source:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            case = by_id.get(row["caseId"])
+            if case is None or case["assessmentType"] != row["assessmentType"]:
+                raise ValueError("回放病例与输入数据不匹配")
+            if args.assessment_type != "all" and case["assessmentType"] != args.assessment_type:
+                continue
+            if args.case_id and case["caseId"] not in args.case_id:
+                continue
+            diag = row.get("retrievalDiagnostics") or {}
+            proposals, seen = [], set()
+            for batch in diag.get("inputBatches") or []:
+                checks_by_clause = defaultdict(list)
+                for check in batch.get("checks") or []:
+                    cid = check.get("conditionId")
+                    if isinstance(cid, str) and ":" in cid:
+                        checks_by_clause[cid.rsplit(":", 1)[0]].append(check)
+                for clause, checks in checks_by_clause.items():
+                    key = json.dumps([clause, checks], sort_keys=True, ensure_ascii=False)
+                    if key not in seen:
+                        seen.add(key)
+                        proposals.append({"clauseId": clause, "checks": checks})
+            snapshot = row.get("evidenceSnapshot") or {}
+            # Only source text and recorded evidence enter the rule engine.
+            request = {"description": case["description"], "clauses": [], "proposals": proposals,
+                       "snapshotFacts": snapshot.get("facts") or [], "conflicts": snapshot.get("conflicts") or []}
+            process = subprocess.run([str(args.replay_executable.resolve()), "--inspect", case["assessmentType"]],
+                                     input=json.dumps(request, ensure_ascii=False), capture_output=True,
+                                     encoding="utf-8", timeout=args.timeout, check=False)
+            if process.returncode:
+                raise RuntimeError("离线规则回放失败，请检查可执行文件及数据格式")
+            result = json.loads(process.stdout)
+            seen_cases.add(case["caseId"])
+            totals["runs"] += 1
+            for proposal in result["replay"]:
+                totals["proposals"] += 1
+                totals["status:" + proposal["status"]] += 1
+                reasons.update(item["reason"] for item in
+                               proposal["validation"].get("conditionValidation", []) if "reason" in item)
+    if args.case_id and not set(args.case_id) <= seen_cases:
+        raise ValueError("指定病例不在所选诊断快照中")
+    totals["cases"] = len(seen_cases)
+    print(json.dumps({"mode": "offline-proposal-recheck", "counts": totals, "reasons": reasons}, ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model-id", required=True, help="Name plus parameter count and GGUF SHA prefix")
+    parser.add_argument("--model-id", help="Name plus parameter count and GGUF SHA prefix")
+    parser.add_argument("--replay-snapshot", type=Path, help="离线复核已有诊断快照，不调用模型")
+    parser.add_argument("--replay-executable", type=Path, help="支持 --inspect 的 appraisal-rules-test 可执行文件")
     parser.add_argument("--base-url", default="http://127.0.0.1:5300")
     parser.add_argument("--data", type=Path, default=HERE / "cases.jsonl")
     parser.add_argument("--output", type=Path, default=HERE / "results.jsonl")
@@ -277,6 +332,16 @@ def main():
         parser.error("dataset must contain unique cases")
     if args.sample_per_label is not None and args.sample_per_label < 1:
         parser.error("sample-per-label must be positive")
+    if args.replay_snapshot:
+        if (not args.replay_executable or args.model_id or args.partition != "all" or args.sample_per_label
+                or args.repeat != 1 or args.limit):
+            parser.error("离线回放需要 --replay-executable；筛选请使用 --case-id 或 --assessment-type")
+        replay_snapshot(cases, args)
+        return
+    if not args.model_id:
+        parser.error("在线评测需要 --model-id")
+    if args.replay_executable:
+        parser.error("--replay-executable 需要 --replay-snapshot")
     data_hash = hashlib.sha256(args.data.read_bytes()).hexdigest()
     source = HERE.parents[1]
     standards = {
