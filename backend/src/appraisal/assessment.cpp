@@ -387,6 +387,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages,
                                                                  &deferredCandidates)
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
+        constexpr size_t contextTokenBudget = 11500;
         auto withinBudget = [&](const std::string& text, size_t limit) {
             // Tokenization without special tokens cannot exceed the UTF-8 byte count.
             // Avoid a tokenizer request when this conservative bound is sufficient.
@@ -442,7 +443,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         std::function<void(const Json&)> partition = [&](const Json& items) {
             if (items.empty())
                 return;
-            if (!evidenceDriven || items.size() <= 1 || withinBudget(compactClauses(items).dump(), 8500)) {
+            // Partition against the full context limit. The assembled packet is
+            // checked again below and split if its evidence exceeds the limit.
+            if (!evidenceDriven || items.size() <= 1 || withinBudget(compactClauses(items).dump(), contextTokenBudget)) {
                 batches.push_back(items);
                 reviewFlags.push_back(partitionReview);
                 return;
@@ -796,7 +799,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
-            bool contextTooLong = evidenceDriven && !withinBudget(context.dump(), 11500);
+            bool contextTooLong = evidenceDriven && !withinBudget(context.dump(), contextTokenBudget);
             if (contextTooLong) {
                 if (candidates.size() > 1) {
                     splitBatch();
