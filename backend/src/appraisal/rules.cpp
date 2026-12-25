@@ -2802,9 +2802,10 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             // enough for the validator to bind it to its unresolved sibling.
             const bool possibleRebinding = alternativeSources.count(key) &&
                 check.value("status", "") == "satisfied" && check.value("relation", "") == "direct" && grounded(check);
-            const bool causalBinding = bindingPending && check.value("status", "") == "satisfied" &&
-                check.value("relation", "") == "causal" && grounded(check) && key.rfind(id + ":", 0) == 0;
-            if (!unresolved.count(key) && !possibleRebinding && !causalBinding)
+            const bool injuryBinding = bindingPending && check.value("status", "") == "satisfied" &&
+                hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"}) &&
+                grounded(check) && key.rfind(id + ":", 0) == 0;
+            if (!unresolved.count(key) && !possibleRebinding && !injuryBinding)
                 continue;
             auto [it, inserted] = positions.emplace(key, result.size());
             if (inserted)
@@ -3096,13 +3097,14 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         auto verdict = indexed.find(at);
         std::string reason = known.met == true ? "objective_satisfied" :
                              known.met == false ? "objective_contradicted" : "semantic_unresolved";
+        bool semanticAlternative = false;
         auto finish = [&](Check result) {
             const bool grouped = node.contains("predicate") && node.at("predicate").contains("distinctMinimum");
-            if (!grouped) result.paths.clear();
+            if (!grouped && !semanticAlternative) result.paths.clear();
             result.leaves.clear();
             if (result.met == true) {
                 result.leaves.push_back(at);
-                if (grouped)
+                if (grouped || semanticAlternative)
                     for (auto& path : result.paths) path.leaves = {at};
                 if (op == "not")
                     result.paths.push_back({result.proof, {at}});
@@ -3110,7 +3112,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             Check display;
             display.met = result.met;
             display.proof = result.proof;
-            if (grouped)
+            if (grouped || semanticAlternative)
                 for (const auto& path : result.paths)
                     for (const auto* fact : path.facts)
                         if (std::find(display.proof.begin(), display.proof.end(), fact) == display.proof.end())
@@ -3167,7 +3169,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     }
                 }
             }
-            if (known.met == true) {
+            if (known.met == true && (lockedCondition(node) || verdict->second.value("relation", "") == "causal")) {
                 resolved = known;
                 // A verified leaf may still need a source-backed causal path
                 // to another verified leaf. Retain the original witnesses.
@@ -3224,7 +3226,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     } else
                         reason = "measurement_not_verified";
                 }
-            } else if (!known.met && !lockedCondition(node)) {
+            } else if ((!known.met.has_value() || known.met == true) && !lockedCondition(node)) {
                 const auto quote = verdict->second.value("quote", std::string{});
                 const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
                 std::string clinicalContext = quote;
@@ -3268,8 +3270,18 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
                                              [&](const Fact& f) { return f.id == factId && f.eligible; });
                     if (fact != evidence.facts.end()) {
-                        resolved.met = true;
-                        resolved.proof.push_back(&*fact);
+                        if (known.met == true) {
+                            // A verified finding for one injury does not replace
+                            // a separately grounded witness for another injury.
+                            std::vector<ProofPath> scratch;
+                            const auto paths = proofPaths(known, scratch);
+                            resolved.paths = paths;
+                            resolved.paths.push_back({{&*fact}, {}});
+                            semanticAlternative = true;
+                        } else {
+                            resolved.met = true;
+                            resolved.proof.push_back(&*fact);
+                        }
                         reason = "semantic_supported";
                     } else if (!quoteFailure.empty())
                         reason = quoteFailure;
@@ -3279,6 +3291,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                              !grounded ? "semantic_grounding_missing" : "site_unconfirmed";
             }
         }
+        if (known.met == true && reason != "semantic_supported") reason = "objective_satisfied";
         return finish(resolved);
         };
         const auto alternatives = alternativeVerdicts.find(at);

@@ -700,10 +700,10 @@ int main(int argc, char** argv) {
     {
         const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize(
-            "左正中神经肘上段损伤。右正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。左手遗留肌瘫（肌力2级）。")}};
+            "左正中神经肘部以上损伤。右正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。左手遗留肌瘫（肌力2级）。")}};
         Material material(sources, "");
         Evidence evidence;
-        const std::vector<std::string> quotes{"左正中神经肘上段损伤", "右正中神经肘上段损伤", "右手遗留肌瘫(肌力2级)",
+        const std::vector<std::string> quotes{"左正中神经肘部以上损伤", "右正中神经肘上段损伤", "右手遗留肌瘫(肌力2级)",
                                               "左手遗留肌瘫(肌力2级)"};
         for (size_t i = 0; i < quotes.size(); ++i) {
             Fact fact{};
@@ -714,11 +714,28 @@ int main(int argc, char** argv) {
             fact.refs.push_back({{"passageId", material.passages[i].id()}});
             evidence.facts.push_back(std::move(fact));
         }
+        evidence.facts[0].field = "clinical_finding";
+        evidence.facts[0].value = "正中神经肘部以上损伤";
         Json checks = Json::array();
         for (size_t i = 0; i < 3; ++i)
             checks.push_back({{"conditionId", i == 2 ? "5.9.2.c:1" : "5.9.2.c:0"},
                 {"status", "satisfied"}, {"relation", "synonym"}, {"quote", quotes[i]},
                 {"passageId", material.passages[i].id()}, {"factIds", Json::array()}, {"rationale", "核对损伤证据"}});
+        {
+            Json candidate = Json::array({{{"clauseId", "5.9.2.c"}, {"bindingPending", true}, {"logic", {
+                {"op", "all"}, {"children", Json::array({
+                    Json{{"conditionId", "5.9.2.c:0"}, {"state", "satisfied"}},
+                    Json{{"conditionId", "5.9.2.c:1"}, {"state", "unknown"}}
+                })}}}}});
+            auto selected = selectUnresolvedChecks(candidate, "5.9.2.c", Json::array({checks[1], checks[2]}), material, evidence);
+            auto trial = evidence;
+            const auto bound = confirmModelClause(standard, material, trial, "5.9.2.c", selected, true);
+            if (selected.size() != 2 || bound.status != "preliminary" ||
+                bound.refs.front().at("conditions").at(0).at("factIds") != Json::array({"F2"})) {
+                std::cerr << "An independently verified leaf must retain a grounded alternative for injury binding\n";
+                ++failures;
+            }
+        }
         const auto result = confirmModelClause(standard, material, evidence, "5.9.2.c", checks, true);
         if (result.status != "preliminary" || result.refs.front().at("conditions").at(0).at("factIds") != Json::array({"F2"})) {
             std::cerr << "Semantic alternatives must retain the witness linked to the required injury\n";
