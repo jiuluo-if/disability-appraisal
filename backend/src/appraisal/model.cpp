@@ -549,7 +549,7 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
                   "刚才的回复未通过JSON结构校验。请只修正JSON格式与字段类型，输出完整对象，不得增加材料中没有的事实。所有必填字段必须存在，未知项使用空数组或null。"}});
         } else {
             messages[0]["content"] =
-                system + "\n上次返回的 JSON 字段不完整。按约束重新抽取，未知项使用空数组或 null。";
+                instruction + "\n上次返回未通过 JSON 结构校验。按当前任务和字段约束重新输出完整对象，未知项使用空数组或 null。";
         }
     }
     throw Error(502, "INVALID_RESULT", "模型回复两次未通过结构校验，未生成评估结论。");

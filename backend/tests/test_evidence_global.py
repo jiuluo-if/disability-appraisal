@@ -19,9 +19,10 @@ def leaves(node):
 class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
-                 cross_checks=False, passage_split=False, duplicate_proof=False):
+                 cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False):
         steps = []
         comparison_tokenizations = []
+        retry_instructions = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
 
         class Handler(BaseHTTPRequestHandler):
@@ -62,6 +63,14 @@ class GlobalAssessmentTest(unittest.TestCase):
                 if padding == "overflow" and context.get("sourcePassagesScoped") and "choices" not in context:
                     steps.append("targeted_overflow")
                 properties = request["response_format"]["json_schema"]["schema"]["properties"]
+                if retry_contract and "facts" not in properties:
+                    instruction = request["messages"][0]["content"]
+                    if not retry_instructions:
+                        retry_instructions.append(instruction)
+                        self.reply({"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]})
+                        return
+                    if instruction.startswith(retry_instructions[0]) and "siteMapping" in instruction:
+                        steps.append("retry_preserved")
                 if "facts" in properties:
                     if extraction_gap:
                         self.reply({"choices": [{"finish_reason": "length", "message": {"content": ""}}]})
@@ -409,6 +418,8 @@ class GlobalAssessmentTest(unittest.TestCase):
             if extraction_gap:
                 self.assertIn("raw_gap_visible", steps)
                 return result
+            if retry_contract:
+                self.assertIn("retry_preserved", steps)
             if nonselected_proof:
                 self.assertIn("nonselected_proof", steps)
                 self.assertGreaterEqual(steps.count("global"), 2)
@@ -444,6 +455,10 @@ class GlobalAssessmentTest(unittest.TestCase):
             process.wait(timeout=10)
             server.shutdown()
             server.server_close()
+
+    def test_structured_retry_preserves_assessment_instruction(self):
+        result = self.run_case(False, retry_contract=True)
+        self.assertEqual(result["status"], "preliminary")
 
     def test_pending_choice_requires_source_evidence(self):
         absent = self.run_case(False)
