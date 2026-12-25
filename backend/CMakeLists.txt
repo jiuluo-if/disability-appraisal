@@ -93,6 +93,8 @@ if(BUILD_TESTING)
     add_test(NAME appraisal-rules COMMAND appraisal-rules-test)
     find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME appraisal-global COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_evidence_global.py" "$<TARGET_FILE:appraisal-server>")
         add_test(NAME assessment-core COMMAND "${Python3_EXECUTABLE}" -I -B
                  "${reference_dir}/test_abstract.py")
         add_test(NAME appraisal-t7b COMMAND "${Python3_EXECUTABLE}" -B

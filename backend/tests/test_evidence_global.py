@@ -1,0 +1,298 @@
+"""Exercise global pending-clause validation with a local synthetic model."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+import urllib.request
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def leaves(node):
+    return [leaf for child in node["children"] for leaf in leaves(child)] if "children" in node else [node]
+
+
+class GlobalAssessmentTest(unittest.TestCase):
+    def run_case(self, nonunion, padding=False):
+        steps = []
+        quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, value):
+                data = json.dumps(value, ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.reply({"data": [{"id": "synthetic"}]})
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/tokenize":
+                    content = request["content"]
+                    # Simulate a full global packet exceeding the model budget.
+                    global_full = padding and '"proofAlternatives"' in content and '"clauses"' in content and '"sourcePassagesScoped"' not in content
+                    count = len(content) // (8 if padding else 2)
+                    self.reply({"tokens": [0] * (12000 if global_full else count)})
+                    return
+                context = json.loads(request["messages"][1]["content"])
+                properties = request["response_format"]["json_schema"]["schema"]["properties"]
+                if "facts" in properties:
+                    output = {"facts": [], "missingMaterials": [], "requiresReview": False, "conflicts": []}
+                else:
+                    clauses = {c["clauseId"]: c for c in context.get("clauses", [])}
+                    passages = {p["passageId"]: p["text"] for p in context.get("sourcePassages", [])}
+                    for evidence in context.get("evidence", []):
+                        for passage_id in evidence.get("passageIds", []):
+                            if evidence["quote"] not in passages.get(passage_id, ""):
+                                raise AssertionError("全局证据必须能回查同一来源的原文语境")
+                    for choice in context.get("choices", []):
+                        for proof in choice["proofAlternatives"]:
+                            for condition in proof:
+                                if condition.get("state") != "satisfied":
+                                    raise AssertionError("全局比较应复用已核验条件状态")
+                                for measurement in condition.get("measurements", []):
+                                    if not isinstance(measurement["value"], (int, float)) or not measurement["unit"]:
+                                        raise AssertionError("已核验测量须保留数值及单位")
+                    output = {"status": "insufficient", "clauseId": None, "checks": [],
+                              "reason": "待核", "additionalSelections": []}
+                    if nonunion == "negative_review":
+                        if "exclusionCandidates" in context:
+                            steps.append("global_negative")
+                        elif "5.9.2.l" in clauses:
+                            checks = []
+                            for leaf in leaves(clauses["5.9.2.l"]["logic"]):
+                                text = leaf.get("text", "")
+                                term = "不愈合" if "不愈合" in text else "假关节" if "假关节" in text else "慢性骨髓炎"
+                                negative = "未见右股骨骨折" + term
+                                passage = next(p for p in context["sourcePassages"] if negative in p["text"])
+                                checks.append({"conditionId": leaf["conditionId"], "quote": negative,
+                                               "passageId": passage["passageId"], "factIds": [],
+                                               "relation": "contradiction", "rationale": "明确排除该条件"})
+                            output.update(status="review", checks=checks)
+                    elif nonunion == "grounded_opaque" and "choices" in context:
+                        output.update(status="grade", clauseId="5.9.3.e")
+                    elif "choices" in context and "clauses" not in context:
+                        steps.append("global")
+                        output = {"clauseId": "5.9.3.e", "reason": "比较已核验条例"}
+                    elif "choices" in context and "clauses" in context:
+                        steps.append("global")
+                        if context.get("sourcePassagesScoped"):
+                            steps.append("scoped")
+                        if nonunion == "review_exclusion":
+                            leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                        if "conditionId" in l and "不愈合" in l.get("text", ""))
+                            passage = next(p for p in context["sourcePassages"] if "未见右股骨骨折不愈合" in p["text"])
+                            output.update(status="review", clauseId=None, checks=[{
+                                "conditionId": leaf["conditionId"], "quote": "未见右股骨骨折不愈合",
+                                "passageId": passage["passageId"], "factIds": [], "relation": "contradiction",
+                                "rationale": "原文存在相反记录，需复核"}])
+                        elif nonunion == "excluded":
+                            checks = []
+                            for leaf in leaves(clauses["5.9.2.l"]["logic"]):
+                                text = leaf.get("text", "")
+                                term = "不愈合" if "不愈合" in text else "假关节" if "假关节" in text else "慢性骨髓炎"
+                                negative = "未见右股骨骨折" + term
+                                passage = next(p for p in context["sourcePassages"] if negative in p["text"])
+                                checks.append({"conditionId": leaf["conditionId"], "quote": negative,
+                                               "passageId": passage["passageId"], "factIds": [],
+                                               "relation": "contradiction", "rationale": "明确排除该条件"})
+                            output.update(status="grade", clauseId="5.9.3.e", checks=checks)
+                        else:
+                            leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                        if "conditionId" in l and "不愈合" in l.get("text", ""))
+                            passage = next(p for p in context["sourcePassages"] if quote in p["text"])
+                            output.update(status="grade", clauseId="5.9.2.l", checks=[{
+                                "conditionId": leaf["conditionId"], "quote": quote, "passageId": passage["passageId"],
+                                "factIds": [], "relation": "subtype", "rationale": "核对不愈合"
+                            }])
+                    elif nonunion in ("ungrounded_opaque", "grounded_opaque", "misgrounded_opaque"):
+                        if nonunion in ("grounded_opaque", "misgrounded_opaque") and clauses.get("5.7.2.i", {}).get("reviewOnly"):
+                            opaque_quote = "肾损伤致肾性高血压" if nonunion == "grounded_opaque" else "右股骨粉碎性骨折"
+                            passage = next(p for p in context["sourcePassages"] if opaque_quote in p["text"])
+                            steps.append(nonunion)
+                            output.update(status="review", clauseId="5.7.2.i", checks=[{
+                                "conditionId": "5.7.2.i:0", "quote": opaque_quote,
+                                "passageId": passage["passageId"], "factIds": [], "relation": "direct",
+                                "rationale": "原文记载肾损伤致肾性高血压"}])
+                        elif "5.9.3.e" in clauses:
+                            leaf = next(l for l in leaves(clauses["5.9.3.e"]["logic"])
+                                        if "conditionId" in l and "粉碎性" in l.get("text", ""))
+                            passage = next(p for p in context["sourcePassages"] if "右股骨粉碎性骨折" in p["text"])
+                            output.update(status="grade", clauseId="5.9.3.e", checks=[{
+                                "conditionId": leaf["conditionId"], "quote": "右股骨粉碎性骨折",
+                                "passageId": passage["passageId"], "factIds": [], "relation": "direct",
+                                "rationale": "明确粉碎性骨折"}])
+                        else:
+                            opaque = next((c for c in clauses.values() if c.get("reviewOnly")), None)
+                            if opaque:
+                                steps.append("opaque")
+                                if opaque["grade"] not in ("重伤一级", "重伤二级"):
+                                    raise AssertionError("测试候选须高于已验证等级")
+                                output.update(status="review", clauseId=opaque["clauseId"])
+                    elif "5.9.2.l" in clauses and "high" not in steps:
+                        steps.append("high")
+                        output.update(status="grade", clauseId="5.9.2.l")
+                        if nonunion == "excluded" and "5.9.3.e" in clauses:
+                            leaf = next(l for l in leaves(clauses["5.9.3.e"]["logic"])
+                                        if "conditionId" in l and "粉碎性" in l.get("text", ""))
+                            passage = next(p for p in context["sourcePassages"] if "右股骨粉碎性骨折" in p["text"])
+                            output["additionalSelections"] = [{"clauseId": "5.9.3.e", "separationBasis": "同一损伤",
+                                "checks": [{"conditionId": leaf["conditionId"], "quote": "右股骨粉碎性骨折",
+                                            "passageId": passage["passageId"], "factIds": [], "relation": "direct",
+                                            "rationale": "明确粉碎性骨折"}]}]
+                        if nonunion is True or nonunion == "review_exclusion":
+                            leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                        if "conditionId" in l and "不愈合" in l.get("text", ""))
+                            passage = next(p for p in context["sourcePassages"] if quote in p["text"])
+                            output.update(status="review", checks=[{
+                                "conditionId": leaf["conditionId"], "quote": quote,
+                                "passageId": passage["passageId"], "factIds": [],
+                                "relation": "subtype", "rationale": "明确不愈合，整体待核"
+                            }])
+                    elif "5.9.3.e" in clauses:
+                        steps.append("low")
+                        leaf = next(l for l in leaves(clauses["5.9.3.e"]["logic"])
+                                    if "conditionId" in l and "粉碎性" in l.get("text", ""))
+                        passage = next(p for p in context["sourcePassages"] if "右股骨粉碎性骨折" in p["text"])
+                        output.update(status="grade", clauseId="5.9.3.e", checks=[{
+                            "conditionId": leaf["conditionId"], "quote": "右股骨粉碎性骨折",
+                            "passageId": passage["passageId"], "factIds": [],
+                            "relation": "direct", "rationale": "明确粉碎性骨折"
+                        }])
+                if "choices" in context and "clauses" in context:
+                    output.pop("additionalSelections", None)
+                    if "additionalSelections" in properties:
+                        raise AssertionError("全局比较不需要重复输出独立结论")
+                self.reply({"choices": [{"finish_reason": "stop", "message": {
+                    "content": json.dumps(output, ensure_ascii=False)}}]})
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = os.environ.copy()
+        env.update(HOST="127.0.0.1", PORT=str(port), LLAMA_TEXT_MODEL="synthetic",
+                   LLAMA_BASE_URL=f"http://127.0.0.1:{server.server_port}", APPRAISAL_WORKFLOW="EVIDENCE")
+        process = subprocess.Popen([sys.argv[1]], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            base = f"http://127.0.0.1:{port}"
+            for _ in range(100):
+                try:
+                    urllib.request.urlopen(base + "/api/health/live", timeout=1).close()
+                    break
+                except OSError:
+                    if process.poll() is not None:
+                        self.fail("鉴定服务启动失败")
+                    time.sleep(0.1)
+            description = "右股骨粉碎性骨折。"
+            if nonunion is True:
+                description += "右股骨骨折不愈合。"
+            elif nonunion in ("excluded", "negative_review"):
+                description += "未见右股骨骨折不愈合。未见右股骨骨折假关节。未见右股骨骨折慢性骨髓炎。"
+            elif nonunion == "review_exclusion":
+                description += "右股骨骨折不愈合。未见右股骨骨折不愈合。"
+            elif nonunion == "grounded_opaque":
+                description += "肾损伤致肾性高血压。"
+            if padding:
+                description += "资料归档完成。" * 600
+            body = json.dumps({"assessmentType": "injury", "description": description,
+                               "forceReanalysis": True}, ensure_ascii=False).encode()
+            request = urllib.request.Request(base + "/api/analyze", body, {"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    result = json.load(response)["result"]
+            except urllib.error.HTTPError as error:
+                self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps}")
+            diagnostics = result.get("retrievalDiagnostics") or {}
+            for proposal in diagnostics.get("validatedProposals", []):
+                witnesses = {e["factId"] for e in proposal.get("proofEvidence", [])}
+                for ref in proposal.get("references", []):
+                    for condition in ref.get("conditions", []):
+                        self.assertTrue(set(condition.get("factIds", [])) <= witnesses,
+                                        "已核验条件的证据须随候选进入全局比较")
+            if nonunion == "ungrounded_opaque":
+                self.assertIn("opaque", steps)
+                return result
+            if nonunion == "grounded_opaque":
+                self.assertIn("grounded_opaque", steps)
+                return result
+            if nonunion == "misgrounded_opaque":
+                self.assertIn("misgrounded_opaque", steps)
+                return result
+            if nonunion == "negative_review":
+                self.assertIn("global_negative", steps)
+                return result
+            if nonunion is False:
+                self.assertNotIn("global", steps)
+                return result
+            self.assertIn("global", steps, (result["status"], result.get("warnings"), steps,
+                                          [(b.get("modelClauseId"), b.get("status"), "5.9.3.e" in b.get("clauseIds", []))
+                                           for b in diagnostics.get("inputBatches", [])],
+                                          len(diagnostics.get("validatedProposals", []))))
+            if padding:
+                self.assertIn("scoped", steps)
+            return result
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+            server.shutdown()
+            server.server_close()
+
+    def test_pending_choice_requires_source_evidence(self):
+        absent = self.run_case(False)
+        self.assertEqual(absent["status"], "preliminary")
+        self.assertEqual(absent["grade"], "轻伤一级")
+        present = self.run_case(True)
+        self.assertEqual(present["status"], "preliminary")
+        self.assertEqual(present["grade"], "重伤二级")
+        self.assertIn("5.9.2.l", present["retrievalDiagnostics"]["deferredGlobalReviewClauseIds"])
+        excluded = self.run_case("excluded")
+        self.assertEqual(excluded["status"], "preliminary")
+        self.assertEqual(excluded["grade"], "轻伤一级")
+
+    def test_opaque_selection_without_evidence_does_not_block_grade(self):
+        result = self.run_case("ungrounded_opaque")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "轻伤一级")
+
+    def test_grounded_opaque_higher_clause_remains_for_review(self):
+        result = self.run_case("grounded_opaque")
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+
+    def test_unrelated_quote_does_not_block_grade(self):
+        result = self.run_case("misgrounded_opaque")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "轻伤一级")
+
+    def test_review_retains_exclusion_validation(self):
+        result = self.run_case("review_exclusion")
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        checks = result["retrievalDiagnostics"]["globalComparison"].get("pendingExclusions", [])
+        self.assertTrue(any(c["clauseId"] == "5.9.2.l" for c in checks))
+
+    def test_global_comparison_retains_relevant_context_under_budget(self):
+        result = self.run_case(True, padding=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_clause_exclusion_survives_an_inconclusive_batch(self):
+        result = self.run_case("negative_review")
+        self.assertNotEqual(result["status"], "not_minor")
+
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]])

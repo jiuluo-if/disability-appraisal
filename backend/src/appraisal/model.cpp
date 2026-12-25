@@ -186,8 +186,9 @@ void normalizeAssessmentChecks(Json& value) {
         }
     };
     normalizeChecks(value["checks"]);
-    for (auto& selection : value["additionalSelections"])
-        normalizeChecks(selection["checks"]);
+    if (value.contains("additionalSelections"))
+        for (auto& selection : value["additionalSelections"])
+            normalizeChecks(selection["checks"]);
 }
 [[noreturn]] void timeout() {
     throw Error(504, "ANALYSIS_TIMEOUT", "评估超时，请稍后重试。");
@@ -438,6 +439,18 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
             spec["properties"]["additionalSelections"] = {
                 {"type", "array"}, {"items", separate}, {"maxItems", 12}};
             spec["required"].push_back("additionalSelections");
+            const auto context = user.is_string()
+                ? OrderedJson::parse(user.get_ref<const std::string&>(), nullptr, false) : user;
+            if (context.is_object() && context.contains("choices") && context.contains("clauses")) {
+                // Select the decision state before generating its supporting
+                // checks and explanation in the global comparison.
+                spec["properties"]["status"] = OrderedJson{{"enum", {"grade", "review"}}};
+                OrderedJson properties = OrderedJson::object();
+                for (const char* key : {"status", "clauseId", "checks", "reason"})
+                    properties[key] = spec["properties"][key];
+                spec["properties"] = std::move(properties);
+                spec["required"] = OrderedJson{"status", "clauseId", "checks", "reason"};
+            }
         }
     }
     const auto instruction = structuredPrompt ? system

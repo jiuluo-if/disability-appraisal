@@ -8,6 +8,17 @@
 #include <unicode/unistr.h>
 
 namespace appraisal {
+Strings coordinatedFractureFindings(const std::string& text) {
+    // A shared suffix applies only to an explicit list of anatomical sites.
+    if (!contains(text, "骨折") || !hasAny(text, {"及", "和", "与", "、"})) return {};
+    const std::string site = R"((?:左侧?|右侧?|双侧)?(?:上颌骨额突|鼻中隔|肱骨|桡骨|尺骨|股骨|胫骨|腓骨|锁骨|肩胛骨|鼻骨|颧骨|上颌骨|下颌骨|肋骨|掌骨|指骨|跖骨|趾骨))";
+    const auto lists = matches(text, "(" + site + "(?:[、及和与]" + site + "){1,4})骨折");
+    if (lists.size() != 1) return {};
+    Strings findings;
+    for (const auto& item : matches(lists.front().group[1], site))
+        findings.push_back(item.group[0] + "骨折");
+    return findings.size() >= 2 ? findings : Strings{};
+}
 namespace {
 bool historic(const std::string& s) {
     return hasAny(s, {"既往",   "陈旧",     "旧伤",     "此前",   "上次",   "家族史", "其父",   "其母",
@@ -709,6 +720,14 @@ void Observation::diagnoses() const {
         }
     }
     if (contains(p.text, "骨折")) {
+        // Preserve the original quotation while expanding an explicitly
+        // shared fracture suffix into separate, independently scoped facts.
+        const auto findings = coordinatedFractureFindings(p.text);
+        if (!findings.empty() && !historic(p.text) && !negative(p.text) && !uncertain(p.text) &&
+            !otherSubject(p.text) && !hasAny(p.text, {"如果", "假设", "分别排除"})) {
+            for (const auto& value : findings)
+                add(evidence, p, "diagnosis", value, p.text, "derived", 0);
+        }
         const std::string spine =
             R"((?i)(?:(?:第\s*[0-9零〇一二两三四五六七八九十百]+\s*(?:颈|胸|腰)?椎)|(?:腰\s*[0-9零〇一二两三四五六七八九十百]+\s*椎(?:体)?)|(?:[CTLS]\s*\d+))[^,。;\n]{0,16}(?:左|右|双侧)?(?:横突|棘突|椎弓根|椎弓)(?:部)?骨折)";
         for (const auto& m : matches(p.text, spine))

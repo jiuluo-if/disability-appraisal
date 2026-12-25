@@ -5,6 +5,11 @@
 #include <limits>
 
 namespace appraisal {
+static bool medicalFact(const Fact& fact) {
+    return fact.eligible && fact.field.rfind("age_at_", 0) != 0 && fact.field != "injury_date" &&
+           fact.field != "assessment_date" && fact.field != "prior_injury" && fact.field != "other";
+}
+
 bool unresolvedGradeProposal(const Json& validation, bool unverifiedPrimary) {
     if (!validation.is_array())
         return false;
@@ -16,6 +21,51 @@ bool unresolvedGradeProposal(const Json& validation, bool unverifiedPrimary) {
                (reason == "semantic_unresolved" || reason == "citation_outside_input" ||
                 reason == "duplicate_condition_id" || reason == "invalid_condition_id"));
     });
+}
+
+bool medicalPendingSupport(const Json& candidate, const Json& validation, const Json& checks,
+                           const Material& material, const Evidence& evidence) {
+    if (!candidate.contains("logic") || !validation.is_array() || !checks.is_array()) return false;
+    std::map<std::string, const Json*> leaves;
+    std::function<void(const Json&)> collect = [&](const Json& node) {
+        if (node.contains("children")) {
+            for (const auto& child : node.at("children")) collect(child);
+        } else if (node.contains("conditionId"))
+            leaves.emplace(node.at("conditionId").get<std::string>(), &node);
+    };
+    collect(candidate.at("logic"));
+    for (const auto& item : validation) {
+        const auto id = item.value("conditionId", std::string{});
+        const auto leaf = leaves.find(id);
+        if (leaf == leaves.end()) continue;
+        const auto reason = item.value("reason", std::string{});
+        if (reason == "objective_satisfied" && leaf->second->contains("factIds")) {
+            for (const auto& fid : leaf->second->at("factIds"))
+                for (const auto& fact : evidence.facts)
+                    if (fact.id == fid && medicalFact(fact)) return true;
+        }
+        if (reason != "semantic_supported" && reason != "measurement_verified" &&
+            reason != "measurement_not_verified" && reason != "measurement_threshold_unconfirmed" &&
+            reason != "quote_conflicted" && reason != "semantic_unresolved") continue;
+        for (const auto& check : checks) {
+            if (check.value("conditionId", std::string{}) != id) continue;
+            const auto relation = check.value("relation", std::string{});
+            if (relation != "direct" && relation != "synonym" && relation != "subtype" && relation != "causal") continue;
+            const auto quote = normalize(check.value("quote", std::string{}));
+            const auto passage = check.value("passageId", std::string{});
+            if (quote.empty() || !clauseEvidenceSiteCompatible(candidate.value("text", std::string{}), quote)) continue;
+            if (std::none_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                    return p.id() == passage && material.inScope(p) && contains(p.text, quote);
+                })) continue;
+            // Reuse the ordinary source-context check so a cropped denial,
+            // historical finding or another person's finding cannot hold a grade.
+            const auto text = leaf->second->value("text", std::string{});
+            const bool absence = hasAny(text, {"无功能障碍", "无明显功能障碍", "无活动受限"});
+            auto trial = evidence;
+            if (!recordSemanticQuote(trial, material, quote, passage, nullptr, absence).empty()) return true;
+        }
+    }
+    return false;
 }
 
 bool gradeSelectionConsistent(const Strings& order, const std::string& selected, const Strings& validated) {
@@ -153,6 +203,12 @@ bool qualifierCompatible(const std::string& condition, const std::string& quote,
 }
 
 bool semanticQualifierCompatible(const std::string& condition, const std::string& quote) {
+    if (contains(condition, "撕脱") && !contains(quote, "撕脱"))
+        return false;
+    const bool corticalCut = contains(condition, "骨皮质") && hasAny(condition, {"砍", "刺", "切割"});
+    if (corticalCut && hasAny(quote, {"骨折", "骨裂"}) &&
+        !hasAny(quote, {"砍痕", "刺痕", "砍（刺）痕", "砍(刺)痕", "切割痕", "刀痕", "切迹"}))
+        return false;
     if (hasAny(condition, {"无功能障碍", "无明显功能障碍", "无活动受限"}) &&
         !hasAny(quote, {"无功能障碍", "无明显功能障碍", "无活动受限", "未见功能障碍", "未见明显功能障碍",
                         "未发现功能障碍", "未提示功能障碍", "未见活动受限", "功能正常", "活动正常", "活动度正常", "功能无异常"}))
@@ -187,7 +243,7 @@ bool semanticQualifierCompatible(const std::string& condition, const std::string
             return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(text, term); });
         };
         if (mentions(condition) && (!mentions(quote) ||
-            hasAny(quote, {"风险", "可能", "疑似", "尚未", "未见", "预防", "避免"})))
+            hasAny(quote, {"风险", "可能", "疑似", "尚未", "预防", "避免"})))
             return false;
     }
     if (qualifierCompatible(condition, quote, true))
@@ -233,7 +289,38 @@ bool surgeryNecessitySupported(const std::string& condition, const std::string& 
 }
 
 bool semanticSite(const std::string& condition, const std::string& quote);
+Strings injuryStatements(const std::string& quote);
+const std::vector<Strings>& anatomicalGroups();
 bool quantifiedSupport(const std::string& condition, const std::string& quote);
+
+bool surgicalInjurySupported(const std::string& condition, const std::string& quote) {
+    if (!contains(condition, "手术") || !hasAny(condition, {"破裂后", "断裂后", "骨折后", "穿孔后", "损伤后"}))
+        return true;
+    // A named organ's operation must be linked to that organ's injury.
+    // A broad quote containing a different injury and operation cannot
+    // establish this branch of the standard.
+    const auto injury = hasAny(condition, {"破裂后"}) ? "破裂" : hasAny(condition, {"断裂后"}) ? "断裂" :
+                        hasAny(condition, {"骨折后"}) ? "骨折" : hasAny(condition, {"穿孔后"}) ? "穿孔" : "损伤";
+    for (const auto& statement : injuryStatements(quote)) {
+        const auto at = statement.find(injury);
+        if (at == std::string::npos || !hasAny(statement, {"手术", "修补", "切除", "缝合"}) ||
+            hasAny(statement, {"未行", "无需", "不需", "不行", "保守", "可能", "疑似"})) continue;
+        const auto injuryEnd = at + std::string(injury).size();
+        const auto injuryStatement = statement.substr(0, injuryEnd);
+        const auto treatment = statement.substr(injuryEnd);
+        if (!explicitInjurySite(injuryStatement) || !semanticSite(condition, injuryStatement) ||
+            !hasAny(treatment, {"手术", "修补", "切除", "缝合"})) continue;
+        bool otherSite = false;
+        for (const auto& group : anatomicalGroups()) {
+            const auto mentions = [&](const std::string& value) {
+                return std::any_of(group.begin(), group.end(), [&](const auto& site) { return contains(value, site); });
+            };
+            if (mentions(treatment) && !mentions(condition)) otherSite = true;
+        }
+        if (!otherSite) return true;
+    }
+    return false;
+}
 
 bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) {
     if (fact.field.rfind("scoped_", 0) == 0 || fact.field == "measurement" || fact.field == "prior_injury" ||
@@ -243,13 +330,18 @@ bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) 
         return false;
     if (!surgeryNecessitySupported(finding, fact.evidence))
         return false;
+    if (!surgicalInjurySupported(finding, fact.evidence))
+        return false;
     // Known facts require explicit qualifiers. semanticSite below also
     // checks severity and permits model-supported semantic equivalents.
     if (!qualifierCompatible(finding, fact.evidence, true))
         return false;
     // Exact aliases can omit the anatomical site. Apply the same scope
     // checks to extracted facts as to model-proposed semantic evidence.
-    if (!semanticSite(finding, fact.evidence))
+    const auto coordinated = coordinatedFractureFindings(fact.evidence);
+    const bool expandedFracture = fact.origin == FactOrigin::Parser && fact.certainty == "derived" &&
+        fact.value.is_string() && std::find(coordinated.begin(), coordinated.end(), fact.value.get<std::string>()) != coordinated.end();
+    if (!semanticSite(finding, expandedFracture ? fact.value.get<std::string>() : fact.evidence))
         return false;
     const bool verifiedDerived = fact.origin == FactOrigin::Parser && fact.certainty == "derived" && fact.value.is_string() &&
                                  normalize(fact.value.get<std::string>()) == normalize(finding);
@@ -460,6 +552,13 @@ bool measurementDescriptor(const std::string& field, const std::string& quote) {
 
 bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<Fact>& facts) {
     const auto field = predicate.at("field").get<std::string>();
+    // Distinct fractured ribs establish a lower bound on fracture sites.
+    // One rib can have multiple fracture sites, so this is only useful for
+    // satisfying a minimum, never for disproving it or asserting an exact count.
+    if (field == "fracture_site_count" && predicate.value("operator", "") == "gte" &&
+        fact.field == "fractured_rib_count" && fact.unit == "根" && fact.number &&
+        *fact.number > 0 && std::floor(*fact.number) == *fact.number && contains(fact.evidence, "肋骨"))
+        return true;
     bool scalp = false;
     if (field == "aggregate_wound_length_cm" && predicate.contains("evidenceGroups"))
         for (const auto& group : predicate.at("evidenceGroups"))
@@ -705,7 +804,9 @@ Check leaf(const Json& node, const Context& ctx) {
         if (!measured || compare(*f.number, node["predicate"]["operator"], *target)) {
             yes.met = true;
             yes.proof.push_back(&f);
-        } else if (f.field.rfind("scoped_", 0) != 0 && !(node.contains("ageAdjustment") && !age.injury)) {
+        } else if (f.field.rfind("scoped_", 0) != 0 &&
+                   !(field == "fracture_site_count" && f.field == "fractured_rib_count") &&
+                   !(node.contains("ageAdjustment") && !age.injury)) {
             // A list of named sites is a lower bound, not an exhaustive negative finding.
             no.met = false;
             no.proof.push_back(&f);
@@ -805,14 +906,15 @@ bool requiresInjuryLink(const Json& node) {
         [](const Json& child) { return requiresInjuryLink(child); });
 }
 
+bool eventFact(const Fact* fact) {
+    return fact->field == "age_at_injury_years" || fact->field == "age_at_assessment_years" ||
+           fact->field == "injury_date";
+}
+
 bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedInjury,
                 const std::string& relationText = {}) {
     if (checks.empty())
         return false;
-    const auto eventFact = [](const Fact* fact) {
-        return fact->field == "age_at_injury_years" || fact->field == "age_at_assessment_years" ||
-               fact->field == "injury_date";
-    };
     // A reference such as 该眼 explicitly relates separate structures to the
     // same side and organ. A shared event alone is insufficient.
     std::string region;
@@ -841,6 +943,14 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                 return true;
             auto match = std::find_if(c.proof.begin(), c.proof.end(), [&](const Fact* f) {
                 const bool sameEntity = !first->injuryEntity.empty() && first->injuryEntity == f->injuryEntity;
+                const auto coordinated = coordinatedFractureFindings(first->evidence);
+                const auto expanded = [&](const Fact* fact) {
+                    return fact->origin == FactOrigin::Parser && fact->certainty == "derived" &&
+                        fact->field == "diagnosis" && fact->value.is_string() &&
+                        std::find(coordinated.begin(), coordinated.end(), fact->value.get<std::string>()) != coordinated.end();
+                };
+                const bool explicitCoordination = !linkedInjury && first->source == f->source &&
+                    first->event == f->event && first->evidence == f->evidence && expanded(first) && expanded(f);
                 auto explicitLink = [](const Fact* effect, const Fact* cause) {
                     return !cause->id.empty() && !cause->evidence.empty() &&
                         std::find(effect->parents.begin(), effect->parents.end(), cause->id) != effect->parents.end() &&
@@ -857,19 +967,20 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                 const bool sameFractureCount = first->source == f->source && first->evidence == f->evidence &&
                     contains(first->evidence, "骨折") && bones.size() <= 1 &&
                     !hasAny(first->evidence, {"，", ",", "。", "；", ";", "另", "分别"}) &&
-                    ((first->field == "fracture_site_count" &&
+                    (((first->field == "fracture_site_count" || first->field == "fractured_rib_count") &&
                       (f->field == "injury_type" || f->field == "clinical_finding")) ||
-                     (f->field == "fracture_site_count" &&
+                     ((f->field == "fracture_site_count" || f->field == "fractured_rib_count") &&
                       (first->field == "injury_type" || first->field == "clinical_finding"))) &&
-                    !matches(first->evidence, R"((?:共|累计|合计)?\s*[0-9一二两三四五六七八九十]+\s*处)", 1).empty();
+                    (first->field == "fractured_rib_count" || f->field == "fractured_rib_count" ||
+                     !matches(first->evidence, R"((?:共|累计|合计)?\s*[0-9一二两三四五六七八九十]+\s*处)", 1).empty());
                 const bool sameRegion = !region.empty() && !first->injuryEntity.empty() && !f->injuryEntity.empty() &&
                     !first->event.empty() && first->event.front() != 'U' && first->event == f->event &&
                     !side(first).empty() && side(first) == side(f) && contains(first->evidence, region) && contains(f->evidence, region);
                 if (!first->injuryEntity.empty() && !f->injuryEntity.empty() &&
-                    first->injuryEntity != f->injuryEntity && !sameRegion && !causalLink)
+                    first->injuryEntity != f->injuryEntity && !sameRegion && !causalLink && !explicitCoordination)
                     return false;
                 // Event membership alone cannot connect two injury findings.
-                if (first != f && !sameEntity && !sameRegion && !sameFractureCount && !causalLink &&
+                if (first != f && !sameEntity && !sameRegion && !sameFractureCount && !causalLink && !explicitCoordination &&
                     !eventFact(first) && !eventFact(f))
                     return false;
                 if (linkedInjury && first != f && !sameEntity && !causalLink && !eventFact(first) && !eventFact(f) &&
@@ -932,13 +1043,16 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     Check result;
     const bool complete = std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; });
     if (!all) {
+        std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
         for (const auto& child : children)
             if (child.met == true) {
-                auto paths = proofPaths(child);
-                result.paths.insert(result.paths.end(), paths.begin(), paths.end());
-                if (result.paths.size() >= 256) {
-                    result.paths.resize(256);
-                    break;
+                for (auto& path : proofPaths(child)) {
+                    std::vector<std::string> ids;
+                    for (const auto* fact : path.facts)
+                        ids.push_back(fact->id);
+                    std::sort(ids.begin(), ids.end());
+                    if (seen.emplace(std::move(ids), path.leaves).second)
+                        result.paths.push_back(std::move(path));
                 }
             }
         if (!result.paths.empty()) {
@@ -961,15 +1075,34 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     }
     std::vector<ProofPath> paths(1);
     std::map<const Fact*, bool> multipleInjuries;
+    std::map<const Fact*, std::map<const Fact*, bool>> originPairs;
+    const bool sharedFact = node.value("allowSharedFact", false);
+    const bool linkedInjury = requiresInjuryLink(node);
+    auto compatible = [&](const Fact* anchor, const Fact* fact) {
+        if (anchor == fact) return true;
+        auto [entry, inserted] = originPairs[anchor].try_emplace(fact, false);
+        if (inserted)
+            entry->second = sameOrigin({Check{true, {anchor}, {}, {}}, Check{true, {fact}, {}, {}}},
+                                       sharedFact, linkedInjury, relationText);
+        return entry->second;
+    };
     auto isMultiple = [&](const Fact* fact) {
         auto [entry, inserted] = multipleInjuries.emplace(fact, false);
         if (inserted) entry->second = multipleUnboundInjuries(fact->evidence);
         return entry->second;
     };
-    for (const auto& child : children) {
+    std::vector<const Check*> orderedChildren;
+    orderedChildren.reserve(children.size());
+    for (const auto& child : children)
+        orderedChildren.push_back(&child);
+    std::stable_sort(orderedChildren.begin(), orderedChildren.end(), [](const Check* left, const Check* right) {
+        const auto count = [](const Check* check) { return check->paths.empty() ? check->proof.size() : check->paths.size(); };
+        return count(left) < count(right);
+    });
+    for (const auto* child : orderedChildren) {
         std::vector<ProofPath> next;
         std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
-        const auto alternatives = proofPaths(child);
+        const auto alternatives = proofPaths(*child);
         for (const auto& prefix : paths) {
             for (const auto& alternative : alternatives) {
                 if (alternative.facts.empty())
@@ -986,12 +1119,16 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                 if (ambiguousReuse)
                     continue;
                 path.leaves.insert(path.leaves.end(), alternative.leaves.begin(), alternative.leaves.end());
-                std::vector<Check> facts;
-                for (const auto* fact : path.facts)
-                    facts.push_back(Check{true, {fact}});
-                if (facts.size() > 1 && !sameOrigin(facts, node.value("allowSharedFact", false),
-                                                    requiresInjuryLink(node), relationText))
-                    continue;
+                std::sort(path.leaves.begin(), path.leaves.end());
+                if (path.facts.size() > 1) {
+                    // sameOrigin uses the first non-event fact as its anchor.
+                    // Reuse that exact pairwise check across alternative paths.
+                    const auto anchor = std::find_if(path.facts.begin(), path.facts.end(),
+                        [](const Fact* fact) { return !eventFact(fact); });
+                    const auto* first = anchor == path.facts.end() ? path.facts.front() : *anchor;
+                    if (std::any_of(path.facts.begin(), path.facts.end(),
+                                    [&](const Fact* fact) { return !compatible(first, fact); })) continue;
+                }
                 std::vector<std::string> ids;
                 for (const auto* fact : path.facts)
                     ids.push_back(fact->id);
@@ -999,13 +1136,7 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                 if (!seen.emplace(std::move(ids), path.leaves).second)
                     continue;
                 next.push_back(std::move(path));
-                // Bound combinatorial growth. Discarded paths can cause a
-                // review, but can never create an unsupported proof.
-                if (next.size() >= 256)
-                    break;
             }
-            if (next.size() >= 256)
-                break;
         }
         paths = std::move(next);
         if (paths.empty())
@@ -1365,12 +1496,30 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
 bool semanticRelationSupported(const Json& node, const Json& check, const std::string& quote,
                                const std::string& clinicalContext) {
     const auto relation = check.value("relation", std::string{});
-    if (check.value("rationale", std::string{}).empty())
+    const auto rationale = normalize(check.value("rationale", std::string{}));
+    if (rationale.empty())
         return false;
     const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
+    // A positive verdict cannot use a rationale that explicitly denies or
+    // leaves unconfirmed the very condition it claims to satisfy.
+    if (!hasAny(text, {"无功能障碍", "无活动受限", "未见", "不伴", "无明显"})) {
+        const int size = length16(text);
+        for (const auto& part : matches(rationale, R"([^，,。；;但\n]+)")) {
+            for (const char* prefix : {"非", "不属于", "不符合", "不支持", "不提示", "不等同于",
+                                       "不能", "无法确认", "未证实", "未见", "需确认是否"}) {
+                const auto at = part.group[0].find(prefix);
+                if (at == std::string::npos) continue;
+                const auto scope = part.group[0].substr(at + std::string(prefix).size());
+                for (int start = 0; start + 4 <= size; ++start)
+                    if (contains(scope, slice16(text, start, start + 4))) return false;
+            }
+        }
+    }
     // A performed procedure alone does not establish that this injury
     // required surgery. Locate the indication in the source.
     if (!surgeryNecessitySupported(node.value("conditionText", text), quote))
+        return false;
+    if (!surgicalInjurySupported(text, quote))
         return false;
     if (requiresInjuryLink(node) || relation == "causal") {
         // A causal word elsewhere in the passage cannot establish the
@@ -1408,7 +1557,12 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
     };
     if (matchingGroup(anatomicalGroups()) && matchingGroup(injuryTypeGroups()))
         return true;
-    return false;
+    // A direct proposal may describe a clinical sign in different words.
+    // Accept the same semantic proposal as a synonym when the rationale
+    // explicitly explains the correspondence. The caller still checks the
+    // source, site, qualifiers and causal scope.
+    return hasAny(rationale, {"属于", "符合", "对应", "等同", "表现为", "提示", "相当于"}) &&
+           semanticSite(text, quote);
 }
 
 // A model can locate an omitted measurement. Only an exact, single reading
@@ -1515,6 +1669,16 @@ bool possibleLogic(const Json& node, const Context& ctx, const std::vector<Match
     });
 }
 } // namespace
+
+bool clauseEvidenceSiteCompatible(const std::string& clause, const std::string& quote) {
+    if (clause.empty() || quote.empty()) return false;
+    // A full opaque clause may contain alternatives for different injuries.
+    // Apply the same site checks used for ordinary model evidence to each
+    // alternative, without treating compatibility as proof of the clause.
+    for (const auto& part : matches(clause, R"([^；;。或]+)"))
+        if (semanticSite(part.group[0], quote)) return true;
+    return false;
+}
 
 bool literalAliasComplete(const Json& node, const std::string& alias) {
     const auto condition = node.value("conditionText", node.value("sourceText", std::string{}));
@@ -1809,7 +1973,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     return result;
 }
 
-Json exclusionScope(const Json& candidates, const Json& checks) {
+Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* evidence) {
     Json scoped = Json::array();
     if (!checks.is_array() || checks.empty())
         return scoped;
@@ -1825,18 +1989,26 @@ Json exclusionScope(const Json& candidates, const Json& checks) {
         return node.value("locked", false) && node.value("state", "") == "satisfied" &&
                node.contains("factIds") && !node.at("factIds").empty();
     };
+    std::function<bool(const Json&)> supported = [&](const Json& node) {
+        if (node.contains("children"))
+            return std::any_of(node.at("children").begin(), node.at("children").end(), supported);
+        if (!node.value("locked", false) || node.value("state", "") != "satisfied" ||
+            !node.contains("factIds") || node.at("factIds").empty()) return false;
+        if (!evidence) return true;
+        return std::any_of(node.at("factIds").begin(), node.at("factIds").end(), [&](const Json& id) {
+            return std::any_of(evidence->facts.begin(), evidence->facts.end(), [&](const Fact& fact) {
+                return fact.id == id && medicalFact(fact);
+            });
+        });
+    };
     for (size_t i = 0; i < candidates.size(); ++i) {
         const auto& logic = candidates[i].at("logic");
-        if (proven(logic))
+        // Age and event dates can satisfy many unrelated clauses. They do not
+        // establish an injury that must be excluded from the negative result.
+        if (proven(logic) && supported(logic))
             return scoped;
         // A partially supported alternative remains relevant even if the model
         // omitted it from its proposed exclusions.
-        std::function<bool(const Json&)> supported = [&](const Json& node) {
-            if (node.contains("children"))
-                return std::any_of(node.at("children").begin(), node.at("children").end(), supported);
-            return node.value("locked", false) && node.value("state", "") == "satisfied" &&
-                   node.contains("factIds") && !node.at("factIds").empty();
-        };
         if (supported(logic))
             selected.insert(i);
         std::function<void(const Json&)> index = [&](const Json& node) {
@@ -1862,7 +2034,7 @@ Json exclusionScope(const Json& candidates, const Json& checks) {
 }
 
 bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks, const Evidence* evidence,
-                       bool globalCoverage, Json* validation) {
+                       bool globalCoverage, Json* validation, Strings* proofQuotes) {
     Json leafFailures = Json::array();
     auto fail = [&](const char* reason, const std::string& clause = {}) {
         if (validation) {
@@ -1893,28 +2065,34 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
             group.push_back(check);
     }
     std::vector<const Fact*> negativeFacts;
+    Strings quotes;
     auto recordFacts = [&](const Json& ids) {
         if (evidence)
             for (const auto& id : ids)
                 for (const auto& fact : evidence->facts)
-                    if (fact.id == id)
+                    if (fact.id == id) {
                         negativeFacts.push_back(&fact);
+                        appendUnique(quotes, fact.evidence);
+                    }
     };
     std::function<bool(const Json&)> excluded = [&](const Json& node) {
         const auto op = node.at("op").get<std::string>();
         if (op == "all" || op == "any") {
             const auto& children = node.at("children");
             const auto start = negativeFacts.size();
+            const auto quoteStart = quotes.size();
             if (op == "all") {
                 for (const auto& child : children) {
                     if (excluded(child)) return true;
                     negativeFacts.resize(start);
+                    quotes.resize(quoteStart);
                 }
                 return false;
             }
             for (const auto& child : children)
                 if (!excluded(child)) {
                     negativeFacts.resize(start);
+                    quotes.resize(quoteStart);
                     return false;
                 }
             return !children.empty();
@@ -1930,18 +2108,21 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         if (found == verdicts.end())
             return failLeaf(node, "exclusion_check_missing");
         auto checkEvidence = [&](const Json& check) {
-            if (check.value("status", "") != "contradicted" || check.value("relation", "") != "contradiction" ||
+            const auto conditionText = node.value("text", std::string{});
+            const auto quote = normalize(check.value("quote", std::string{}));
+            const auto negatives = matches(quote, R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名))[^,。！？;、\n]{1,80})");
+            // A directly quoted negative finding can be labeled direct by
+            // the model. Its polarity is established from the source below.
+            // A condition that itself requires absence cannot use this path.
+            const bool directNegative = check.value("relation", "") == "direct" &&
+                check.value("status", "") == "satisfied" && !negatives.empty() &&
+                !hasAny(conditionText, {"无", "未见", "未发现", "未出现", "未发生", "没有", "不伴", "不合并"});
+            if ((!directNegative && (check.value("status", "") != "contradicted" ||
+                                    check.value("relation", "") != "contradiction")) ||
                 check.value("rationale", std::string{}).empty())
                 return failLeaf(node, "contradiction_not_confirmed");
             if (node.value("locked", false) && node.value("state", "") != "contradicted")
                 return failLeaf(node, "objective_condition_not_contradicted");
-            const auto quote = normalize(check.value("quote", std::string{}));
-            const auto conditionText = node.value("text", std::string{});
-            const auto negatives = matches(quote, R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名))[^,。！？;、\n]{1,80})");
-            if (std::none_of(negatives.begin(), negatives.end(), [&](const Match& part) {
-                    return semanticSite(conditionText, part.group[0]);
-                }))
-                return failLeaf(node, "negative_site_or_type_unconfirmed");
             const auto passage = check.value("passageId", std::string{});
             const bool grounded = !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
                 if (p.id() != passage || !material.inScope(p))
@@ -1951,6 +2132,30 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                     return false;
                 const auto start = length16(p.text.substr(0, at));
                 const auto context = quotedClause(p.text, {{quote}, start, start + length16(quote)}).group[0];
+                bool siteSupported = false;
+                for (const auto& part : negatives) {
+                    if (semanticSite(conditionText, part.group[0])) { siteSupported = true; break; }
+                    const auto pos = context.find(part.group[0]);
+                    if (pos == std::string::npos) continue;
+                    const auto prefix = context.substr(0, pos);
+                    // A site can immediately precede the negative statement
+                    // ("右膝关节未见骨折"). Never borrow a site from an earlier
+                    // injury or another clause.
+                    for (const auto& group : anatomicalGroups())
+                        for (const auto& site : group) {
+                            if (site.empty() || prefix.size() < site.size() ||
+                                prefix.compare(prefix.size() - site.size(), site.size(), site) != 0) continue;
+                            auto scoped = site;
+                            const auto before = prefix.substr(0, prefix.size() - site.size());
+                            for (const std::string side : {"双侧", "两侧", "左侧", "右侧", "左", "右"})
+                                if (before.size() >= side.size() && before.compare(before.size() - side.size(), side.size(), side) == 0) {
+                                    scoped = side + scoped;
+                                    break;
+                                }
+                            siteSupported |= semanticSite(conditionText, scoped + part.group[0]);
+                        }
+                }
+                if (!siteSupported) return false;
                 // A cropped quote such as 排除骨折 inside 不能排除骨折 is
                 // uncertainty, even though the shorter quote exists verbatim.
                 return !hasAny(context, {"不能排除", "不排除", "未排除", "无法排除", "难以排除", "不除外", "不能除外",
@@ -1965,6 +2170,7 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                             return ref.value("passageId", std::string{}) == passage;
                         }))
                         negativeFacts.push_back(&fact);
+            if (grounded) appendUnique(quotes, check.value("quote", std::string{}));
             return grounded || failLeaf(node, "negative_quote_or_context_unconfirmed");
         };
         const auto failuresBefore = leafFailures.size();
@@ -2027,6 +2233,7 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
             }
         }
     }
+    if (proofQuotes) *proofQuotes = std::move(quotes);
     return true;
 }
 

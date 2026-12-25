@@ -133,6 +133,7 @@ void resolveSourceReferences(Evidence& evidence, const std::vector<Source>& sour
 std::optional<Evidence> filterQuotedEvidence(const Evidence& extracted, const std::vector<Source>& sources);
 void mergeClinicalFindings(Evidence& evidence);
 const std::vector<Strings>& injuryTypeGroups();
+Strings coordinatedFractureFindings(const std::string& text);
 void linkSourceEvents(Evidence& evidence, const Material& material, const Source& source);
 struct WoundReading {
     int position, start;
@@ -183,10 +184,13 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven = false);
 bool confirmExclusions(const Material& material, const Json& candidates, const Json& checks, const Evidence* evidence,
-                       bool globalCoverage = false, Json* validation = nullptr);
+                       bool globalCoverage = false, Json* validation = nullptr, Strings* proofQuotes = nullptr);
 bool gradeSelectionConsistent(const Strings& order, const std::string& selected, const Strings& validated);
+bool clauseEvidenceSiteCompatible(const std::string& clause, const std::string& quote);
+bool medicalPendingSupport(const Json& candidate, const Json& validation, const Json& checks,
+                           const Material& material, const Evidence& evidence);
 bool unresolvedGradeProposal(const Json& validation, bool emptyPrimary);
-Json exclusionScope(const Json& candidates, const Json& checks);
+Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* evidence = nullptr);
 
 struct Config {
     std::string host, upstream, textModel, visionModel;

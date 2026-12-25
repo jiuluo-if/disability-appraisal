@@ -6,6 +6,200 @@
 int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
+        {
+            const auto& standard = catalog("injury");
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"右肩胛骨骨折", false}, {"肩胛骨骨皮质见砍痕", true}}) {
+                Material material(std::vector<Source>{{"description", normalize(text)}}, "");
+                Evidence evidence;
+                Json checks = Json::array({{{"conditionId", "5.12.5.a:0"}, {"quote", text},
+                    {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                    {"relation", "synonym"}, {"status", "satisfied"}, {"rationale", "核对骨皮质损伤性质"}}});
+                if ((confirmModelClause(standard, material, evidence, "5.12.5.a", checks, true).status == "preliminary") != expected) {
+                    std::cerr << "A fracture cannot establish a cortical cut mark\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"肝破裂行肝修补术。", true},
+                     {"肝破裂保守治疗，胰腺行手术治疗。", false},
+                     {"肝破裂，胰腺手术治疗。", false}}) {
+                std::vector<Source> sources{{"description", normalize(text)}};
+                Material material(sources, "");
+                auto evidence = verify(material, sources, Json::array(), true, &standard);
+                if ((checkClause(standard, "5.7.2.c", material, evidence) == true) != expected) {
+                    std::cerr << "Organ rupture and surgery must have a shared medical scope\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            auto standard = catalog("injury");
+            for (auto& clause : standard.document["clauses"])
+                if (clause.at("id") == "5.3.4.b")
+                    clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                        {"op", "condition"}, {"sourceText", "神经系统症状和体征"},
+                        {"conditionText", "神经系统症状和体征"},
+                        {"factMatch", {{"field", "clinical_finding"},
+                                       {"values", Json::array({"神经系统症状和体征"})}}}}}};
+            Material material(std::vector<Source>{{"description", normalize("巴宾斯基征阳性。")}}, "");
+            for (const char* relation : {"direct", "synonym"}) {
+                Evidence evidence;
+                Json checks = Json::array({{{"conditionId", "5.3.4.b:0"}, {"quote", "巴宾斯基征阳性"},
+                    {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                    {"relation", relation}, {"status", "satisfied"}, {"rationale", "巴宾斯基征阳性属于神经系统体征"}}});
+                if (confirmModelClause(standard, material, evidence, "5.3.4.b", checks, true).status != "preliminary") {
+                    std::cerr << "Equivalent clinical support must not depend on direct versus synonym wording\n";
+                    return 1;
+                }
+                for (const char* rationale : {"不能据此提示神经系统体征", "无法确认该患者存在神经系统体征",
+                                               "不符合该患者存在神经系统体征的条件"}) {
+                    checks[0]["rationale"] = rationale;
+                    Evidence denied;
+                    if (confirmModelClause(standard, material, denied, "5.3.4.b", checks, true).status == "preliminary") {
+                        std::cerr << "A negative rationale cannot establish a positive clinical condition\n";
+                        return 1;
+                    }
+                }
+            }
+            Material unrelated(std::vector<Source>{{"description", normalize("右肋骨骨折。")}}, "");
+            Evidence evidence;
+            Json unrelatedCheck = Json::array({{{"conditionId", "5.3.4.b:0"}, {"quote", "右肋骨骨折"},
+                {"passageId", unrelated.passages.front().id()}, {"factIds", Json::array()},
+                {"relation", "direct"}, {"status", "satisfied"}, {"rationale", "原文明确记载"}}});
+            if (confirmModelClause(standard, unrelated, evidence, "5.3.4.b", unrelatedCheck, true).status == "preliminary") {
+                std::cerr << "An unrelated injury must not establish a neurological finding\n";
+                return 1;
+            }
+        }
+        {
+            Material material(std::vector<Source>{{"description", normalize("受伤时年龄30岁。右股骨骨折。")}}, "");
+            Evidence evidence;
+            Fact age{}; age.id = "age"; age.field = "age_at_injury_years"; age.eligible = true;
+            Fact injury{}; injury.id = "injury"; injury.field = "injury_type"; injury.eligible = true;
+            evidence.facts = {age, injury};
+            Json candidate = {{"text", "股骨骨折"}, {"logic", {{"op", "all"}, {"children", Json::array({
+                Json{{"conditionId", "C:0"}, {"factIds", Json::array({"age"})}},
+                Json{{"conditionId", "C:1"}, {"factIds", Json::array({"injury"})}}
+            })}}}};
+            const Json ageOnly = Json::array({{{"conditionId", "C:0"}, {"reason", "objective_satisfied"}},
+                {{"conditionId", "C:1"}, {"reason", "semantic_unresolved"}}});
+            const Json injurySupport = Json::array({{{"conditionId", "C:1"}, {"reason", "objective_satisfied"}}});
+            const Json ungrounded = Json::array({{{"conditionId", "C:1"}, {"reason", "measurement_not_verified"}}});
+            Json checks = Json::array({{{"conditionId", "C:1"}, {"relation", "direct"},
+                {"quote", "右股骨骨折"}, {"passageId", material.passages.back().id()}}});
+            if (medicalPendingSupport(candidate, ageOnly, Json::array(), material, evidence) ||
+                !medicalPendingSupport(candidate, injurySupport, Json::array(), material, evidence) ||
+                !medicalPendingSupport(candidate, ungrounded, checks, material, evidence)) {
+                std::cerr << "Pending grades require medical support rather than demographic conditions alone\n";
+                return 1;
+            }
+            checks[0]["quote"] = "不存在的原文";
+            if (medicalPendingSupport(candidate, ungrounded, checks, material, evidence)) {
+                std::cerr << "Ungrounded pending evidence must not block grading\n";
+                return 1;
+            }
+            Material negative(std::vector<Source>{{"description", normalize("未见右股骨骨折。")}}, "");
+            checks[0]["quote"] = "右股骨骨折";
+            checks[0]["passageId"] = negative.passages.front().id();
+            if (medicalPendingSupport(candidate, ungrounded, checks, negative, Evidence{})) {
+                std::cerr << "A cropped negative finding cannot support a pending positive grade\n";
+                return 1;
+            }
+        }
+        if (clauseEvidenceSiteCompatible("肾损伤致肾性高血压。", "右股骨粉碎性骨折") ||
+            !clauseEvidenceSiteCompatible("肾损伤致肾性高血压。", "肾损伤致肾性高血压") ||
+            !clauseEvidenceSiteCompatible("肾损伤；股骨骨折。", "右股骨粉碎性骨折")) {
+            std::cerr << "Opaque candidate support must match a relevant injury site\n";
+            return 1;
+        }
+        {
+            auto standard = catalog("injury");
+            Json alternatives = Json::array();
+            Evidence evidence;
+            std::string sourceText;
+            for (int i = 0; i < 257; ++i) {
+                const auto value = "路径证据" + std::to_string(i);
+                alternatives.push_back({{"op", "condition"}, {"sourceText", value}, {"conditionText", value},
+                    {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({value})}}}});
+                Fact fact{};
+                fact.id = "path-" + std::to_string(i);
+                fact.field = "clinical_finding";
+                fact.evidence = value;
+                fact.value = value;
+                fact.source = "description";
+                fact.event = "E1";
+                fact.certainty = "reported";
+                fact.eligible = true;
+                fact.injuryEntity = i == 256 ? "target-injury" : "other-injury-" + std::to_string(i);
+                evidence.facts.push_back(std::move(fact));
+                sourceText += value + "。";
+            }
+            Fact required{};
+            required.id = "required";
+            required.field = "clinical_finding";
+            required.evidence = "必要证据";
+            required.value = "必要证据";
+            required.source = "description";
+            required.event = "E1";
+            required.certainty = "reported";
+            required.eligible = true;
+            required.injuryEntity = "target-injury";
+            evidence.facts.push_back(std::move(required));
+            sourceText += "必要证据。";
+            for (auto& clause : standard.document["clauses"])
+                if (clause.at("id") == "5.1.4.a")
+                    clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                        {"op", "all"}, {"children", Json::array({
+                            Json{{"op", "any"}, {"children", alternatives}},
+                            Json{{"op", "condition"}, {"sourceText", "必要证据"}, {"conditionText", "必要证据"},
+                                 {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({"必要证据"})}}}}
+                        })}}}};
+            Material material(std::vector<Source>{{"description", normalize(sourceText)}}, "");
+            if (checkClause(standard, "5.1.4.a", material, evidence) != true) {
+                std::cerr << "A coherent proof beyond the previous 256-path limit must remain discoverable\n";
+                return 1;
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"检查示鼻骨及左侧上颌骨额突骨折", true},
+                     {"检查未见鼻骨及左侧上颌骨额突骨折", false},
+                     {"检查示鼻骨及左侧上颌骨额突疑似骨折", false}}) {
+                std::vector<Source> sources{{"description", normalize(text)}};
+                Material material(sources, "");
+                auto evidence = verify(material, sources, Json::array(), true, &standard);
+                if ((checkClause(standard, "5.2.4.o", material, evidence) == true) != expected) {
+                    std::cerr << "Coordinated fracture sites must preserve the shared diagnosis: " << text << "\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            auto standard = catalog("injury");
+            for (auto& clause : standard.document["clauses"])
+                if (clause.at("id") == "5.3.4.b")
+                    clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                        {"op", "condition"}, {"sourceText", "神经系统症状和体征"},
+                        {"conditionText", "神经系统症状和体征"},
+                        {"factMatch", {{"field", "clinical_finding"},
+                                       {"values", Json::array({"神经系统症状和体征"})}}}}}};
+            const std::string quote = "左侧第6-12肋骨骨折";
+            Material material(std::vector<Source>{{"description", normalize(quote)}}, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"status", "satisfied"}, {"quote", quote},
+                {"conditionId", "5.3.4.b:0"}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "肋骨骨折为胸部损伤，非神经系统损伤。"},
+                {"relation", "subtype"}}});
+            if (confirmModelClause(standard, material, evidence, "5.3.4.b", checks, true).status == "preliminary") {
+                std::cerr << "A rationale explicitly denying the required medical system cannot support it\n";
+                return 1;
+            }
+        }
         const Json pending = Json::array({{{"reason", "semantic_unresolved"}}});
         const Json contradicted = Json::array({{{"reason", "objective_contradicted"}}});
         const Json invalidCitation = Json::array({{{"reason", "citation_outside_input"}}});
@@ -99,7 +293,7 @@ int main(int argc, char** argv) {
         Json exclusionReplay = nullptr;
         if (request.contains("exclusionChecks")) {
             const auto& checks = request.at("exclusionChecks");
-            const auto scope = exclusionScope(replayCandidates, checks);
+            const auto scope = exclusionScope(replayCandidates, checks, &evidence);
             Json validation = Json::array();
             const bool accepted = confirmExclusions(material, scope, checks, &evidence, true, &validation);
             exclusionReplay = {{"accepted", accepted}, {"scopeCount", scope.size()}, {"validation", validation}};
@@ -117,7 +311,7 @@ int main(int argc, char** argv) {
                 auto result = confirmModelClause(standard, material, trial,
                     proposal.at("clauseId").get<std::string>(), checks, true);
                 replay.push_back({{"clauseId", proposal.at("clauseId")}, {"status", result.status},
-                                  {"grade", result.grade}, {"validation", result.diagnostics}});
+                                  {"grade", result.grade}, {"references", result.refs}, {"validation", result.diagnostics}});
             }
         }
         auto ids = request.at("clauses").get<Strings>();
@@ -690,6 +884,28 @@ int main(int argc, char** argv) {
         }
     }
     {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, ribs, enough] : std::vector<std::tuple<std::string, int, bool>>{
+                 {"左第3、4肋骨骨折", 2, true}, {"左第3肋骨骨折", 1, false}}) {
+            std::vector<Source> sources{{"description", normalize(quote)}};
+            Material material(sources, "");
+            Evidence evidence;
+            Fact injury{};
+            injury.id = "F1"; injury.field = "injury_type"; injury.value = "rib_fracture";
+            injury.evidence = quote; injury.source = "description"; injury.event = "E1";
+            injury.certainty = "reported"; injury.eligible = true;
+            Fact count = injury;
+            count.id = "F2"; count.field = "fractured_rib_count"; count.value = ribs;
+            count.number = ribs; count.unit = "根";
+            evidence.facts = {injury, count};
+            const auto result = checkClause(standard, "5.6.4.b", material, evidence);
+            if ((result == true) != enough || (!enough && result == false)) {
+                std::cerr << "Distinct ribs give a lower bound on fracture sites\n";
+                ++failures;
+            }
+        }
+    }
+    {
         const auto& standard = catalog("disability");
         std::vector<Source> sources{{"description", normalize("本次双下肢长度相差8cm。")}};
         Material material(sources, "");
@@ -1158,6 +1374,24 @@ int main(int argc, char** argv) {
             std::cerr << "A proven candidate must block a negative conclusion\n";
             ++failures;
         }
+        Evidence evidence;
+        Fact age{}; age.id = "F1"; age.field = "age_at_injury_years"; age.eligible = true;
+        Fact injury{}; injury.id = "F2"; injury.field = "injury_type"; injury.eligible = true;
+        evidence.facts = {age, injury};
+        candidates[1]["logic"] = {{"op", "all"}, {"children", Json::array({
+            Json{{"conditionId", "B:0"}, {"locked", true}, {"state", "satisfied"}, {"factIds", Json::array({"F1"})}},
+            Json{{"conditionId", "B:1"}, {"locked", false}, {"state", "semantic_pending"}}
+        })}};
+        auto ageScoped = exclusionScope(candidates, checks, &evidence);
+        if (ageScoped.size() != 1 || ageScoped[0].at("clauseId") != "A") {
+            std::cerr << "Age alone must not bring an unrelated clause into exclusion scope\n";
+            ++failures;
+        }
+        candidates[1]["logic"]["children"][0]["factIds"] = Json::array({"F2"});
+        if (exclusionScope(candidates, checks, &evidence).size() != 2) {
+            std::cerr << "A partially supported injury must remain in exclusion scope\n";
+            ++failures;
+        }
     }
     {
         std::vector<Source> sources{{"description", normalize("本次右膝活动正常。")}};
@@ -1177,12 +1411,54 @@ int main(int argc, char** argv) {
         }
     }
     {
+        Material material(std::vector<Source>{{"description", normalize("右膝关节未见骨折。")}}, "");
+        Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
+            {"op", "condition"}, {"conditionId", "E:0"}, {"text", "右膝关节骨折"}, {"locked", false}
+        }}}});
+        Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "satisfied"}, {"relation", "direct"},
+            {"quote", "未见骨折"}, {"passageId", material.passages.front().id()}, {"rationale", "直接记载未见骨折"}}});
+        Strings quotes;
+        if (!confirmExclusions(material, candidates, checks, nullptr, false, nullptr, &quotes) ||
+            quotes != Strings{"未见骨折"}) {
+            std::cerr << "A direct negative quote must retain its local anatomical scope\n";
+            ++failures;
+        }
+        candidates[0]["logic"]["text"] = "右膝关节无骨折";
+        if (confirmExclusions(material, candidates, checks, nullptr)) {
+            std::cerr << "A negative finding cannot exclude a condition requiring absence\n";
+            ++failures;
+        }
+    }
+    {
+        Material material(std::vector<Source>{{"description", normalize("右膝活动正常。左膝活动正常。")}}, "");
+        Evidence evidence;
+        Fact first{}, second{};
+        first.id = "F1"; first.evidence = "右膝活动正常";
+        second.id = "F2"; second.evidence = "左膝活动正常";
+        evidence.facts = {first, second};
+        Json left = {{"op", "condition"}, {"locked", true}, {"state", "contradicted"}, {"factIds", Json::array({"F1"})}};
+        Json right = left;
+        right["factIds"] = Json::array({"F2"});
+        Json unknown = {{"op", "condition"}, {"locked", false}, {"state", "not_extracted"}};
+        Json logic = {{"op", "all"}, {"children", Json::array({
+            {{"op", "any"}, {"children", Json::array({left, unknown})}}, right})}};
+        Json candidates = Json::array({{{"reviewOnly", false}, {"logic", logic}}});
+        Strings quotes;
+        if (!confirmExclusions(material, candidates, Json::array(), &evidence, false, nullptr, &quotes) ||
+            quotes != Strings{"左膝活动正常"}) {
+            std::cerr << "Exclusion quotes must come from the successful proof branch\n";
+            ++failures;
+        }
+    }
+    {
         for (const auto& [text, quote, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
-                 {"不能排除右膝骨折。", "排除右膝骨折", false}, {"未见右膝骨折。", "未见右膝骨折", true}}) {
+                 {"不能排除右膝关节骨折。", "排除右膝关节骨折", false}, {"未见右膝关节骨折。", "未见右膝关节骨折", true},
+                 {"右膝关节未见骨折。", "未见骨折", true},
+                 {"右膝关节检查右踝关节未见骨折。", "未见骨折", false}}) {
             std::vector<Source> sources{{"description", normalize(text)}};
             Material material(sources, "");
             Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
-                {"op", "condition"}, {"conditionId", "E:0"}, {"text", "右膝骨折"}, {"locked", false}
+                {"op", "condition"}, {"conditionId", "E:0"}, {"text", "右膝关节骨折"}, {"locked", false}
             }}}});
             Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "contradicted"},
                 {"relation", "contradiction"}, {"rationale", "核对骨折"}, {"quote", quote},
