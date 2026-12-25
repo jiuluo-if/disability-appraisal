@@ -5800,11 +5800,12 @@
               "op": "condition",
               "sourceText": "两处以上骨折",
               "conditionText": "四肢长骨两处以上骨折",
-              "factMatch": {
-                "field": "clinical_finding",
-                "values": [
-                  "四肢长骨两处以上骨折"
-                ]
+              "predicate": {
+                "field": "fracture_site_count",
+                "operator": "gte",
+                "value": 2,
+                "unit": "处",
+                "scope": "limb_long_bone"
               }
             }
           ]

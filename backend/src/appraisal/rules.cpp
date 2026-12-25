@@ -552,6 +552,15 @@ bool measurementDescriptor(const std::string& field, const std::string& quote) {
 
 bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<Fact>& facts) {
     const auto field = predicate.at("field").get<std::string>();
+    if (fact.aggregateRegion == "limb_long_bone" && predicate.value("operator", "") != "gte")
+        return false;
+    if (predicate.contains("scope"))
+        return field == "fracture_site_count" && predicate.value("operator", "") == "gte" &&
+               fact.field == field && fact.unit == "处" && fact.number &&
+               fact.aggregateRegion == predicate.at("scope").get<std::string>() &&
+               (!fact.parents.empty() || (fact.certainty == "reported" &&
+                hasAny(fact.evidence, {"四肢长骨", "肢体长骨", "肱骨", "桡骨", "尺骨", "股骨", "胫骨", "腓骨"}) &&
+                contains(fact.evidence, "骨折")));
     // Distinct fractured ribs establish a lower bound on fracture sites.
     // One rib can have multiple fracture sites, so this is only useful for
     // satisfying a minimum, never for disproving it or asserting an exact count.
@@ -1591,6 +1600,13 @@ std::optional<double> quotedMeasurement(const Json& node, const std::string& quo
         return {};
     const auto& predicate = node.at("predicate");
     if (predicate.at("field") == "fracture_site_count" && predicate.at("unit") == "处") {
+        if (predicate.value("scope", std::string{}) == "limb_long_bone") {
+            const auto counts = matches(quote,
+                R"((?:四肢长骨|肢体长骨|肱骨|桡骨|尺骨|股骨|胫骨|腓骨)\s*(?:共|累计)?\s*([0-9]+|[一二两三四五六七八九十]+)\s*处(?:以上)?骨折)", 1);
+            if (counts.size() != 1 || passage.text.find(quote) == std::string::npos ||
+                hasAny(quote, {"未见", "疑似", "可能", "排除", "既往"})) return {};
+            return quantityValue(counts.front().group[1]);
+        }
         if (!contains(quote, "骨折") || hasAny(quote, {"约", "左右", "可能", "疑似", "未见", "不超过", "不足", "以上", "以下", "。", "；", ";"}))
             return {};
         const auto counts = matches(quote, R"((?:共计|合计|累计|总计|共)\s*([0-9一二两三四五六七八九十]+)\s*处)");

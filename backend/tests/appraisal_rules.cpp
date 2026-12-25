@@ -9,6 +9,22 @@ int main(int argc, char** argv) {
         {
             const auto& standard = catalog("injury");
             for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"右胫骨平台骨折，右腓骨上端骨折。", true},
+                     {"右胫骨平台骨折，复查右胫骨平台骨折。", false},
+                     {"右胫骨平台骨折，未见右腓骨上端骨折。", false},
+                     {"四肢长骨两处骨折。", true}}) {
+                std::vector<Source> sources{{"description", normalize(text)}};
+                Material material(sources, "");
+                auto evidence = verify(material, sources, Json::array(), true, &standard);
+                if ((checkClause(standard, "5.9.3.e", material, evidence) == true) != expected) {
+                    std::cerr << "Long-bone fracture counts must preserve distinct positive sites\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
                      {"右肩胛骨骨折", false}, {"肩胛骨骨皮质见砍痕", true}}) {
                 Material material(std::vector<Source>{{"description", normalize(text)}}, "");
                 Evidence evidence;

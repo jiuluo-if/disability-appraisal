@@ -344,7 +344,7 @@ void Observation::fractures(bool includeLimb) const {
             for (
                 const auto& m : matches(
                     p.text,
-                    R"((左侧?|右侧?)?(肱骨|桡骨|尺骨|股骨|胫骨|腓骨|四肢长骨)(近端|远端|上端|下端|上段|中段|下段|外科颈|颈|粗隆间|大粗隆|粗隆|骨干|茎突)?(?:新鲜|单纯性|闭合性|线性)?骨折)"))
+                    R"((左侧?|右侧?)?(肱骨|桡骨|尺骨|股骨|胫骨|腓骨|四肢长骨)(近端|远端|上端|下端|上段|中段|下段|外科颈|颈|粗隆间|大粗隆|粗隆|骨干|茎突|平台|髁上|关节内)?(?:新鲜|单纯性|闭合性|线性)?骨折)"))
                 emit("scoped_limb_bone_fracture", m, 1, "", m.group[1].substr(0, 3) + m.group[2] + m.group[3]);
         using Locations = std::map<std::string, std::set<std::string>>;
         std::map<std::string, Locations> spine;
@@ -1158,6 +1158,44 @@ void recordWoundTotals(Evidence& out, const Source& source) {
     }
 }
 
+void recordLongBoneFractureCounts(Evidence& out, const Material& material) {
+    // Distinct named long bones in one current statement provide a lower
+    // bound on fracture sites. Repeated descriptions of one bone count once.
+    const Strings bones = {"肱骨", "桡骨", "尺骨", "股骨", "胫骨", "腓骨"};
+    using Group = std::tuple<std::string, std::string, std::string>;
+    std::map<Group, std::map<std::string, std::string>> groups;
+    for (const auto& fact : out.facts) {
+        if (!fact.eligible || fact.field != "scoped_limb_bone_fracture" || !fact.number || *fact.number != 1)
+            continue;
+        for (const auto& bone : bones)
+            if (contains(fact.side, bone))
+                groups[{fact.source, fact.event, fact.evidence}].emplace(bone, fact.id);
+    }
+    for (const auto& [key, sites] : groups) {
+        if (sites.size() < 2) continue;
+        const auto& [source, event, quote] = key;
+        const auto passage = std::find_if(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+            return p.source == source && p.event == event && p.text == quote && material.inScope(p);
+        });
+        if (passage == material.passages.end()) continue;
+        auto& count = add(out, *passage, "fracture_site_count", sites.size(), quote, "derived", 0, sites.size(), "处");
+        count.aggregateRegion = "limb_long_bone";
+        for (const auto& [bone, id] : sites) count.parents.push_back(id);
+    }
+    for (const auto& p : material.passages) {
+        if (!material.inScope(p) || p.source != "description" || !p.current || p.priorHistoryStart >= 0 ||
+            historic(p.text) || negative(p.text) || uncertain(p.text) || otherSubject(p.text)) continue;
+        const auto counts = matches(p.text,
+            R"((?:四肢长骨|肢体长骨|肱骨|桡骨|尺骨|股骨|胫骨|腓骨)\s*(?:共|累计)?\s*([0-9]+|[一二两三四五六七八九十]+)\s*处(?:以上)?骨折)", 1);
+        for (const auto& match : counts) {
+            const int n = countToken(match.group[1]);
+            if (n < 1) continue;
+            auto& count = add(out, p, "fracture_site_count", n, match.group[0], "reported", match.start, n, "处");
+            count.aggregateRegion = "limb_long_bone";
+        }
+    }
+}
+
 struct DatedObservation {
     int start;
     std::time_t timestamp;
@@ -1475,6 +1513,8 @@ std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage
     auto& fact = add(evidence, passage, predicate.at("field").get<std::string>(), value, quote, "derived",
                      length16(passage.text.substr(0, pos)), value, predicate.at("unit").get<std::string>(),
                      {}, -1, FactOrigin::Model);
+    if (predicate.contains("scope") && predicate.at("scope").is_string())
+        fact.aggregateRegion = predicate.at("scope").get<std::string>();
     if (!entity.empty() && fact.injuryEntity.empty())
         fact.injuryEntity = entity;
     if (fact.id != parent)
@@ -1802,6 +1842,7 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
                 }
             }
     }
+    recordLongBoneFractureCounts(out, material);
     mergeClinicalFindings(out);
     finalizeEvidence(out);
     return out;
