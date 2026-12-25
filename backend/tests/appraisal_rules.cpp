@@ -801,6 +801,12 @@ int main(int argc, char** argv) {
         Fact adultMeasure = measure; adultMeasure.id = "F4"; adultMeasure.event = "E2";
         adultMeasure.number = 3.2; adultMeasure.evidence = "复测3.2cm";
         evidence.facts = {age, evidence.facts[1], adultAge, adultMeasure};
+        const auto firstPath = confirmModelClause(standard, material, evidence, "5.1.4.a", Json::array(), true);
+        if (firstPath.status != "preliminary" || firstPath.refs.empty() ||
+            firstPath.refs.front().at("conditions").front().at("factIds") != Json::array({"F2"})) {
+            std::cerr << "Independent measurements must remain separate proof alternatives\n";
+            ++failures;
+        }
         evidence.conflicts.push_back({{"factIds", Json::array({"F2", "disputed"})}});
         const auto alternative = confirmModelClause(standard, material, evidence, "5.1.4.a", Json::array(), true);
         if (alternative.status != "preliminary" || alternative.refs.empty() ||

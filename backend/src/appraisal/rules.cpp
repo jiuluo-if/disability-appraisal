@@ -2823,6 +2823,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         return decision;
     }
     auto disputedProof = [&](const std::vector<const Fact*>& facts) {
+        if (evidence.conflicts.empty()) return false;
         std::set<std::string> ids;
         for (const auto* fact : facts) ids.insert(fact->id);
         for (size_t previous = 0; previous != ids.size();) {
@@ -2836,8 +2837,9 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     if (id.is_string() && ids.count(id.get<std::string>())) return true;
         return false;
     };
-    // Keep the facts and leaves of a complete undisputed alternative together.
-    if (evidenceDriven && !evidence.conflicts.empty() && disputedProof(met.proof))
+    // Keep a complete alternative together even when several measurements
+    // independently satisfy a single leaf. Their thresholds may differ.
+    if (evidenceDriven)
         for (const auto& path : proofPaths(met))
             if (!disputedProof(path.facts)) {
                 met.proof = path.facts;
