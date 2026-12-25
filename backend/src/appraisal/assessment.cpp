@@ -786,11 +786,15 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 allowed.push_back(candidate.at("clauseId").get<std::string>());
             for (const auto& c : candidates)
                 appendUnique(grades, c.at("grade").get<std::string>());
-            Strings passages;
-            for (const auto& p : material.passages)
-                if (material.inScope(p) && p.source == "description")
-                    passages.push_back(p.text);
-            auto scoped = join(passages, "\n");
+            std::string scoped;
+            if (!evidenceDriven) {
+                Strings passages;
+                for (const auto& p : material.passages)
+                    if (material.inScope(p) && p.source == "description")
+                        passages.push_back(p.text);
+                scoped = join(passages, "\n");
+            }
+            const bool legacyLongSource = !evidenceDriven && length16(scoped) > 4000;
             std::set<std::string> relevantIds;
             std::function<void(const Json&)> collectIds = [&](const Json& node) {
                 if (node.contains("factIds"))
@@ -852,7 +856,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                         f.certainty == "excluded"))) &&
                     (evidenceDriven ? broadEvidence || relevantIds.count(f.id) || relevantFields.count(f.field) ||
                                           (!f.injuryEntity.empty() && relevantEntities.count(f.injuryEntity))
-                                    : length16(scoped) > 4000 || relevantIds.count(f.id)) &&
+                                    : legacyLongSource || relevantIds.count(f.id)) &&
                     (material.selectedEvent.empty() || f.event == material.selectedEvent)) {
                     OrderedJson item = {{"id", f.id}};
                     if (evidenceDriven)
