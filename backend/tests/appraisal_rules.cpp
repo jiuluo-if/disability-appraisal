@@ -1563,9 +1563,23 @@ int main(int argc, char** argv) {
         evidence.facts.front().value = "右股骨骨折";
         evidence.facts.front().certainty = "reported";
         Json checks = Json::array({{{"conditionId", "5.3.4.b:1"}, {"status", "satisfied"},
-            {"relation", "direct"}, {"quote", "右股骨骨折导致右膝关节功能障碍"},
+            {"relation", "causal"}, {"quote", "右股骨骨折导致右膝关节功能障碍"},
             {"passageId", material.passages.front().id()}, {"factIds", Json::array()}, {"rationale", "原文明示因果"}}});
-        if (confirmModelClause(standard, material, evidence, "5.3.4.b", checks, true).status != "preliminary") {
+        Evidence unlinked;
+        unlinked.facts.push_back(evidence.facts.front());
+        Fact effect = unlinked.facts.front();
+        effect.id = "F2"; effect.field = "clinical_finding"; effect.evidence = "右膝关节功能障碍";
+        effect.value = effect.evidence;
+        unlinked.facts.push_back(effect);
+        auto baseline = unlinked;
+        Json candidate = Json::array({{{"clauseId", "5.3.4.b"}, {"bindingPending", true}, {"logic", {
+            {"op", "all"}, {"children", Json::array({
+                {{"conditionId", "5.3.4.b:0"}, {"state", "satisfied"}},
+                {{"conditionId", "5.3.4.b:1"}, {"state", "satisfied"}}})}}}}});
+        const auto selected = selectUnresolvedChecks(candidate, "5.3.4.b", checks, material, unlinked);
+        if (confirmModelClause(standard, material, baseline, "5.3.4.b", Json::array(), true).status == "preliminary" ||
+            selected.size() != 1 ||
+            confirmModelClause(standard, material, unlinked, "5.3.4.b", selected, true).status != "preliminary") {
             std::cerr << "Explicit causal parent must bind the proof without an extracted injury ID\n";
             return 1;
         }

@@ -2461,9 +2461,12 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
                    node.value("state", "") != "contradicted")
             unresolved.insert(node.at("conditionId").get<std::string>());
     };
+    bool bindingPending = false;
     for (const auto& candidate : candidates)
-        if (candidate.at("clauseId") == id)
+        if (candidate.at("clauseId") == id) {
             collect(candidate.at("logic"));
+            bindingPending |= candidate.value("bindingPending", false);
+        }
     auto grounded = [&](const Json& check) {
         const auto passage = check.value("passageId", std::string{});
         const auto quote = normalize(check.value("quote", std::string{}));
@@ -2486,7 +2489,9 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             // enough for the validator to bind it to its unresolved sibling.
             const bool possibleRebinding = alternativeSources.count(key) &&
                 check.value("status", "") == "satisfied" && check.value("relation", "") == "direct" && grounded(check);
-            if (!unresolved.count(key) && !possibleRebinding)
+            const bool causalBinding = bindingPending && check.value("status", "") == "satisfied" &&
+                check.value("relation", "") == "causal" && grounded(check) && key.rfind(id + ":", 0) == 0;
+            if (!unresolved.count(key) && !possibleRebinding && !causalBinding)
                 continue;
             auto [it, inserted] = positions.emplace(key, result.size());
             if (inserted)
@@ -2748,6 +2753,18 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
             if (known.met == true) {
                 resolved = known;
+                // A verified leaf may still need a source-backed causal path
+                // to another verified leaf. Retain the original witnesses.
+                if (evidenceDriven && verdict->second.value("relation", "") == "causal" &&
+                    groundedQuote(verdict->second) &&
+                    semanticRelationSupported(node, verdict->second, normalize(quote), quote) &&
+                    semanticSite(node.value("conditionText", node.value("sourceText", std::string{})), quote)) {
+                    const auto linked = recordSemanticQuote(evidence, material, quote, passageId);
+                    const auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                        [&](const Fact& f) { return f.id == linked && f.eligible; });
+                    if (fact != evidence.facts.end() && !fact->parents.empty())
+                        resolved.proof.push_back(&*fact);
+                }
             } else if (evidenceDriven && !known.met && node.contains("predicate")) {
                 const auto passage = std::find_if(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
                     return p.id() == passageId && p.source == "description" && material.inScope(p);

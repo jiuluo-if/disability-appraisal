@@ -36,6 +36,7 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
                     "all要求全部成立，any要求任一成立。伤情由重到轻为重伤一级、重伤二级、轻伤一级、轻伤二级、轻微伤。"
                     "伤残一级最重，十级最轻。确认条例时status填grade。"
                     "state为satisfied或contradicted的条件已由程序核验，直接复用，checks无需重复。"
+                    "bindingPending为true时单项已满足，仍需核对损伤关联；仅在原文明示因果时以causal引用完整关联原文。"
                     "facts以passageIds定位原文，未列assertion表示reported，number和unit为实测值及单位。"
                     "retrievalInjuryId仅为检索线索，需依原文核实损伤关系。"
                     "条件中的factIds是可选见证，结合facts中的injuryId选择同一损伤的证据；仅标准允许时跨损伤累计。"
@@ -75,14 +76,14 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
                 "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。";
 }
 
-Json compactLogic(const Json& node, const std::string& clauseText) {
+Json compactLogic(const Json& node, const std::string& clauseText, bool bindingPending = false) {
     if (node.contains("children")) {
         const auto& original = node.at("children");
         const bool any = node.at("op") == "any";
         for (const auto& child : original)
             if (!any && !child.contains("children") && child.value("locked", false) &&
                 child.value("state", "") == "contradicted" && !child.at("factIds").empty())
-                return compactLogic(child, clauseText);
+                return compactLogic(child, clauseText, bindingPending);
         Json children = Json::array();
         for (const auto& child : original) {
             // An objectively false alternative needs no model work while
@@ -92,7 +93,7 @@ Json compactLogic(const Json& node, const std::string& clauseText) {
                     return other.value("state", "") != "contradicted" || !other.value("locked", false);
                 }))
                 continue;
-            children.push_back(compactLogic(child, clauseText));
+            children.push_back(compactLogic(child, clauseText, bindingPending));
         }
         return {{"op", node.at("op")}, {"children", children}};
     }
@@ -101,7 +102,7 @@ Json compactLogic(const Json& node, const std::string& clauseText) {
     Json result = Json::object();
     // Only unresolved leaves need a model response identifier. The validator
     // retains the complete tree and the proof identifiers for resolved leaves.
-    if (!resolved || node.at("state") == "contradicted")
+    if (!resolved || node.at("state") == "contradicted" || bindingPending)
         result["conditionId"] = node.at("conditionId");
     if (node.at("text") != clauseText)
         result["text"] = node.at("text");
@@ -121,7 +122,9 @@ Json compactLogic(const Json& node, const std::string& clauseText) {
 Json compactClause(const Json& candidate) {
     Json result = {{"clauseId", candidate.at("clauseId")}, {"grade", candidate.at("grade")},
                    {"text", candidate.at("text")},
-                   {"logic", compactLogic(candidate.at("logic"), candidate.at("text").get<std::string>())}};
+                   {"logic", compactLogic(candidate.at("logic"), candidate.at("text").get<std::string>(),
+                                          candidate.value("bindingPending", false))}};
+    if (candidate.value("bindingPending", false)) result["bindingPending"] = true;
     if (candidate.value("reviewOnly", false))
         result["reviewOnly"] = true;
     if (candidate.contains("retrievalInjuryId"))
@@ -465,6 +468,15 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (verified.status == "preliminary") {
                         if (objectiveIds.insert(candidate.at("clauseId").get<std::string>()).second)
                             proposals.push_back({std::move(verified), std::move(trial), Json::array()});
+                        continue;
+                    }
+                    const auto trace = verified.diagnostics.value("conditionValidation", Json::array());
+                    if (std::any_of(trace.begin(), trace.end(), [](const Json& item) {
+                            return item.value("reason", std::string{}) == "condition_or_injury_binding_unresolved";
+                        })) {
+                        auto pendingBinding = candidate;
+                        pendingBinding["bindingPending"] = true;
+                        pending.push_back(std::move(pendingBinding));
                         continue;
                     }
                 }
