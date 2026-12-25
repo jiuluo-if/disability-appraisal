@@ -1547,7 +1547,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 std::any_of(candidateStates.begin(), candidateStates.end(), [&](const auto& entry) {
                     return entry.second.pending && !entry.second.reviewOnly && size_t(gradeRank(entry.second.grade)) < bestProposalRank;
                 });
-            const bool requiresExplicitComparison = !objectiveIds.empty() || additionalNeedsComparison || pendingMayChangeGrade;
+            const bool hasProofAlternatives = std::any_of(proposals.begin(), proposals.end(), [](const ValidatedProposal& p) {
+                return p.decision.refs.front().contains("proofAlternatives");
+            });
+            const bool requiresExplicitComparison = !objectiveIds.empty() || additionalNeedsComparison || pendingMayChangeGrade || hasProofAlternatives;
             for (const auto& id : objectiveIds) {
                 appendUnique(programConfirmedIds, id);
             }
@@ -1566,8 +1569,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     const auto clauseId = ref.at("id").get<std::string>();
                     appendUnique(ids, clauseId);
                     appendUnique(grades, proposal.decision.grade.get<std::string>());
+                    Json paths = Json::array({ref.at("conditions")});
+                    if (ref.contains("proofAlternatives"))
+                        for (const auto& path : ref.at("proofAlternatives")) paths.push_back(path);
+                    for (const auto& path : paths) {
                     OrderedJson conditions = OrderedJson::array();
-                    for (const auto& condition : ref.at("conditions")) {
+                    for (const auto& condition : path) {
                         Strings quotes;
                         OrderedJson measurements = OrderedJson::array();
                         const auto requirement = condition.value("verifiedRequirement", Json::object());
@@ -1631,6 +1638,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                            {"text", ref.at("text")}, {"proofAlternatives", OrderedJson::array()}});
                     if (proofSignatures[clauseId].insert(conditions.dump()).second)
                         choices[position->second]["proofAlternatives"].push_back(conditions);
+                    }
                 }
                 OrderedJson comparisonContext = {{"assessmentType", input.type}, {"choices", choices},
                                                  {"evidence", comparisonEvidence}};

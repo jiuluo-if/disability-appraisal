@@ -1204,7 +1204,7 @@ bool multipleUnboundInjuries(const std::string& quote) {
 }
 
 Check combineChecks(const Json& node, const std::vector<Check>& children, const std::string& relationText,
-                    bool firstProofOnly = false) {
+                    bool firstProofOnly = false, bool collectAlternatives = false) {
     const bool all = node.at("op") == "all";
     auto decisive = std::find_if(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
     if (decisive != children.end() && all)
@@ -1222,7 +1222,7 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                     std::sort(ids.begin(), ids.end());
                     if (seen.emplace(std::move(ids), path.leaves).second)
                         result.paths.push_back(std::move(path));
-                    if (firstProofOnly && !result.paths.empty()) {
+                    if (firstProofOnly && !collectAlternatives && !result.paths.empty()) {
                         result.met = true;
                         result.proof = result.paths.front().facts;
                         result.leaves = result.paths.front().leaves;
@@ -1314,13 +1314,19 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
         for (const auto* child : orderedChildren) alternatives.push_back(proofPaths(*child));
         using Signature = std::pair<std::vector<std::string>, std::vector<size_t>>;
         std::vector<std::set<Signature>> visited(alternatives.size());
+        std::set<Signature> completed;
         std::function<bool(size_t, const ProofPath&)> search = [&](size_t depth, const ProofPath& prefix) {
             if (depth == alternatives.size()) {
                 result.met = true;
-                result.proof = prefix.facts;
-                result.leaves = prefix.leaves;
-                result.paths = {prefix};
-                return true;
+                if (result.paths.empty()) {
+                    result.proof = prefix.facts;
+                    result.leaves = prefix.leaves;
+                }
+                std::vector<std::string> ids;
+                for (const auto* fact : prefix.facts) ids.push_back(fact->id);
+                std::sort(ids.begin(), ids.end());
+                if (completed.emplace(std::move(ids), prefix.leaves).second) result.paths.push_back(prefix);
+                return !collectAlternatives;
             }
             for (const auto& alternative : alternatives[depth]) {
                 auto path = extend(prefix, alternative);
@@ -2679,9 +2685,19 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             std::vector<Check> children;
             for (const auto& child : node.at("children"))
                 children.push_back(evaluateModel(child));
+            bool independentWitnesses = false;
+            if (&node == &root)
+                for (const auto& child : children) {
+                    std::set<std::string> injuries;
+                    for (const auto& path : proofPaths(child))
+                        for (const auto* fact : path.facts)
+                            if (!fact->injuryEntity.empty()) injuries.insert(fact->injuryEntity);
+                    independentWitnesses |= injuries.size() > 1;
+                }
             return combineChecks(node, children, &node == &root ? found->at("text").get<std::string>()
                                                                 : node.value("sourceText", std::string{}),
-                                 &node == &root && evidence.conflicts.empty());
+                                 &node == &root && evidence.conflicts.empty(),
+                                 &node == &root && (!alternativeVerdicts.empty() || independentWitnesses));
         }
         const size_t at = index++;
         auto known = tree(node, ctx);
@@ -3006,13 +3022,14 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
     // Alternatives are evaluated for diagnostics, but only the branch used
     // by the proof belongs in the reference passed to global comparison.
+    auto pathConditions = [&](const ProofPath& path) {
     Json selectedConditions = Json::array();
-    for (auto index : met.leaves) {
+    for (auto index : path.leaves) {
         if (index >= conditions.size())
             continue;
         auto detail = conditions.at(index);
         Check selected{true};
-        for (const auto* fact : met.proof)
+        for (const auto* fact : path.facts)
             if (std::find(detail.at("factIds").begin(), detail.at("factIds").end(), Json(fact->id)) !=
                 detail.at("factIds").end())
                 selected.proof.push_back(fact);
@@ -3039,7 +3056,18 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
         selectedConditions.push_back(std::move(detail));
     }
-    conditions = std::move(selectedConditions);
+    return selectedConditions;
+    };
+    conditions = pathConditions({met.proof, met.leaves});
+    Json otherProofs = Json::array();
+    if (met.paths.size() > 1) {
+        std::set<std::string> signatures{conditions.dump()};
+        for (const auto& path : met.paths) {
+            if (disputedProof(path.facts)) continue;
+            auto alternative = pathConditions(path);
+            if (signatures.insert(alternative.dump()).second) otherProofs.push_back(std::move(alternative));
+        }
+    }
     if (evidenceDriven && !evidence.conflicts.empty() && disputedProof(met.proof)) {
         decision.diagnostics["conditionValidation"].push_back(
             {{"conditionId", id}, {"reason", "conflicting_evidence"}});
@@ -3051,6 +3079,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                              {"category", found->at("category")}, {"sourceUrl", standard.document.at("standard").at("sourceUrl")},
                              {"relation", "supports"}, {"conditions", conditions},
                              {"evidence", ""}, {"reasoning", "模型逐条件核对并通过原文与明确条件校验。"}});
+    if (!otherProofs.empty()) decision.refs.back()["proofAlternatives"] = std::move(otherProofs);
     return decision;
 }
 
