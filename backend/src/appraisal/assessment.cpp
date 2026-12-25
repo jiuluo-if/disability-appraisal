@@ -404,9 +404,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             // Avoid a tokenizer request when this conservative bound is sufficient.
             return text.size() <= limit || model.tokenCount(text) <= limit;
         };
-        std::vector<Json> batches;
-        std::vector<bool> reviewFlags;
-        std::vector<std::set<std::string>> batchPassages;
+        struct ModelBatch {
+            Json candidates;
+            bool review;
+            std::set<std::string> passages;
+        };
+        std::vector<ModelBatch> batches;
         struct ValidatedProposal {
             Decision decision;
             Evidence evidence;
@@ -456,9 +459,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 return;
             // The complete packet is budgeted below. Split there only when
             // the actual context or output cannot fit.
-            batches.push_back(items);
-            reviewFlags.push_back(review);
-            batchPassages.emplace_back();
+            batches.push_back({items, review, {}});
         };
         auto partitionForModel = [&](const Json& items) {
             Json pending = Json::array();
@@ -781,33 +782,31 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
         }
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
-            const bool reviewBatch = reviewFlags[batchIndex];
+            const bool reviewBatch = batches[batchIndex].review;
             if (reviewBatch && input.type == "injury" && !proposals.empty()) {
                 size_t bestRank = gradeOrder.size();
                 for (const auto& p : proposals)
                     if (p.decision.grade.is_string())
                         bestRank = std::min(bestRank, size_t(gradeRank(p.decision.grade.get<std::string>())));
                 Json relevant = Json::array();
-                for (const auto& candidate : batches[batchIndex])
+                for (const auto& candidate : batches[batchIndex].candidates)
                     if (reviewCanAffect(candidate, bestRank))
                         relevant.push_back(candidate);
-                batches[batchIndex] = std::move(relevant);
-                if (batches[batchIndex].empty()) {
+                batches[batchIndex].candidates = std::move(relevant);
+                if (batches[batchIndex].candidates.empty()) {
                     ++batchIndex;
                     continue;
                 }
             }
-            const auto candidates = batches[batchIndex];
+            const auto candidates = batches[batchIndex].candidates;
             auto splitBatch = [&] {
                 Json left = Json::array(), right = Json::array();
                 const auto split = splitPoint(candidates);
                 for (size_t i = 0; i < candidates.size(); ++i)
                     (i < split ? left : right).push_back(candidates[i]);
-                batches[batchIndex] = std::move(left);
-                batches.insert(batches.begin() + batchIndex + 1, std::move(right));
-                reviewFlags.insert(reviewFlags.begin() + batchIndex + 1, reviewBatch);
-                const auto scope = batchPassages[batchIndex];
-                batchPassages.insert(batchPassages.begin() + batchIndex + 1, scope);
+                batches[batchIndex].candidates = std::move(left);
+                const auto scope = batches[batchIndex].passages;
+                batches.insert(batches.begin() + batchIndex + 1, ModelBatch{std::move(right), reviewBatch, scope});
             };
             decision = baseDecision;
             Strings allowed, grades;
@@ -984,8 +983,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             } else if (length16(scoped) <= 4000)
                 context["source"] = scoped;
-            if (evidenceDriven && !batchPassages[batchIndex].empty()) {
-                const auto& scope = batchPassages[batchIndex];
+            if (evidenceDriven && !batches[batchIndex].passages.empty()) {
+                const auto& scope = batches[batchIndex].passages;
                 auto& passages = context["sourcePassages"];
                 for (auto it = passages.begin(); it != passages.end();)
                     if (!scope.count(it->at("passageId").get<std::string>())) it = passages.erase(it);
@@ -1021,9 +1020,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             for (const auto& check : packet.at(field))
                                 required.insert(check.value("passageId", std::string{}));
                 }
-                if (!batchPassages[batchIndex].empty())
+                if (!batches[batchIndex].passages.empty())
                     for (auto it = required.begin(); it != required.end();)
-                        if (!batchPassages[batchIndex].count(*it)) it = required.erase(it);
+                        if (!batches[batchIndex].passages.count(*it)) it = required.erase(it);
                         else ++it;
                 std::vector<std::string> movable;
                 for (const auto& passage : context.at("sourcePassages")) {
@@ -1034,10 +1033,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     std::set<std::string> left = required, right = required;
                     for (size_t i = 0; i < movable.size(); ++i)
                         (i < (movable.size() + 1) / 2 ? left : right).insert(movable[i]);
-                    batchPassages[batchIndex] = std::move(left);
-                    batches.insert(batches.begin() + batchIndex + 1, candidates);
-                    reviewFlags.insert(reviewFlags.begin() + batchIndex + 1, reviewBatch);
-                    batchPassages.insert(batchPassages.begin() + batchIndex + 1, std::move(right));
+                    batches[batchIndex].passages = std::move(left);
+                    batches.insert(batches.begin() + batchIndex + 1, ModelBatch{candidates, reviewBatch, std::move(right)});
                     continue;
                 }
                 throw Error(502, "CONTEXT_TOO_LONG", "单条条例的证据超过判级输入预算，请人工复核。");
@@ -1045,7 +1042,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json answer;
             try {
                 std::string instruction = assessmentInstruction(reviewBatch, evidenceDriven);
-                if (evidenceDriven && !batchPassages[batchIndex].empty())
+                if (evidenceDriven && !batches[batchIndex].passages.empty())
                     instruction += "本批仅提供部分原文，缺少记录不能作为否定依据；复用已核验条件。";
                 if (!unprocessedPassages.empty())
                     instruction += "unprocessedPassageIds对应原文未完整提取事实，请直接核对原文；缺少事实条目不能作为否定依据。";
@@ -1711,7 +1708,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool pendingMayChangeGrade = false;
             if (!proposals.empty())
                 for (const auto& batch : batches)
-                    for (const auto& candidate : batch)
+                    for (const auto& candidate : batch.candidates)
                         if (hasPotential(candidate.at("clauseId").get<std::string>()) && reviewCanAffect(candidate, bestProposalRank))
                             pendingMayChangeGrade = true;
             const bool hasProofAlternatives = std::any_of(proposals.begin(), proposals.end(), [](const ValidatedProposal& p) {
@@ -1817,7 +1814,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (!proofPassages.empty()) comparisonContext["sourcePassages"] = proofPassages;
                 Json pending = Json::array();
                 for (const auto& batch : batches)
-                    for (const auto& candidate : batch) {
+                    for (const auto& candidate : batch.candidates) {
                         const auto id = candidate.at("clauseId").get<std::string>();
                         if (hasPotential(id) && reviewCanAffect(candidate, bestProposalRank) &&
                             std::find(ids.begin(), ids.end(), id) == ids.end() &&
@@ -2241,7 +2238,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             if (globallyExcluded) {
                 Json allCandidates = Json::array();
                 for (const auto& batch : batches)
-                    for (const auto& candidate : batch)
+                    for (const auto& candidate : batch.candidates)
                         allCandidates.push_back(candidate);
                 // Rebuild the scope globally, including partially supported
                 // alternatives from batches that did not propose exclusion.
