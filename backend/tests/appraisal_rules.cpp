@@ -3514,5 +3514,24 @@ int main(int argc, char** argv) {
             }
         }
     }
+    {
+        const auto& standard = catalog("disability");
+        std::vector<Source> sources{{"description", normalize("本次外伤后左肩关节活动度受限。关节功能丧失80%。"
+            "左肘关节活动度受限。关节功能丧失80%。左腕关节活动度受限。关节功能丧失80%。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        const auto first = confirmModelClause(standard, material, evidence, "5.7.6.4", Json::array(), true);
+        if (first.status != "preliminary") return 1;
+        const auto disputed = first.refs.front().at("conditions").front().at("factIds").front();
+        evidence.conflicts.push_back({{"factIds", Json::array({disputed})}, {"reason", "test"}});
+        const auto alternative = confirmModelClause(standard, material, evidence, "5.7.6.4", Json::array(), true);
+        if (alternative.status != "preliminary" ||
+            std::find(alternative.refs.front().at("conditions").front().at("factIds").begin(),
+                      alternative.refs.front().at("conditions").front().at("factIds").end(), disputed) !=
+                alternative.refs.front().at("conditions").front().at("factIds").end()) {
+            std::cerr << "A disputed joint must leave other complete joint proofs available\n";
+            return 1;
+        }
+    }
     return failures ? 1 : 0;
 }

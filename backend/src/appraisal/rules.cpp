@@ -936,9 +936,15 @@ Check leaf(const Json& node, const Context& ctx) {
                     anatomy.erase(0, prefix.size());
                     break;
                 }
-            if (side.empty() || anatomy.empty() || !predicate.contains("evidenceGroups") ||
-                std::none_of(predicate.at("evidenceGroups").at(0).begin(), predicate.at("evidenceGroups").at(0).end(),
-                    [&](const Json& term) { return term.is_string() && contains(anatomy, term.get<std::string>()); })) continue;
+            if (side.empty() || anatomy.empty() || !predicate.contains("evidenceGroups")) continue;
+            std::string joint;
+            for (const auto& term : predicate.at("evidenceGroups").at(0))
+                if (term.is_string() && contains(anatomy, term.get<std::string>())) {
+                    if (!joint.empty()) { joint.clear(); break; }
+                    joint = term.get<std::string>();
+                }
+            if (joint.empty()) continue;
+            anatomy = joint;
             std::string scope = fact.event;
             if (predicate.contains("limbGroups")) {
                 size_t group = 0, matched = 0;
@@ -953,18 +959,27 @@ Check leaf(const Json& node, const Context& ctx) {
         }
         for (const auto& [event, joints] : events) {
             (void)event;
-            std::vector<const Fact*> proof;
+            std::vector<const Fact*> qualifying;
             for (const auto& [joint, reading] : joints) {
                 (void)joint;
                 if (!reading.conflict && compare(*reading.fact->number, predicate.at("operator"),
-                                                 predicate.at("value").get<double>())) proof.push_back(reading.fact);
-                if (proof.size() == minimum) break;
+                                                 predicate.at("value").get<double>())) qualifying.push_back(reading.fact);
             }
-            if (minimum && proof.size() == minimum) {
-                yes.met = true;
-                if (yes.proof.empty()) yes.proof = proof;
-                yes.paths.push_back({std::move(proof), {}});
-            }
+            std::vector<const Fact*> proof;
+            std::function<void(size_t)> search = [&](size_t start) {
+                if (proof.size() == minimum) {
+                    yes.met = true;
+                    if (yes.proof.empty()) yes.proof = proof;
+                    yes.paths.push_back({proof, {}});
+                    return;
+                }
+                for (size_t i = start; i < qualifying.size() && qualifying.size() - i >= minimum - proof.size(); ++i) {
+                    proof.push_back(qualifying[i]);
+                    search(i + 1);
+                    proof.pop_back();
+                }
+            };
+            if (minimum && qualifying.size() >= minimum) search(0);
         }
         return yes;
     }
@@ -2980,7 +2995,15 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 if (op == "not")
                     result.paths.push_back({result.proof, {at}});
             }
-            auto detail = condition(node, result);
+            Check display;
+            display.met = result.met;
+            display.proof = result.proof;
+            if (grouped)
+                for (const auto& path : result.paths)
+                    for (const auto* fact : path.facts)
+                        if (std::find(display.proof.begin(), display.proof.end(), fact) == display.proof.end())
+                            display.proof.push_back(fact);
+            auto detail = condition(node, display);
             if (evidenceDriven) {
                 detail["conditionId"] = id + ":" + std::to_string(at);
                 if (verdict != indexed.end())
