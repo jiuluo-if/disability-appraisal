@@ -257,6 +257,10 @@ bool qualifierCompatible(const std::string& condition, const std::string& quote,
 }
 
 bool semanticQualifierCompatible(const std::string& condition, const std::string& quote) {
+    // Deformity or abnormal mobility alone does not establish ankylosis.
+    if (contains(condition, "强直") &&
+        !hasAny(quote, {"强直", "关节僵直", "关节僵硬固定", "关节固定不能活动"}))
+        return false;
     if (contains(condition, "撕脱") && !contains(quote, "撕脱"))
         return false;
     const bool corticalCut = contains(condition, "骨皮质") && hasAny(condition, {"砍", "刺", "切割"});

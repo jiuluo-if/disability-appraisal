@@ -8,6 +8,25 @@ int main(int argc, char** argv) {
     if (argc == 1) {
         {
             const auto& standard = catalog("injury");
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"左肩肿胀、呈畸形，有压痛及反常活动。", false},
+                     {"左肩关节强直畸形。", true}}) {
+                Material material(std::vector<Source>{{"description", normalize(text)}}, "");
+                Evidence evidence;
+                auto quote = normalize(text);
+                if (quote.size() >= std::string("。").size() && quote.substr(quote.size() - std::string("。").size()) == "。")
+                    quote.erase(quote.size() - std::string("。").size());
+                Json checks = Json::array({{{"conditionId", "5.9.2.a:0"}, {"quote", quote},
+                    {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+                    {"relation", "synonym"}, {"status", "satisfied"}, {"rationale", "核对关节强直"}}});
+                if ((confirmModelClause(standard, material, evidence, "5.9.2.a", checks, true).status == "preliminary") != expected) {
+                    std::cerr << "Abnormal mobility must not establish ankylosis\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
             for (const auto& [text, clause, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
                      {"右颞部有一长3.5cm的纵行瘢痕。", "5.1.5.c", true},
                      {"左前额部见长2cm的创口。", "5.2.5.a", true},
