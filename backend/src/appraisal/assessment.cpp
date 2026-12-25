@@ -139,13 +139,21 @@ Json compactClauses(const Json& candidates) {
     return result;
 }
 
-bool fullyVerifiedLogic(const Json& node) {
+template<class Leaf>
+bool satisfiedLogic(const Json& node, const Leaf& leaf) {
     if (node.contains("children")) {
         const auto& children = node.at("children");
-        return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), fullyVerifiedLogic)
-                                      : !children.empty() && std::all_of(children.begin(), children.end(), fullyVerifiedLogic);
+        auto visit = [&](const Json& child) { return satisfiedLogic(child, leaf); };
+        return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), visit)
+            : node.at("op") == "all" && !children.empty() && std::all_of(children.begin(), children.end(), visit);
     }
-    return node.value("state", "") == "satisfied" && node.contains("factIds") && !node.at("factIds").empty();
+    return leaf(node);
+}
+
+bool fullyVerifiedLogic(const Json& node) {
+    return satisfiedLogic(node, [](const Json& leaf) {
+        return leaf.value("state", "") == "satisfied" && leaf.contains("factIds") && !leaf.at("factIds").empty();
+    });
 }
 
 
@@ -1070,16 +1078,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             proven.insert(item.value("conditionId", std::string{}));
                         bindingUnresolved |= reason == "condition_or_injury_binding_unresolved";
                     }
-                std::function<bool(const Json&)> complete = [&](const Json& node) {
-                    if (!node.contains("children"))
-                        return proven.count(node.value("conditionId", std::string{})) != 0;
-                    const auto& children = node.at("children");
-                    if (node.value("op", std::string{}) == "any")
-                        return std::any_of(children.begin(), children.end(), complete);
-                    return node.value("op", std::string{}) == "all" && !children.empty() &&
-                        std::all_of(children.begin(), children.end(), complete);
-                };
-                if (bindingUnresolved && complete(reviewCandidate.at("logic"))) reviewCandidate["bindingPending"] = true;
+                if (bindingUnresolved && satisfiedLogic(reviewCandidate.at("logic"), [&](const Json& leaf) {
+                        return proven.count(leaf.value("conditionId", std::string{})) != 0;
+                    })) reviewCandidate["bindingPending"] = true;
                 pendingReview.push_back(std::move(reviewCandidate));
                 std::set<std::string> failed;
                 std::set<std::string> optionalAlternatives;
