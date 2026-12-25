@@ -2594,6 +2594,15 @@ int main(int argc, char** argv) {
             ++failures;
         }
         const bool covered = confirmExclusions(material, candidates, Json::array(), &evidence, true);
+        Fact age{};
+        age.id = "F-age"; age.field = "age_at_injury_years"; age.eligible = true;
+        evidence.facts.push_back(age);
+        candidates[0]["logic"]["children"].push_back({{"op", "condition"}, {"state", "satisfied"},
+            {"locked", true}, {"factIds", Json::array({"F-age"})}});
+        if (!confirmExclusions(material, candidates, Json::array(), &evidence, true)) {
+            std::cerr << "An age condition must not require an injury-linked exclusion\n";
+            ++failures;
+        }
         Fact other = positive;
         other.id = "F3"; other.injuryEntity = "I3"; other.evidence = "前臂损伤";
         evidence.facts.push_back(other);

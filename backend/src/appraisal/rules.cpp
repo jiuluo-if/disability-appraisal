@@ -2346,7 +2346,8 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
             } else if (node.value("state", "") == "satisfied" && node.contains("factIds")) {
                 for (const auto& id : node.at("factIds"))
                     for (const auto& fact : evidence->facts)
-                        if (fact.id == id && fact.eligible) positiveFacts.push_back(&fact);
+                        if (fact.id == id && fact.eligible && !eventFact(&fact) && fact.field != "assessment_date")
+                            positiveFacts.push_back(&fact);
             }
         };
         positives(candidate.at("logic"));
@@ -2368,7 +2369,8 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         if (!evidence || coveredEntities.empty())
             return fail("no_covered_injury");
         for (const auto& fact : evidence->facts) {
-            if (!fact.eligible || (!material.selectedEvent.empty() && !fact.event.empty() &&
+            if (!fact.eligible || eventFact(&fact) || fact.field == "assessment_date" ||
+                (!material.selectedEvent.empty() && !fact.event.empty() &&
                                   fact.event.front() != 'U' && fact.event != material.selectedEvent))
                 continue;
             if (!fact.injuryEntity.empty() && !coveredEntities.count(fact.injuryEntity))
