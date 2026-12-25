@@ -1609,10 +1609,20 @@ Check tree(const Json& node, const Context& ctx, const std::string& relationText
         return result;
     }
     std::vector<Check> children;
-    for (const auto& child : node.at("children"))
+    const bool firstProofOnly = !relationText.empty() && ctx.evidence.conflicts.empty();
+    for (const auto& child : node.at("children")) {
         children.push_back(tree(child, ctx, {}, cache));
+        const auto& result = children.back();
+        // A false conjunct decides the tree. At the root, an undisputed
+        // disjunction needs only its first complete proof. Nested disjunctions
+        // must retain alternatives for their parent's injury binding.
+        if ((op == "all" && result.met == false) ||
+            (op == "any" && firstProofOnly && result.met == true &&
+             (!result.proof.empty() || !result.paths.empty())))
+            break;
+    }
     return combineChecks(node, children, relationText.empty() ? node.value("sourceText", std::string{}) : relationText,
-                         !relationText.empty() && ctx.evidence.conflicts.empty());
+                         firstProofOnly);
 }
 
 Json condition(const Json& node, const Check& check) {
