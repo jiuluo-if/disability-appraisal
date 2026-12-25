@@ -87,6 +87,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                               "reason": "待核", "additionalSelections": []}
                     if nonunion == "site_mapping" and "5.9.2.l" in clauses:
                         quote_text = "右大腿骨骨折不愈合"
+                        if any(r["clauseId"] == "5.9.2.l" for r in context.get("reviewRequests", [])):
+                            steps.append("site_mapping_review")
                         passage = next(p for p in context["sourcePassages"] if quote_text in p["text"])
                         output.update(status="grade", clauseId="5.9.2.l", checks=[{
                             "conditionId": "5.9.2.l:0", "quote": quote_text, "passageId": passage["passageId"],
@@ -354,6 +356,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                 self.assertIn("binding_exposed", steps, (steps, result["status"]))
                 return result
             if nonunion == "site_mapping":
+                self.assertIn("site_mapping_review", steps)
                 return result
             if nonunion == "rebound_proof":
                 return result

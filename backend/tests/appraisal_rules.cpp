@@ -631,6 +631,14 @@ int main(int argc, char** argv) {
             Json checks = Json::array({{{"conditionId", "5.9.2.l:0"}, {"status", "satisfied"}, {"relation", "subtype"},
                 {"quote", quote}, {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
                 {"rationale", "部位对应"}, {"siteMapping", {{"source", source}, {"standard", "四肢长骨"}}}}});
+            const Json candidate = {{"text", "四肢长骨骨折不愈合"}, {"logic", {
+                {"conditionId", "5.9.2.l:0"}, {"text", "四肢长骨骨折不愈合"}}}};
+            const Json validation = Json::array({{{"conditionId", "5.9.2.l:0"}, {"reason", "site_unconfirmed"}}});
+            if (!unresolvedGradeProposal(validation, false) ||
+                medicalPendingSupport(candidate, validation, checks, material, evidence) != expected) {
+                std::cerr << "Only grounded plausible mappings may hold a candidate for review\n";
+                ++failures;
+            }
             const auto unreviewed = confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true);
             if (unreviewed.status == "preliminary") {
                 std::cerr << "An unreviewed anatomical mapping cannot establish a grade\n";

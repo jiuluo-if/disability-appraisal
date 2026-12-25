@@ -8,6 +8,7 @@ namespace appraisal {
 namespace {
 bool semanticSite(const std::string& condition, const std::string& quote);
 const std::vector<Strings>& anatomicalGroups();
+std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote);
 }
 static bool medicalFact(const Fact& fact) {
     return fact.eligible && fact.field.rfind("age_at_", 0) != 0 && fact.field != "injury_date" &&
@@ -20,7 +21,7 @@ bool unresolvedGradeProposal(const Json& validation, bool unverifiedPrimary) {
     return std::any_of(validation.begin(), validation.end(), [&](const Json& item) {
         const auto reason = item.value("reason", std::string{});
         return reason == "objective_satisfied" || reason == "semantic_supported" || reason == "measurement_verified" ||
-               reason == "quote_conflicted" || reason == "measurement_not_verified" ||
+               reason == "quote_conflicted" || reason == "site_unconfirmed" || reason == "measurement_not_verified" ||
                reason == "measurement_threshold_unconfirmed" || (unverifiedPrimary &&
                (reason == "semantic_unresolved" || reason == "citation_outside_input" ||
                 reason == "duplicate_condition_id" || reason == "invalid_condition_id"));
@@ -68,7 +69,7 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
         }
         if (reason != "semantic_supported" && reason != "measurement_verified" &&
             reason != "measurement_not_verified" && reason != "measurement_threshold_unconfirmed" &&
-            reason != "quote_conflicted" && reason != "semantic_unresolved") continue;
+            reason != "quote_conflicted" && reason != "semantic_unresolved" && reason != "site_unconfirmed") continue;
         for (const auto& check : checks) {
             if (check.value("conditionId", std::string{}) != id) continue;
             const auto relation = check.value("relation", std::string{});
@@ -76,8 +77,13 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             const auto quote = normalize(check.value("quote", std::string{}));
             const auto passage = check.value("passageId", std::string{});
             const auto text = leaf->second->value("text", std::string{});
-            if (quote.empty() || !clauseEvidenceSiteCompatible(candidate.value("text", std::string{}), quote) ||
-                (!text.empty() && !clauseEvidenceSiteCompatible(text, quote))) continue;
+            auto tentative = check;
+            tentative["siteMappingVerified"] = true; // Retrieval support only; never a grade proof.
+            const auto siteQuote = reason == "site_unconfirmed"
+                ? semanticSiteQuote({{"conditionText", text}}, tentative, quote) : quote;
+            if (reason == "site_unconfirmed" && siteQuote == quote) continue;
+            if (quote.empty() || !clauseEvidenceSiteCompatible(candidate.value("text", std::string{}), siteQuote) ||
+                (!text.empty() && !clauseEvidenceSiteCompatible(text, siteQuote))) continue;
             if (std::none_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
                     return p.id() == passage && material.inScope(p) && contains(p.text, quote);
                 })) continue;
