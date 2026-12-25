@@ -8,6 +8,24 @@ int main(int argc, char** argv) {
     if (argc == 1) {
         {
             const auto standard = catalog("injury");
+            for (const auto& [description, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"左腕关节活动度掌屈40°。关节功能丧失27.5%。", true},
+                     {"左腕关节活动度掌屈40°，关节功能丧失27.5%。", true},
+                     {"左腕关节活动度掌屈40°。关节功能丧失20%。", false},
+                     {"左腕关节及左肘关节活动度受限。关节功能丧失27.5%。", false},
+                     {"关节功能丧失27.5%。", false},
+                     {"考虑左腕关节活动度异常。关节功能丧失27.5%。", false}}) {
+                std::vector<Source> sources{{"description", normalize(description)}};
+                Material material(sources, "");
+                const auto evidence = verify(material, sources, Json::array(), true, &standard);
+                if ((checkClause(standard, "5.9.3.a", material, evidence) == true) != expected) {
+                    std::cerr << "Adjacent joint measurements must retain a unique examination scope\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            const auto standard = catalog("injury");
             for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                      {"左上眼睑裂伤", false}, {"左上眼睑缺失", false},
                      {"左上眼睑缺失1/3", false}, {"左上眼睑缺失1/2", true},

@@ -1592,6 +1592,33 @@ Evidence verify(const Material& material, const std::vector<Source>& sources, co
         observation.orbitalWalls();
         observation.measurements(compact);
     }
+    // A joint examination can place the measured loss after the range of
+    // motion, in the same sentence or the immediately following one.
+    for (size_t i = 0; i < material.passages.size(); ++i) {
+        const auto& p = material.passages[i];
+        if (p.source != "description" || !material.inScope(p)) continue;
+        const auto loss = matches(p.text, R"((?:该)?关节功能丧失\s*([0-9]+(?:\.[0-9]+)?)\s*%$)", 1);
+        if (loss.size() != 1) continue;
+        const auto& reading = loss.front();
+        const Passage* scope = &p;
+        std::string context = slice16(p.text, 0, reading.start);
+        if (context.empty() && i > 0) {
+            const auto& previous = material.passages[i - 1];
+            if (previous.source != p.source || previous.event != p.event || !material.inScope(previous) ||
+                previous.start + length16(previous.text) + 1 != p.start) continue;
+            scope = &previous;
+            context = previous.text;
+        }
+        if (historic(context) || uncertain(context) || negative(context) || otherSubject(context) ||
+            !hasAny(context, {"关节活动度", "关节活动范围", "关节功能检查"})) continue;
+        const auto joints = matches(context, R"((?:左|右)?(?:肩|肘|腕|髋|膝|踝)关节)");
+        if (joints.size() != 1) continue;
+        const double value = std::strtod(loss[0].group[1].c_str(), nullptr);
+        if (value < 0 || value > 100) continue;
+        auto& fact = add(out, p, "joint_function_loss_percent", value, reading.group[0], "derived", reading.start, value, "%");
+        fact.attributes["anatomy"] = joints[0].group[0];
+        fact.refs.push_back(ref(*scope, context, 0));
+    }
     for (const auto& source : sources) {
         recordWoundTotals(out, source);
         recordTympanicFollowup(out, material, source);

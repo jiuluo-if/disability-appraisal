@@ -1514,6 +1514,21 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                 proofPassages.push_back({{"passageId", passage.id()}, {"sourceId", passage.source},
                                                     {"eventId", passage.event}, {"text", passage.text}});
                                         }
+                                        if (fact.field == "joint_function_loss_percent" && fact.attributes.contains("anatomy")) {
+                                            item["anatomy"] = fact.attributes.at("anatomy");
+                                            for (const auto& ref : fact.refs) {
+                                                const auto pid = ref.value("passageId", std::string{});
+                                                const auto quote = ref.value("evidence", std::string{});
+                                                if (quote.empty() || quote == fact.evidence) continue;
+                                                for (const auto& passage : material.passages)
+                                                    if (passage.id() == pid && material.inScope(passage) && contains(passage.text, quote)) {
+                                                        item["scopeReferences"].push_back({{"passageId", pid}, {"quote", quote}});
+                                                        if (includedPassages.insert(pid).second)
+                                                            proofPassages.push_back({{"passageId", pid}, {"sourceId", passage.source},
+                                                                {"eventId", passage.event}, {"text", passage.text}});
+                                                    }
+                                            }
+                                        }
                                         if (!locations.empty()) item["passageIds"] = std::move(locations);
                                         comparisonEvidence.push_back(std::move(item));
                                     }

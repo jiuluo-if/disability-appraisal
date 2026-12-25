@@ -717,7 +717,12 @@ bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<
             return false;
         for (const auto& group : predicate["evidenceGroups"])
             if (std::none_of(group.begin(), group.end(), [&](const Json& term) {
-                    return contains(fact.evidence, normalize(term.get<std::string>()));
+                    const auto text = normalize(term.get<std::string>());
+                    return contains(fact.evidence, text) ||
+                        (field == "joint_function_loss_percent" && fact.field == field &&
+                         fact.origin == FactOrigin::Parser && fact.refs.size() > 1 &&
+                         fact.attributes.contains("anatomy") &&
+                         contains(fact.attributes.at("anatomy").get<std::string>(), text));
                 }))
                 return false;
     }
