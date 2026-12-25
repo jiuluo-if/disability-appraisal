@@ -2868,7 +2868,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 if (!effective) continue;
                 const auto& predicate = node.at("predicate");
                 Json requirement = {{"field", predicate.at("field")}, {"operator", predicate.at("operator")},
-                    {"value", *effective}, {"unit", predicate.at("unit")}};
+                    {"value", *effective}};
+                if (predicate.contains("unit")) requirement["unit"] = predicate.at("unit");
                 if (node.contains("ageAdjustment")) {
                     requirement["standardValue"] = predicate.at("value");
                     requirement["ageAdjustment"] = node.at("ageAdjustment");

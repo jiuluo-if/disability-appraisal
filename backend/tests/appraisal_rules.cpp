@@ -748,6 +748,18 @@ int main(int argc, char** argv) {
         }
     }
     {
+        const auto& standard = catalog("injury");
+        std::vector<Source> sources{{"description", normalize("右股骨骨折。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        const auto decision = confirmModelClause(standard, material, evidence, "5.9.4.f", Json::array(), true);
+        if (decision.status != "preliminary" || decision.refs.empty() ||
+            !decision.refs.front().at("conditions").front().contains("verifiedRequirement")) {
+            std::cerr << "Unitless scoped predicates must retain their verified requirement\n";
+            ++failures;
+        }
+    }
+    {
         auto standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("受伤时年龄12岁。测量2.4cm。受伤时年龄25岁。复测3.2cm。")}};
         Material material(sources, "");
