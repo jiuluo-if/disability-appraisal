@@ -110,11 +110,14 @@ class GlobalAssessmentTest(unittest.TestCase):
                     if joint_comparison and "choices" in context:
                         choice = next(c for c in context["choices"] if c["clauseId"] == "5.7.6.4")
                         evidence_by_id = {e["id"]: e for e in context["evidence"]}
+                        if len(choice["proofAlternatives"]) != 1:
+                            raise AssertionError("共享关节见证的组合应合并传递")
                         for proof in choice["proofAlternatives"]:
                             measurements = proof[0]["measurements"]
                             ids = {m["evidenceId"] for m in measurements}
                             joints = {evidence_by_id[i].get("anatomy") for i in ids}
-                            if len(ids) != 2 or len(joints) != 2 or None in joints:
+                            if (len(ids) != 3 or len(joints) != 3 or None in joints or
+                                    proof[0]["requirement"].get("distinctMinimum") != 2):
                                 raise AssertionError("相同数值的不同关节必须保留独立证据")
                         steps.append("joint_comparison")
                         output = {"clauseId": "5.7.6.4", "reason": "核对两个独立关节"}

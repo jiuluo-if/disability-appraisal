@@ -1797,6 +1797,30 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     Json paths = Json::array({ref.at("conditions")});
                     if (ref.contains("proofAlternatives"))
                         for (const auto& path : ref.at("proofAlternatives")) paths.push_back(path);
+                    // Overlapping combinations of one distinct-count condition
+                    // share a scope. Send their witnesses once, retaining the
+                    // minimum in the requirement and separate disjoint scopes.
+                    if (paths.size() > 1 && ref.at("conditions").size() == 1 &&
+                        ref.at("conditions").front().contains("verifiedRequirement") &&
+                        ref.at("conditions").front().at("verifiedRequirement").contains("distinctMinimum")) {
+                        std::vector<Json> groups;
+                        for (auto path : paths) {
+                            if (path.size() != 1) { groups.push_back(std::move(path)); continue; }
+                            auto& witnesses = path.front()["factIds"];
+                            for (auto it = groups.begin(); it != groups.end();) {
+                                if (it->size() != 1 || std::none_of(it->front().at("factIds").begin(), it->front().at("factIds").end(),
+                                    [&](const Json& id) { return std::find(witnesses.begin(), witnesses.end(), id) != witnesses.end(); })) {
+                                    ++it;
+                                    continue;
+                                }
+                                for (const auto& id : it->front().at("factIds"))
+                                    if (std::find(witnesses.begin(), witnesses.end(), id) == witnesses.end()) witnesses.push_back(id);
+                                it = groups.erase(it);
+                            }
+                            groups.push_back(std::move(path));
+                        }
+                        paths = Json(groups);
+                    }
                     for (const auto& path : paths) {
                     OrderedJson conditions = OrderedJson::array();
                     for (const auto& condition : path) {
@@ -2023,6 +2047,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             "已核验条件直接复用。确定主参考条例时status填grade且clauseId填该条例编号。"
                             "reviewRequests中的verifiedChecks无需重复引用，程序将重新核验。"
                             "choices中state为satisfied的条件及measurements数值已核验，结合原文归属比较适用关系。"
+                            "distinctMinimum表示组内至少需要该数量的不同关节，limbGroups限定同一肢体。"
                             "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                             "sourcePassages提供已引用证据的原文语境。"
                             "sourcePassagesScoped为true时仅提供相关引文语境，缺少证据不能作为反证。"
@@ -2097,6 +2122,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         "proofAlternatives为分别成立的证据方案，每个方案的evidenceIds引用原文及损伤归属，禁止跨方案拼接。"
                         "sourcePassages提供引文周边的事件及限定语境。"
                         "state为satisfied的条件及measurements数值已核验，结合损伤归属比较条例。"
+                        "distinctMinimum表示组内至少需要该数量的不同关节，limbGroups限定同一肢体。"
                         "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                         "结合标准适用范围和证据选择主参考条例。同一损伤选择实际适用的最高等级。"
                         "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。", comparisonContext.dump(), ids, grades);
@@ -2149,6 +2175,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (withinBudget(packet.dump(), 11500))
                             result = model.complete(Stage::Reference,
                                 "比较两项已核验条例的医学适用关系。proofAlternatives为独立证明，禁止跨路径拼接。"
+                                "distinctMinimum表示组内至少需要该数量的不同关节，limbGroups限定同一肢体。"
                                 "结合证据的损伤归属及阈值，同一损伤选择实际适用的最高等级，独立损伤分别核对。"
                                 "选择主参考条例并填写clauseId，无法确定时填null，简述理由。",
                                 packet.dump(), Strings{winner, challenger}, pairGrades);
