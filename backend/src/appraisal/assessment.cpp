@@ -667,6 +667,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return state == candidateStates.end() || state->second.reviewRequest.is_null()
                 ? nullptr : &state->second.reviewRequest;
         };
+        auto reviewPacket = [&](const std::string& id) {
+            Json packet = *reviewRequest(id);
+            const auto& state = candidateStates.at(id);
+            if (!state.verifiedChecks.empty()) packet["verifiedChecks"] = state.verifiedChecks;
+            if (!state.verifiedAlternatives.empty()) packet["verifiedAlternatives"] = state.verifiedAlternatives;
+            return packet;
+        };
         Json exclusionChecks = Json::array();
         Strings exclusionQuotes;
         Json inputBatches = Json::array();
@@ -836,8 +843,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 context["reviewRequests"] = OrderedJson::array();
                 for (const auto& candidate : candidates) {
                     const auto id = candidate.at("clauseId").get<std::string>();
-                    if (const auto* request = reviewRequest(id))
-                        context["reviewRequests"].push_back(OrderedJson(*request));
+                    if (reviewRequest(id)) context["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
                 }
             }
             std::set<size_t> requiredPassageIndexes;
@@ -1140,10 +1146,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
                 auto& state = candidateStates[id];
                 state.reviewRequest = {{"clauseId", id}, {"validation", pendingValidation}, {"priorChecks", prior}};
-                if (!state.verifiedChecks.empty())
-                    state.reviewRequest["verifiedChecks"] = state.verifiedChecks;
-                if (!state.verifiedAlternatives.empty())
-                    state.reviewRequest["verifiedAlternatives"] = state.verifiedAlternatives;
                 state.reviewOrigin = inputBatches.size() - 1;
             };
             auto rememberPotential = [&](const std::string& id, const Json& validation, const Json& checks,
@@ -1521,8 +1523,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                 {"sourcePassages", OrderedJson::array()}, {"reviewRequests", OrderedJson::array()}};
                         for (const auto& candidate : pendingReview) {
                             const auto id = candidate.at("clauseId").get<std::string>();
-                            if (const auto* request = reviewRequest(id))
-                                estimate["reviewRequests"].push_back(OrderedJson(*request));
+                            if (reviewRequest(id)) estimate["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
                         }
                         for (const auto& proposal : proposals) {
                             estimate["choices"].push_back(OrderedJson(proposal.decision.refs));
@@ -1708,11 +1709,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         const auto id = candidate.at("clauseId").get<std::string>();
                         candidateIds.insert(id);
                         collect(candidate.at("logic"));
-                        if (const auto* request = reviewRequest(id))
+                        if (reviewRequest(id)) {
+                            const auto request = reviewPacket(id);
                             for (const auto* field : {"priorChecks", "verifiedChecks", "verifiedAlternatives"})
-                                if (request->contains(field))
-                                    for (const auto& check : request->at(field))
+                                if (request.contains(field))
+                                    for (const auto& check : request.at(field))
                                         locations.insert(check.value("passageId", std::string{}));
+                        }
                     }
                     for (size_t i = 0; i < passageHits.size(); ++i) {
                         const bool hit = std::any_of(passageHits[i].begin(), passageHits[i].end(), [&](const std::pair<size_t, int>& entry) {
@@ -1734,8 +1737,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     comparisonContext["reviewRequests"] = OrderedJson::array();
                     for (const auto& candidate : pending) {
                         const auto id = candidate.at("clauseId").get<std::string>();
-                        if (const auto* request = reviewRequest(id))
-                            comparisonContext["reviewRequests"].push_back(OrderedJson(*request));
+                        if (reviewRequest(id)) comparisonContext["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
                     }
                     comparisonContext["sourcePassages"] = OrderedJson::array();
                     for (const auto& p : material.passages)
@@ -1761,7 +1763,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             const auto id = candidate.at("clauseId").get<std::string>();
                             if (!targetedComparisons.insert(id).second) continue;
                             const auto locations = scopedLocations(Json::array({candidate}), {});
-                            const auto* request = reviewRequest(id);
                             OrderedJson passages = OrderedJson::array();
                             std::set<std::string> sent;
                             for (const auto& p : material.passages)
@@ -1773,7 +1774,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             OrderedJson packet = {{"assessmentType", input.type}, {"clauses", compactClauses(Json::array({candidate}))},
                                 {"sourcePassages", passages}, {"sourcePassagesScoped", true}, {"facts", OrderedJson::array()},
                                 {"reviewRequests", OrderedJson::array()}};
-                            if (request) packet["reviewRequests"].push_back(OrderedJson(*request));
+                            if (reviewRequest(id)) packet["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
                             if (sent.empty() || !withinBudget(packet.dump(), 11500)) continue;
                             const auto result = model.complete(Stage::Review, assessmentInstruction(true, true), packet.dump(),
                                 Strings{id}, Strings{candidate.at("grade").get<std::string>()}, true);
