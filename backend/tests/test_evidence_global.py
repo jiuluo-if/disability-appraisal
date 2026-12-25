@@ -20,7 +20,7 @@ class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
-                 joint_comparison=False):
+                 joint_comparison=False, direct_batch=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -50,6 +50,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                     global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
                     count = len(content) // (8 if padding else 2)
+                    if direct_batch:
+                        count = min(count, 1000)
                     if passage_split and content.startswith("{"):
                         packet = json.loads(content)
                         if "choices" not in packet and len(packet.get("sourcePassages", [])) > 250:
@@ -107,7 +109,15 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if joint_comparison and "choices" in context:
+                    if direct_batch and "choices" in context:
+                        steps.append("global")
+                        output = {"clauseId": "5.2.5.d", "reason": "核对已成立条例"}
+                        if "status" in properties:
+                            output.update(status="grade", checks=[], additionalSelections=[])
+                    elif direct_batch and "5.2.5.d" in clauses:
+                        steps.append("direct_batch")
+                        output.update(status="grade", clauseId="5.2.5.d", checks=[])
+                    elif joint_comparison and "choices" in context:
                         choice = next(c for c in context["choices"] if c["clauseId"] == "5.7.6.4")
                         evidence_by_id = {e["id"]: e for e in context["evidence"]}
                         if len(choice["proofAlternatives"]) != 1:
@@ -358,7 +368,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.fail("鉴定服务启动失败")
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
-            if joint_comparison:
+            if direct_batch:
+                description = "左眶内壁骨折。"
+            elif joint_comparison:
                 description = ("本次外伤后左肩关节活动度受限。关节功能丧失80%。"
                                "左肘关节活动度受限。关节功能丧失80%。左腕关节活动度受限。关节功能丧失80%。")
             elif duplicate_proof:
@@ -399,6 +411,10 @@ class GlobalAssessmentTest(unittest.TestCase):
             diagnostics = result.get("retrievalDiagnostics") or {}
             if joint_comparison:
                 self.assertIn("joint_comparison", steps, (result["status"], steps))
+                return result
+            if direct_batch:
+                self.assertIn("direct_batch", steps, (result["status"], steps))
+                self.assertNotIn("global", steps, (result["status"], steps))
                 return result
             supporting = [ref for ref in result.get("references", []) if ref.get("relation") == "supports"]
             if result["status"] == "preliminary":
@@ -479,6 +495,12 @@ class GlobalAssessmentTest(unittest.TestCase):
             process.wait(timeout=10)
             server.shutdown()
             server.server_close()
+
+    def test_complete_batch_selection_avoids_repeat_comparison(self):
+        result = self.run_case(False, direct_batch=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["retrievalDiagnostics"]["globalComparison"].get("source"), "complete_batch_selection")
+        self.assertEqual(sum(result["executionMetrics"]["calls"]), 2)
 
     def test_global_comparison_keeps_distinct_joint_evidence(self):
         self.assertEqual(self.run_case(False, joint_comparison=True)["status"], "preliminary")

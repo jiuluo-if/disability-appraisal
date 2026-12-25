@@ -502,6 +502,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (verified.status == "preliminary") {
                         if (objectiveIds.insert(candidate.at("clauseId").get<std::string>()).second)
                             storeProposal(std::move(verified), std::move(trial), Json::array());
+                        // The model still decides applicability and final grade.
+                        // Include the verified candidate in the same packet as
+                        // unresolved candidates so a second comparison is optional.
+                        pending.push_back(candidate);
                         continue;
                     }
                     const auto trace = verified.diagnostics.value("conditionValidation", Json::array());
@@ -765,6 +769,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         Json inputBatches = Json::array();
         Strings globalModelIds, programConfirmedIds;
+        std::string batchSelectedClause;
         Json separateConclusions = Json::array();
         Strings deferredGlobalReviews;
         std::map<std::string, Strings> factPassages;
@@ -812,6 +817,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (!linked.empty())
                     for (auto hit : standard.searchEvidence("", 12, linked))
                         hits.emplace_back(hit, 2);
+            }
+        }
+        if (evidenceDriven && !batches.empty() && !proposals.empty()) {
+            // Expand relevant candidates before the first model request.
+            // The existing budget splitter still handles packets that do not fit.
+            expandRelevant(batches.size());
+            if (batches.size() > 1) {
+                Json combined = Json::array();
+                for (const auto& batch : batches)
+                    for (const auto& candidate : batch.candidates) combined.push_back(candidate);
+                batches = {ModelBatch{groupCandidates(combined), false, {}}};
             }
         }
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
@@ -1345,6 +1361,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (confirmed.status == "preliminary") {
                     decision = std::move(confirmed);
                     accepted = true;
+                    if (evidenceDriven && !reviewBatch) batchSelectedClause = selected.get<std::string>();
                     if (!evidenceDriven)
                         evidence = trialEvidence;
                 }
@@ -1776,8 +1793,30 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             for (const auto& id : objectiveIds) {
                 appendUnique(programConfirmedIds, id);
             }
-            comparisonValid = uniqueProposals.size() == 1 && !requiresExplicitComparison;
-            if (uniqueProposals.size() > 1 || requiresExplicitComparison) {
+            // A single complete model packet can already be the global choice.
+            // Split packets and unshown proof alternatives still require comparison.
+            bool batchCompared = false;
+            if (!batchSelectedClause.empty() && uniqueProposals.size() == 1 && batches.size() == 1 && batches.front().passages.empty() &&
+                !pendingMayChangeGrade && !hasProofAlternatives &&
+                !additionalNeedsComparison && !inputBatches.empty()) {
+                const auto sent = inputBatches.front().at("clauseIds").get<Strings>();
+                const bool complete = std::all_of(allAllowed.begin(), allAllowed.end(), [&](const std::string& id) {
+                    return std::find(sent.begin(), sent.end(), id) != sent.end();
+                });
+                Strings validatedGrades;
+                for (const auto& p : proposals) appendUnique(validatedGrades, p.decision.grade.get<std::string>());
+                auto selected = std::find_if(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
+                    return p.decision.refs.front().at("id") == batchSelectedClause;
+                });
+                if (complete && selected != proposals.end() && gradeSelectionConsistent(gradeOrder,
+                        selected->decision.grade.get<std::string>(), validatedGrades)) {
+                    chosen = size_t(selected - proposals.begin());
+                    batchCompared = true;
+                    comparison = {{"clauseId", batchSelectedClause}, {"source", "complete_batch_selection"}};
+                }
+            }
+            comparisonValid = batchCompared || (uniqueProposals.size() == 1 && !requiresExplicitComparison);
+            if (!batchCompared && (uniqueProposals.size() > 1 || requiresExplicitComparison)) {
                 OrderedJson choices = OrderedJson::array();
                 OrderedJson comparisonEvidence = OrderedJson::array();
                 OrderedJson proofPassages = OrderedJson::array();
