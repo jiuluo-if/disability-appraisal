@@ -5,6 +5,10 @@
 #include <limits>
 
 namespace appraisal {
+namespace {
+bool semanticSite(const std::string& condition, const std::string& quote);
+const std::vector<Strings>& anatomicalGroups();
+}
 static bool medicalFact(const Fact& fact) {
     return fact.eligible && fact.field.rfind("age_at_", 0) != 0 && fact.field != "injury_date" &&
            fact.field != "assessment_date" && fact.field != "prior_injury" && fact.field != "other";
@@ -95,9 +99,24 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             if (text.rfind(qualifier, 0) == 0) text.erase(0, qualifier.size());
         if (length16(text) < 2) continue;
         for (const auto& passage : material.passages) {
-            if (!material.inScope(passage) || !contains(passage.text, text)) continue;
-            auto trial = evidence;
-            if (!recordSemanticQuote(trial, material, text, passage.id()).empty()) return true;
+            if (!material.inScope(passage)) continue;
+            for (const auto& part : matches(passage.text, R"([^,，。;；\n]+)")) {
+                const auto& quote = part.group[0];
+                auto sharedGroup = [&](const std::vector<Strings>& groups) {
+                    return std::any_of(groups.begin(), groups.end(), [&](const Strings& group) {
+                        auto has = [&](const std::string& value) {
+                            return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(value, term); });
+                        };
+                        return has(text) && has(quote);
+                    });
+                };
+                // A paraphrase needs both anatomical and injury-type anchors.
+                // This retains a candidate for review without proving its grade.
+                if (!contains(quote, text) && !(sharedGroup(anatomicalGroups()) &&
+                    sharedGroup(injuryTypeGroups()) && semanticSite(text, quote))) continue;
+                auto trial = evidence;
+                if (!recordSemanticQuote(trial, material, quote, passage.id()).empty()) return true;
+            }
         }
     }
     return false;

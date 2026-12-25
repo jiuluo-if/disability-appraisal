@@ -30,6 +30,18 @@ int main(int argc, char** argv) {
                 std::cerr << "An omitted primary finding must remain available for review\n";
                 return 1;
             }
+            candidate["text"] = "股骨骨折，伴疼痛";
+            candidate["logic"]["children"][0]["text"] = "股骨骨折";
+            candidate["logic"]["children"][1]["text"] = "疼痛";
+            Material paraphrase(std::vector<Source>{{"description", normalize("股骨骨裂，伴疼痛。")}}, "");
+            Material denied(std::vector<Source>{{"description", normalize("未见股骨骨裂，伴疼痛。")}}, "");
+            Material otherBone(std::vector<Source>{{"description", normalize("胫骨骨裂，伴疼痛。")}}, "");
+            if (!medicalPendingSupport(candidate, symptomOnly, Json::array(), paraphrase, evidence) ||
+                medicalPendingSupport(candidate, symptomOnly, Json::array(), denied, evidence) ||
+                medicalPendingSupport(candidate, symptomOnly, Json::array(), otherBone, evidence)) {
+                std::cerr << "Paraphrased primary findings need matching anatomy and positive context\n";
+                return 1;
+            }
         }
         {
             const auto& standard = catalog("injury");
