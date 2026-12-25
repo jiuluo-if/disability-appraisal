@@ -1940,6 +1940,65 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                         "结合标准适用范围和证据选择主参考条例。同一损伤选择实际适用的最高等级。"
                         "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。", comparisonContext.dump(), ids, grades);
+                } else if (!comparePending && choices.size() > 1) {
+                    // Compare complete, verified proofs in bounded packets when
+                    // the joint packet cannot fit. Every choice enters the
+                    // comparison; an unresolved pair leaves the result open.
+                    Json rounds = Json::array();
+                    std::string winner = choices.front().at("clauseId").get<std::string>();
+                    for (size_t i = 1; i < choices.size() && !winner.empty(); ++i) {
+                        const auto challenger = choices.at(i).at("clauseId").get<std::string>();
+                        auto findChoice = [&](const std::string& id) -> const OrderedJson& {
+                            for (const auto& choice : choices)
+                                if (choice.at("clauseId") == id) return choice;
+                            throw std::logic_error("missing comparison choice");
+                        };
+                        OrderedJson pairChoices = OrderedJson::array({findChoice(winner), findChoice(challenger)});
+                        std::set<std::string> needed;
+                        for (const auto& choice : pairChoices)
+                            for (const auto& path : choice.at("proofAlternatives"))
+                                for (const auto& condition : path)
+                                    for (const auto& id : condition.at("evidenceIds"))
+                                        needed.insert(id.get<std::string>());
+                        OrderedJson pairEvidence = OrderedJson::array();
+                        std::set<std::string> locations;
+                        for (const auto& item : comparisonEvidence)
+                            if (needed.count(item.at("id").get<std::string>())) {
+                                if (item.contains("passageIds"))
+                                    for (const auto& id : item.at("passageIds")) locations.insert(id.get<std::string>());
+                                if (item.contains("scopeReferences"))
+                                    for (const auto& ref : item.at("scopeReferences"))
+                                        locations.insert(ref.at("passageId").get<std::string>());
+                                auto compact = item;
+                                compact.erase("passageIds");
+                                pairEvidence.push_back(std::move(compact));
+                            }
+                        OrderedJson packet = {{"assessmentType", input.type}, {"choices", pairChoices},
+                                              {"evidence", pairEvidence}};
+                        OrderedJson passages = OrderedJson::array();
+                        for (const auto& passage : proofPassages)
+                            if (locations.count(passage.at("passageId").get<std::string>())) passages.push_back(passage);
+                        if (!passages.empty()) {
+                            packet["sourcePassages"] = std::move(passages);
+                            if (!withinBudget(packet.dump(), 11500)) packet.erase("sourcePassages");
+                        }
+                        Json result = {{"clauseId", nullptr}, {"reason", "成对证明超过上下文预算"}};
+                        Strings pairGrades;
+                        appendUnique(pairGrades, findChoice(winner).at("grade").get<std::string>());
+                        appendUnique(pairGrades, findChoice(challenger).at("grade").get<std::string>());
+                        if (withinBudget(packet.dump(), 11500))
+                            result = model.complete(Stage::Reference,
+                                "比较两项已核验条例的医学适用关系。proofAlternatives为独立证明，禁止跨路径拼接。"
+                                "结合证据的损伤归属及阈值，同一损伤选择实际适用的最高等级，独立损伤分别核对。"
+                                "选择主参考条例并填写clauseId，无法确定时填null，简述理由。",
+                                packet.dump(), Strings{winner, challenger}, pairGrades);
+                        rounds.push_back({{"left", winner}, {"right", challenger}, {"result", result}});
+                        const auto selected = result.value("clauseId", Json(nullptr));
+                        winner = selected.is_string() && (selected == winner || selected == challenger)
+                            ? selected.get<std::string>() : std::string{};
+                    }
+                    comparison = {{"clauseId", winner.empty() ? Json(nullptr) : Json(winner)},
+                                  {"pairwiseComparisons", std::move(rounds)}};
                 } else
                     comparison = {{"clauseId", nullptr}, {"reason", "全局比较证据超过上下文预算"}};
                 auto selected = comparePending && comparison.value("status", std::string{}) != "grade"
