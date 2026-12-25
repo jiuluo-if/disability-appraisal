@@ -406,7 +406,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         std::vector<Json> batches;
         std::vector<bool> reviewFlags;
-        bool partitionReview = false;
         struct ValidatedProposal {
             Decision decision;
             Evidence evidence;
@@ -451,13 +450,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             return best;
         };
-        auto partition = [&](const Json& items) {
+        auto partition = [&](const Json& items, bool review = false) {
             if (items.empty())
                 return;
             // The complete packet is budgeted below. Split there only when
             // the actual context or output cannot fit.
             batches.push_back(items);
-            reviewFlags.push_back(partitionReview);
+            reviewFlags.push_back(review);
         };
         auto partitionForModel = [&](const Json& items) {
             Json pending = Json::array();
@@ -1615,17 +1614,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             pendingReview = std::move(remaining);
                         }
                     }
-                    partitionReview = true;
-                    Json reviewGroup = Json::array();
-                    for (const auto& candidate : pendingReview) {
-                        reviewGroup.push_back(candidate);
-                        if (reviewGroup.size() == 12) {
-                            partition(groupCandidates(reviewGroup));
-                            reviewGroup = Json::array();
-                        }
-                    }
-                    partition(groupCandidates(reviewGroup));
-                    partitionReview = false;
+                    partition(groupCandidates(pendingReview), true);
                     pendingReview = Json::array();
                 }
             }
