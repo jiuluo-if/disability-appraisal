@@ -2213,15 +2213,9 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         } else {
             logic = evidenceLogic(annotation.at("logic"), ctx, index, id);
         }
-        if (index > 32) {
-            // Keep the official clause available for manual review.
-            logic = {{"op", "condition"}, {"conditionId", id + ":0"}, {"index", 0},
-                     {"text", clause.at("text")}, {"state", "semantic_pending"}, {"locked", true},
-                     {"factIds", Json::array()}};
-        }
         Json candidate = {{"clauseId", id}, {"grade", clause.at("grade")},
                           {"category", clause.at("category")}, {"text", clause.at("text")},
-                          {"reviewOnly", opaque || index > 32}, {"logic", logic}};
+                          {"reviewOnly", opaque}, {"logic", logic}};
         // This is a batching hint only. It never establishes an injury
         // relationship or removes a candidate from the global comparison.
         double bestInjuryVote = 0;
