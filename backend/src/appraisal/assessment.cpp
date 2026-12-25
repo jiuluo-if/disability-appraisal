@@ -1462,27 +1462,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& proposal : proposals) {
                     const auto& ref = proposal.decision.refs.front();
                     const auto clauseId = ref.at("id").get<std::string>();
-                    std::map<std::string, Json> predicates;
-                    if (const auto* clause = standard.findClause(clauseId)) {
-                        size_t index = 0;
-                        std::function<void(const Json&)> collect = [&](const Json& node) {
-                            const auto op = node.value("op", std::string{});
-                            if ((op == "all" || op == "any") && node.contains("children")) {
-                                for (const auto& child : node.at("children")) collect(child);
-                            } else {
-                                const auto id = clauseId + ":" + std::to_string(index++);
-                                if (node.contains("predicate")) predicates.emplace(id, node.at("predicate"));
-                            }
-                        };
-                        collect(clause->at("conditionLogic").at("logic"));
-                    }
                     appendUnique(ids, clauseId);
                     appendUnique(grades, proposal.decision.grade.get<std::string>());
                     OrderedJson conditions = OrderedJson::array();
                     for (const auto& condition : ref.at("conditions")) {
                         Strings quotes;
                         OrderedJson measurements = OrderedJson::array();
-                        const auto predicate = predicates.find(condition.value("conditionId", std::string{}));
+                        const auto requirement = condition.value("verifiedRequirement", Json::object());
                         for (const auto& fid : condition.at("factIds"))
                             for (const auto& fact : proposal.evidence.facts)
                                 if (fact.id == fid) {
@@ -1508,9 +1494,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     if (fact.number) {
                                         OrderedJson measurement = {{"evidenceId", entry->second}, {"field", fact.field},
                                             {"value", *fact.number}, {"unit", fact.unit}};
-                                        if (predicate != predicates.end() && fact.field == "fractured_rib_count" &&
-                                            predicate->second.value("field", "") == "fracture_site_count" &&
-                                            predicate->second.value("operator", "") == "gte")
+                                        if (!requirement.empty() && fact.field == "fractured_rib_count" &&
+                                            requirement.value("field", "") == "fracture_site_count" &&
+                                            requirement.value("operator", "") == "gte")
                                             measurement["verifiedMinimum"] = {{"field", "fracture_site_count"},
                                                 {"value", *fact.number}, {"unit", "处"}};
                                         measurements.push_back(std::move(measurement));
@@ -1518,12 +1504,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 }
                         OrderedJson verified = {{"condition", condition.at("condition")}, {"state", "satisfied"},
                                                 {"evidenceIds", quotes}};
-                        if (predicate != predicates.end()) {
-                            OrderedJson requirement = OrderedJson::object();
-                            for (const char* key : {"field", "operator", "value", "unit"})
-                                if (predicate->second.contains(key)) requirement[key] = predicate->second.at(key);
-                            verified["requirement"] = std::move(requirement);
-                        }
+                        if (!requirement.empty()) verified["requirement"] = OrderedJson(requirement);
                         if (!measurements.empty()) verified["measurements"] = std::move(measurements);
                         conditions.push_back(std::move(verified));
                     }

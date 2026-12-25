@@ -658,6 +658,17 @@ int main(int argc, char** argv) {
                 ++failures;
             }
         }
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.1.4.a")
+                clause["conditionLogic"]["logic"]["predicate"]["operator"] = "gte";
+        evidence.facts[1].number = 2.4;
+        const auto decision = confirmModelClause(standard, material, evidence, "5.1.4.a", Json::array(), true);
+        if (decision.status != "preliminary" || decision.refs.empty() ||
+            !decision.refs.front().at("conditions").front().contains("verifiedRequirement") ||
+            std::abs(decision.refs.front().at("conditions").front().at("verifiedRequirement").at("value").get<double>() - 2.4) > 1e-9) {
+            std::cerr << "Verified requirements must retain the age-adjusted threshold\n";
+            ++failures;
+        }
     }
     {
         const auto& standard = catalog("injury");
