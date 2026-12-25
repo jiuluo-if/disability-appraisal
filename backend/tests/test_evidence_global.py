@@ -17,7 +17,7 @@ def leaves(node):
 
 
 class GlobalAssessmentTest(unittest.TestCase):
-    def run_case(self, nonunion, padding=False):
+    def run_case(self, nonunion, padding=False, ribs=False):
         steps = []
         quote = "右股骨骨折不愈合" if nonunion else "右股骨粉碎性骨折"
 
@@ -63,6 +63,12 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 for measurement in condition.get("measurements", []):
                                     if not isinstance(measurement["value"], (int, float)) or not measurement["unit"]:
                                         raise AssertionError("已核验测量须保留数值及单位")
+                                    if ribs and measurement.get("verifiedMinimum"):
+                                        minimum = measurement["verifiedMinimum"]
+                                        if (minimum["field"] != "fracture_site_count" or minimum["unit"] != "处" or
+                                                condition.get("requirement", {}).get("field") != "fracture_site_count"):
+                                            raise AssertionError("肋骨数量下界须对应已核验的骨折处数条件")
+                                        steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
                     if nonunion == "negative_review":
@@ -206,6 +212,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description += "肾损伤致肾性高血压。"
             if padding:
                 description += "资料归档完成。" * 600
+            if ribs:
+                description += "左侧第1-6肋骨骨折。"
             body = json.dumps({"assessmentType": "injury", "description": description,
                                "forceReanalysis": True}, ensure_ascii=False).encode()
             request = urllib.request.Request(base + "/api/analyze", body, {"Content-Type": "application/json"})
@@ -242,6 +250,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                                           len(diagnostics.get("validatedProposals", []))))
             if padding:
                 self.assertIn("scoped", steps)
+            if ribs:
+                self.assertIn("rib_minimum", steps)
             return result
         finally:
             process.terminate()
@@ -291,6 +301,9 @@ class GlobalAssessmentTest(unittest.TestCase):
     def test_clause_exclusion_survives_an_inconclusive_batch(self):
         result = self.run_case("negative_review")
         self.assertNotEqual(result["status"], "not_minor")
+
+    def test_global_comparison_reuses_verified_rib_count(self):
+        self.run_case(True, ribs=True)
 
 
 

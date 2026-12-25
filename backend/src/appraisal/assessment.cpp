@@ -1462,12 +1462,27 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& proposal : proposals) {
                     const auto& ref = proposal.decision.refs.front();
                     const auto clauseId = ref.at("id").get<std::string>();
+                    std::map<std::string, Json> predicates;
+                    if (const auto* clause = standard.findClause(clauseId)) {
+                        size_t index = 0;
+                        std::function<void(const Json&)> collect = [&](const Json& node) {
+                            const auto op = node.value("op", std::string{});
+                            if ((op == "all" || op == "any") && node.contains("children")) {
+                                for (const auto& child : node.at("children")) collect(child);
+                            } else {
+                                const auto id = clauseId + ":" + std::to_string(index++);
+                                if (node.contains("predicate")) predicates.emplace(id, node.at("predicate"));
+                            }
+                        };
+                        collect(clause->at("conditionLogic").at("logic"));
+                    }
                     appendUnique(ids, clauseId);
                     appendUnique(grades, proposal.decision.grade.get<std::string>());
                     OrderedJson conditions = OrderedJson::array();
                     for (const auto& condition : ref.at("conditions")) {
                         Strings quotes;
                         OrderedJson measurements = OrderedJson::array();
+                        const auto predicate = predicates.find(condition.value("conditionId", std::string{}));
                         for (const auto& fid : condition.at("factIds"))
                             for (const auto& fact : proposal.evidence.facts)
                                 if (fact.id == fid) {
@@ -1490,12 +1505,25 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                         comparisonEvidence.push_back(std::move(item));
                                     }
                                     appendUnique(quotes, entry->second);
-                                    if (fact.number)
-                                        measurements.push_back({{"evidenceId", entry->second}, {"field", fact.field},
-                                            {"value", *fact.number}, {"unit", fact.unit}});
+                                    if (fact.number) {
+                                        OrderedJson measurement = {{"evidenceId", entry->second}, {"field", fact.field},
+                                            {"value", *fact.number}, {"unit", fact.unit}};
+                                        if (predicate != predicates.end() && fact.field == "fractured_rib_count" &&
+                                            predicate->second.value("field", "") == "fracture_site_count" &&
+                                            predicate->second.value("operator", "") == "gte")
+                                            measurement["verifiedMinimum"] = {{"field", "fracture_site_count"},
+                                                {"value", *fact.number}, {"unit", "处"}};
+                                        measurements.push_back(std::move(measurement));
+                                    }
                                 }
                         OrderedJson verified = {{"condition", condition.at("condition")}, {"state", "satisfied"},
                                                 {"evidenceIds", quotes}};
+                        if (predicate != predicates.end()) {
+                            OrderedJson requirement = OrderedJson::object();
+                            for (const char* key : {"field", "operator", "value", "unit"})
+                                if (predicate->second.contains(key)) requirement[key] = predicate->second.at(key);
+                            verified["requirement"] = std::move(requirement);
+                        }
                         if (!measurements.empty()) verified["measurements"] = std::move(measurements);
                         conditions.push_back(std::move(verified));
                     }
@@ -1606,6 +1634,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             "若选择待核条例，checks填写其未解决条件的逐字原文、passageId、relation和rationale。"
                             "已核验条件直接复用。确定主参考条例时status填grade且clauseId填该条例编号。"
                             "choices中state为satisfied的条件及measurements数值已核验，结合原文归属比较适用关系。"
+                            "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                             "sourcePassages提供已引用证据的原文语境。"
                             "sourcePassagesScoped为true时仅提供相关引文语境，缺少证据不能作为反证。"
                             "选择已核验条例时，checks可填写待核较重条例的明确反证，缺材料填unknown。"
@@ -1660,6 +1689,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         "proofAlternatives为分别成立的证据方案，每个方案的evidenceIds引用原文及损伤归属，禁止跨方案拼接。"
                         "sourcePassages提供引文周边的事件及限定语境。"
                         "state为satisfied的条件及measurements数值已核验，结合损伤归属比较条例。"
+                        "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                         "结合标准适用范围和证据选择主参考条例。同一损伤选择实际适用的最高等级。"
                         "证据不足以选择时clauseId填null。仅从给出的条例中选择，简述理由。", comparisonContext.dump(), ids, grades);
                 } else
