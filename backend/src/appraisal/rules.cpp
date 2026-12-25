@@ -2784,6 +2784,28 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 {"reason", "condition_or_injury_binding_unresolved"}});
         return decision;
     }
+    auto disputedProof = [&](const std::vector<const Fact*>& facts) {
+        std::set<std::string> ids;
+        for (const auto* fact : facts) ids.insert(fact->id);
+        for (size_t previous = 0; previous != ids.size();) {
+            previous = ids.size();
+            for (const auto& fact : evidence.facts)
+                if (ids.count(fact.id)) ids.insert(fact.parents.begin(), fact.parents.end());
+        }
+        for (const auto& conflict : evidence.conflicts)
+            if (conflict.contains("factIds"))
+                for (const auto& id : conflict.at("factIds"))
+                    if (id.is_string() && ids.count(id.get<std::string>())) return true;
+        return false;
+    };
+    // Keep the facts and leaves of a complete undisputed alternative together.
+    if (evidenceDriven && !evidence.conflicts.empty() && disputedProof(met.proof))
+        for (const auto& path : proofPaths(met))
+            if (!disputedProof(path.facts)) {
+                met.proof = path.facts;
+                met.leaves = path.leaves;
+                break;
+            }
     // Alternatives are evaluated for diagnostics, but only the branch used
     // by the proof belongs in the reference passed to global comparison.
     Json selectedConditions = Json::array();
@@ -2802,24 +2824,10 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         selectedConditions.push_back(std::move(detail));
     }
     conditions = std::move(selectedConditions);
-    if (evidenceDriven && !evidence.conflicts.empty()) {
-        std::set<std::string> proofIds;
-        for (const auto* fact : met.proof)
-            proofIds.insert(fact->id);
-        for (size_t previous = 0; previous != proofIds.size();) {
-            previous = proofIds.size();
-            for (const auto& fact : evidence.facts)
-                if (proofIds.count(fact.id))
-                    proofIds.insert(fact.parents.begin(), fact.parents.end());
-        }
-        for (const auto& conflict : evidence.conflicts)
-            if (conflict.contains("factIds"))
-                for (const auto& disputed : conflict.at("factIds"))
-                    if (disputed.is_string() && proofIds.count(disputed.get<std::string>())) {
-                        decision.diagnostics["conditionValidation"].push_back(
-                            {{"conditionId", id}, {"reason", "conflicting_evidence"}});
-                        return decision;
-                    }
+    if (evidenceDriven && !evidence.conflicts.empty() && disputedProof(met.proof)) {
+        decision.diagnostics["conditionValidation"].push_back(
+            {{"conditionId", id}, {"reason", "conflicting_evidence"}});
+        return decision;
     }
     decision.grade = found->at("grade");
     decision.status = "preliminary";

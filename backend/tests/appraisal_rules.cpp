@@ -539,6 +539,48 @@ int main(int argc, char** argv) {
         }
     }
     {
+        auto standard = catalog("injury");
+        Material material(std::vector<Source>{{"description", normalize("测量甲3cm。测量乙4cm。")}}, "");
+        Evidence evidence;
+        Fact first{}, second{};
+        first.id = "F1"; first.field = "test_a"; first.number = 3; first.unit = "cm";
+        first.evidence = "测量甲3cm"; first.source = "description"; first.event = "E1"; first.eligible = true;
+        second = first; second.id = "F2"; second.field = "test_b"; second.number = 4; second.evidence = "测量乙4cm";
+        evidence.facts = {first, second};
+        auto leaf = [](const char* field) {
+            return Json{{"op", "condition"}, {"predicate", {{"field", field}, {"operator", "gte"},
+                {"value", 2}, {"unit", "cm"}}}};
+        };
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.1.4.a")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "any"}, {"children", Json::array({leaf("test_a"), leaf("test_b")})}}}};
+        evidence.conflicts.push_back({{"factIds", Json::array({"F1", "disputed"})}, {"reason", "原文冲突"}});
+        const auto decision = confirmModelClause(standard, material, evidence, "5.1.4.a", Json::array(), true);
+        if (decision.status != "preliminary" || decision.refs.empty() ||
+            decision.refs.front().at("conditions").size() != 1 ||
+            decision.refs.front().at("conditions").front().at("factIds") != Json::array({"F2"})) {
+            std::cerr << "A complete undisputed alternative must remain available\n";
+            ++failures;
+        }
+        evidence.conflicts.push_back({{"factIds", Json::array({"F2", "disputed2"})}, {"reason", "原文冲突"}});
+        if (confirmModelClause(standard, material, evidence, "5.1.4.a", Json::array(), true).status == "preliminary") {
+            std::cerr << "Disputed alternatives cannot establish a grade\n";
+            ++failures;
+        }
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.1.4.a")
+                clause["conditionLogic"]["logic"] = leaf("test_a");
+        evidence.facts[1].field = "test_a";
+        evidence.conflicts.erase(evidence.conflicts.begin() + 1);
+        const auto single = confirmModelClause(standard, material, evidence, "5.1.4.a", Json::array(), true);
+        if (single.status != "preliminary" || single.refs.empty() ||
+            single.refs.front().at("conditions").front().at("factIds") != Json::array({"F2"})) {
+            std::cerr << "An undisputed measurement must remain available for a single condition\n";
+            ++failures;
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                  {"面部创口长4cm，左颊部创口长4cm。", false},
