@@ -1453,12 +1453,27 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         std::set<std::string> entities;
         std::set<std::string> containedEntities;
         Strings parents;
+        // An explicit causal statement can identify its cause even when the
+        // extractor did not assign an injury ID. Keep only a unique maximal
+        // clinical quotation before the causal connector.
+        std::set<std::string> causes;
+        Strings causeIds;
+        const auto links = matches(quote, R"(导致|引起|造成|(?<=损伤)致|(?<=骨折)致|遗留|继发)");
+        const auto causePrefix = links.size() == 1 &&
+            !hasAny(quote, {",", "，", "。", ";", "；", "另见", "另有", "分别"})
+            ? slice16(quote, 0, links.front().start) : std::string{};
         for (const auto& fact : evidence.facts) {
             if (!fact.eligible || fact.evidence.empty() ||
                 !std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
                     return ref.value("passageId", std::string{}) == p.id();
                 }))
                 continue;
+            if (!causePrefix.empty() && fact.source == p.source && fact.event == p.event &&
+                (fact.field == "diagnosis" || fact.field == "clinical_finding" || fact.field == "imaging_finding" ||
+                 fact.field == "injury_type") && fact.evidence.size() < quote.size() && contains(causePrefix, fact.evidence)) {
+                causes.insert(fact.evidence);
+                appendUnique(causeIds, fact.id);
+            }
             bool grounded = contains(quote, fact.evidence);
             if (!grounded && !fact.injuryEntity.empty() && contains(fact.evidence, quote) &&
                 fact.attributes.contains("anatomy") && fact.attributes.at("anatomy").is_string() &&
@@ -1481,9 +1496,27 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         entities.insert(containedEntities.begin(), containedEntities.end());
         if (entities.size() > 1)
             return fail("quote_multiple_injuries");
-        if (existing)
+        std::set<std::string> maximal = causes;
+        for (const auto& a : causes)
+            for (const auto& b : causes)
+                if (a != b && contains(b, a)) maximal.erase(a);
+        if (maximal.size() == 1)
+            for (const auto& id : causeIds)
+                for (const auto& f : evidence.facts)
+                    if (f.id == id && f.evidence == *maximal.begin()) {
+                        appendUnique(parents, id);
+                        break;
+                    }
+        if (existing) {
+            auto& fact = evidence.facts[size_t(existing - evidence.facts.data())];
+            if (maximal.size() == 1)
+                for (const auto& id : causeIds)
+                    if (id != fact.id)
+                        for (const auto& f : evidence.facts)
+                            if (f.id == id && f.evidence == *maximal.begin()) appendUnique(fact.parents, id);
             return existing->id;
-        if (containedEntities.size() != 1)
+        }
+        if (containedEntities.size() != 1 && maximal.size() != 1)
             parents.clear();
         auto& fact = add(evidence, p, explicitAbsence ? "functional_absence" : "clinical_finding", quote, quote, "reported",
                          length16(p.text.substr(0, pos)), {}, {}, {}, -1, FactOrigin::Model);

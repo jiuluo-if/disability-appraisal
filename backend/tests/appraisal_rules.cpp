@@ -1537,6 +1537,40 @@ int main(int argc, char** argv) {
         }
     }
     {
+        std::vector<Source> sources{{"description", normalize("右股骨骨折导致右膝关节功能障碍。")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact cause{};
+        cause.id = "F1"; cause.field = "diagnosis"; cause.source = "description";
+        cause.evidence = "右股骨骨折"; cause.eligible = true;
+        cause.refs = Json::array({{{"passageId", material.passages.front().id()}}});
+        evidence.facts.push_back(cause);
+        auto id = recordSemanticQuote(evidence, material, "右股骨骨折导致右膝关节功能障碍", material.passages.front().id());
+        if (id.empty() || evidence.facts.back().parents != Strings{"F1"}) {
+            std::cerr << "Explicit causal evidence must retain its unique unnumbered cause\n";
+            return 1;
+        }
+        auto standard = catalog("injury");
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.3.4.b")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "all"}, {"sourceText", "右股骨骨折致右膝关节功能障碍"}, {"children", Json::array({
+                        {{"op", "condition"}, {"sourceText", "右股骨骨折"}, {"conditionText", "右股骨骨折"},
+                         {"factMatch", {{"field", "diagnosis"}, {"values", Json::array({"右股骨骨折"})}}}},
+                        {{"op", "condition"}, {"sourceText", "右膝关节功能障碍"}, {"conditionText", "右膝关节功能障碍"},
+                         {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({"右膝关节功能障碍"})}}}}
+                    })}}}};
+        evidence.facts.front().value = "右股骨骨折";
+        evidence.facts.front().certainty = "reported";
+        Json checks = Json::array({{{"conditionId", "5.3.4.b:1"}, {"status", "satisfied"},
+            {"relation", "direct"}, {"quote", "右股骨骨折导致右膝关节功能障碍"},
+            {"passageId", material.passages.front().id()}, {"factIds", Json::array()}, {"rationale", "原文明示因果"}}});
+        if (confirmModelClause(standard, material, evidence, "5.3.4.b", checks, true).status != "preliminary") {
+            std::cerr << "Explicit causal parent must bind the proof without an extracted injury ID\n";
+            return 1;
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("本次检查左膝活动受限。")}};
         Material material(sources, "");

@@ -1124,7 +1124,7 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                         !hasAny(effect->evidence, {"另见", "另有", "分别"}) &&
                         localCausalSupport(effect->evidence, effect->evidence, true);
                 };
-                const bool causalLink = linkedInjury && !first->event.empty() && first->event.front() != 'U' &&
+                const bool causalLink = linkedInjury && (first->event.empty() || first->event.front() != 'U') &&
                     first->event == f->event && first->source == f->source &&
                     (explicitLink(first, f) || explicitLink(f, first));
                 const auto singleBone = [&]() {
@@ -1155,7 +1155,7 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                 if (linkedInjury && first != f && !sameEntity && !causalLink && !eventFact(first) && !eventFact(f) &&
                     !hasAny(first->evidence, {"致", "所致", "遗留", "后遗", "继发"}))
                     return false;
-                return sameEvent || sameSourceQuote ||
+                return sameEvent || sameSourceQuote || causalLink ||
                        (sharedFact && first == f);
             });
             return match != c.proof.end();
