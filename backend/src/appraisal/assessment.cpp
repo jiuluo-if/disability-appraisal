@@ -1339,6 +1339,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             const bool citationsInInput = citationsValid(answer.at("checks"));
             auto initialDiagnostics = decision.diagnostics;
             bool accepted = false;
+            bool primaryAlreadyStored = false;
             bool gradingCitationsInInput = false;
             Json conditionValidation = nullptr;
             Json conditionRebindings = Json::array();
@@ -1352,7 +1353,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 gradingCitationsInInput = citationsValid(checks);
                 if (gradingCitationsInInput) {
                     const auto restored = restoreChecks(selected.get<std::string>(), checks);
-                    confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), restored, evidenceDriven);
+                    if (evidenceDriven && restored.empty() && objectiveIds.count(selected.get<std::string>())) {
+                        const auto saved = std::find_if(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
+                            return p.decision.refs.front().at("id") == selected;
+                        });
+                        if (saved != proposals.end()) {
+                            confirmed = saved->decision;
+                            trialEvidence = *saved->evidence;
+                            primaryAlreadyStored = true;
+                        }
+                    }
+                    if (!primaryAlreadyStored)
+                        confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), restored, evidenceDriven);
                     rememberChecks(selected.get<std::string>(), restored, confirmed);
                 }
                 if (evidenceDriven) {
@@ -1646,7 +1658,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                           {"separationBasis", extra.at("separationBasis")},
                                                           {"requiresReview", true}});
                     }
-                    if (accepted)
+                    if (accepted && (!primaryAlreadyStored || !independentConclusions.empty()))
                         storeProposal(decision, std::move(trialEvidence), std::move(independentConclusions));
                 }
                 if (!accepted && proposals.empty()) {

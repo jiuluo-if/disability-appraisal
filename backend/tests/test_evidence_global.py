@@ -506,6 +506,8 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["retrievalDiagnostics"]["globalComparison"].get("source"), "complete_batch_selection")
         self.assertEqual(sum(result["executionMetrics"]["calls"]), 2)
+        proposals = result["retrievalDiagnostics"]["validatedProposals"]
+        self.assertEqual(sum(ref["id"] == "5.2.5.d" for p in proposals for ref in p["references"]), 1)
 
     def test_global_comparison_keeps_distinct_joint_evidence(self):
         self.assertEqual(self.run_case(False, joint_comparison=True)["status"], "preliminary")
