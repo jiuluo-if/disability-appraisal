@@ -602,6 +602,7 @@ int main(int argc, char** argv) {
                 // Rebind quotations to source passages without trusting old fact IDs.
                 for (auto& check : checks)
                     check["factIds"] = Json::array();
+                const auto originalChecks = checks;
                 checks = selectUnresolvedChecks(replayCandidates, proposal.at("clauseId").get<std::string>(),
                                                 checks, material, trial);
                 auto result = confirmModelClause(standard, material, trial,
@@ -612,7 +613,40 @@ int main(int argc, char** argv) {
                 const auto validation = result.diagnostics.value("conditionValidation", Json::array());
                 const bool pendingSupport = candidate != replayCandidates.end() &&
                     medicalPendingSupport(*candidate, validation, checks, material, trial);
+                Json bindingReplay = nullptr;
+                Json unresolvedCause = nullptr;
+                if (std::any_of(validation.begin(), validation.end(), [](const Json& item) {
+                        return item.value("reason", std::string{}) == "condition_or_injury_binding_unresolved";
+                    })) {
+                    unresolvedCause = candidate == replayCandidates.end() ? "candidate_not_retrieved" : "condition_evidence_incomplete";
+                    if (candidate != replayCandidates.end()) {
+                    std::set<std::string> proven;
+                    for (const auto& item : validation) {
+                        const auto reason = item.value("reason", std::string{});
+                        if (reason == "objective_satisfied" || reason == "semantic_supported" || reason == "measurement_verified")
+                            proven.insert(item.value("conditionId", std::string{}));
+                    }
+                    std::function<bool(const Json&)> complete = [&](const Json& node) {
+                        if (!node.contains("children")) return proven.count(node.value("conditionId", std::string{})) != 0;
+                        const auto& children = node.at("children");
+                        return node.at("op") == "any" ? std::any_of(children.begin(), children.end(), complete) :
+                            !children.empty() && std::all_of(children.begin(), children.end(), complete);
+                    };
+                    if (complete(candidate->at("logic"))) {
+                        unresolvedCause = "injury_binding";
+                        auto scoped = Json::array({*candidate});
+                        scoped.front()["bindingPending"] = true;
+                        auto bindingTrial = evidence;
+                        const auto alternatives = selectUnresolvedChecks(scoped, proposal.at("clauseId").get<std::string>(),
+                                                                       originalChecks, material, bindingTrial);
+                        const auto rebound = confirmModelClause(standard, material, bindingTrial,
+                            proposal.at("clauseId").get<std::string>(), alternatives, true);
+                        bindingReplay = rebound.status;
+                    }
+                    }
+                }
                 replay.push_back({{"clauseId", proposal.at("clauseId")}, {"status", result.status},
+                                  {"unresolvedCause", unresolvedCause}, {"bindingReplayStatus", bindingReplay},
                                   {"grade", result.grade}, {"references", result.refs}, {"validation", result.diagnostics},
                                   {"medicalPendingSupport", pendingSupport}});
             }

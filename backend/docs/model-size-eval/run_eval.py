@@ -271,7 +271,7 @@ def failure_stage(allowed, expected_grade, actual_grade, actual_status, diagnost
 def replay_snapshot(cases, args):
     """Recheck stored proposals locally without calling an inference service."""
     by_id = {case["caseId"]: case for case in cases}
-    totals, reasons, combined_reasons, seen_cases = Counter(), Counter(), Counter(), set()
+    totals, reasons, combined_reasons, semantic_inputs, seen_cases = Counter(), Counter(), Counter(), Counter(), set()
     with args.replay_snapshot.open(encoding="utf-8") as source:
         for line in source:
             if not line.strip():
@@ -328,13 +328,25 @@ def replay_snapshot(cases, args):
                 combined = index >= individual_count
                 totals["combinedProposals" if combined else "proposals"] += 1
                 totals[("combinedStatus:" if combined else "status:") + proposal["status"]] += 1
+                if proposal.get("bindingReplayStatus"):
+                    totals["bindingReplay:" + proposal["bindingReplayStatus"]] += 1
+                if proposal.get("unresolvedCause"):
+                    totals["unresolved:" + proposal["unresolvedCause"]] += 1
                 (combined_reasons if combined else reasons).update(item["reason"] for item in
                     proposal["validation"].get("conditionValidation", []) if "reason" in item)
+                if not combined:
+                    checks = proposals[index]["checks"]
+                    for item in proposal["validation"].get("conditionValidation", []):
+                        if item.get("reason") != "semantic_unresolved":
+                            continue
+                        statuses = {check.get("status", "missing") for check in checks
+                                    if check.get("conditionId") == item.get("conditionId")}
+                        semantic_inputs["+".join(sorted(statuses)) if statuses else "no_check"] += 1
     if args.case_id and not set(args.case_id) <= seen_cases:
         raise ValueError("指定病例不在所选诊断快照中")
     totals["cases"] = len(seen_cases)
     print(json.dumps({"mode": "offline-proposal-recheck", "counts": totals, "reasons": reasons,
-                      "combinedReasons": combined_reasons}, ensure_ascii=False))
+                      "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}, ensure_ascii=False))
 
 
 def main():
