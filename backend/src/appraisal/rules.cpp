@@ -130,6 +130,7 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
     // A model can omit the primary finding even when it is explicitly in the
     // source. Keep that candidate for review if the original confirms it.
     for (const auto& id : primary) {
+        if (!viable.count(id)) continue;
         auto text = normalize(leaves.at(id)->value("text", std::string{}));
         for (const std::string qualifier : {"外伤性", "创伤性"})
             if (text.rfind(qualifier, 0) == 0) text.erase(0, qualifier.size());
@@ -1767,7 +1768,7 @@ Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* 
     auto result = tree(node, ctx, {}, cache);
     Strings proof;
     for (const auto* f : result.proof)
-        if (f->eligible)
+        if (f->eligible || (!clauseId.empty() && result.met.has_value() && f->certainty == "excluded"))
             appendUnique(proof, f->id);
     Json logic = {{"op", "condition"}, {"index", index++},
                   {"text", node.value("conditionText", node.value("sourceText", std::string{}))},

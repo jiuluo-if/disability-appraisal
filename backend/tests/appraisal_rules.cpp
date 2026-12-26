@@ -8,6 +8,32 @@ int main(int argc, char** argv) {
     if (argc == 1) {
         {
             const auto& standard = catalog("injury");
+            Material material(std::vector<Source>{{"description", normalize("未见四肢长骨骨折不愈合。")}}, "");
+            Fact negative{};
+            negative.id = "F1"; negative.field = "clinical_finding"; negative.value = "四肢长骨骨折不愈合";
+            negative.evidence = "未见四肢长骨骨折不愈合"; negative.source = "description";
+            negative.event = "E1"; negative.certainty = "excluded"; negative.eligible = false;
+            Evidence evidence;
+            evidence.facts.push_back(negative);
+            Strings ids;
+            Json deferred = Json::array();
+            auto candidates = evidenceCandidates(standard, material, evidence, ids, nullptr, &deferred);
+            for (const auto& candidate : deferred) candidates.push_back(candidate);
+            auto clause = std::find_if(candidates.begin(), candidates.end(), [](const Json& c) { return c.at("clauseId") == "5.9.2.l"; });
+            if (clause == candidates.end()) return 1;
+            std::function<bool(const Json&)> retained = [&](const Json& node) {
+                if (node.contains("children"))
+                    return std::any_of(node.at("children").begin(), node.at("children").end(), retained);
+                return node.value("state", "") == "contradicted" &&
+                    std::find(node.at("factIds").begin(), node.at("factIds").end(), Json("F1")) != node.at("factIds").end();
+            };
+            if (!retained(clause->at("logic"))) {
+                std::cerr << "Verified negative evidence must remain in condition state\n";
+                return 1;
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
             Material material(std::vector<Source>{{"description", normalize("检查四肢长骨粉碎性骨折。")}}, "");
             Fact fact{};
             fact.id = "F1"; fact.field = "symptom"; fact.value = "四肢长骨粉碎性骨折";
