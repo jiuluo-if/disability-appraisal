@@ -1430,6 +1430,20 @@ bool multipleUnboundInjuries(const std::string& quote) {
 
 Check combineChecks(const Json& node, const std::vector<Check>& children, const std::string& relationText,
                     bool firstProofOnly = false, bool collectAlternatives = false) {
+    using Signature = std::pair<std::vector<std::string>, std::vector<size_t>>;
+    auto signature = [](const ProofPath& path) -> Signature {
+        // Compatibility is evaluated against the first non-event witness.
+        // Paths with the same facts can therefore have different continuations.
+        auto anchor = std::find_if(path.facts.begin(), path.facts.end(),
+                                   [](const Fact* fact) { return !eventFact(fact); });
+        if (anchor == path.facts.end()) anchor = path.facts.begin();
+        std::vector<std::string> ids;
+        for (auto it = path.facts.begin(); it != path.facts.end(); ++it)
+            if (it != anchor) ids.push_back((*it)->id);
+        std::sort(ids.begin(), ids.end());
+        if (anchor != path.facts.end()) ids.insert(ids.begin(), (*anchor)->id);
+        return {std::move(ids), path.leaves};
+    };
     const bool all = node.at("op") == "all";
     auto decisive = std::find_if(children.begin(), children.end(), [&](const Check& c) { return c.met == !all; });
     if (decisive != children.end() && all)
@@ -1437,16 +1451,12 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     Check result;
     const bool complete = std::all_of(children.begin(), children.end(), [&](const Check& c) { return c.met == all; });
     if (!all) {
-        std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
+        std::set<Signature> seen;
         for (const auto& child : children)
             if (child.met == true) {
                 std::vector<ProofPath> scratch;
                 for (const auto& path : proofPaths(child, scratch)) {
-                    std::vector<std::string> ids;
-                    for (const auto* fact : path.facts)
-                        ids.push_back(fact->id);
-                    std::sort(ids.begin(), ids.end());
-                    if (seen.emplace(std::move(ids), path.leaves).second)
+                    if (seen.insert(signature(path)).second)
                         result.paths.push_back(path);
                     if (firstProofOnly && !collectAlternatives && !result.paths.empty()) {
                         result.met = true;
@@ -1540,7 +1550,6 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
         std::vector<const std::vector<ProofPath>*> alternatives;
         for (size_t i = 0; i < orderedChildren.size(); ++i)
             alternatives.push_back(&proofPaths(*orderedChildren[i], scratch[i]));
-        using Signature = std::pair<std::vector<std::string>, std::vector<size_t>>;
         std::vector<std::set<Signature>> visited(alternatives.size());
         std::set<Signature> completed;
         std::function<bool(size_t, const ProofPath&)> search = [&](size_t depth, const ProofPath& prefix) {
@@ -1550,20 +1559,13 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
                     result.proof = prefix.facts;
                     result.leaves = prefix.leaves;
                 }
-                std::vector<std::string> ids;
-                for (const auto* fact : prefix.facts) ids.push_back(fact->id);
-                std::sort(ids.begin(), ids.end());
-                if (completed.emplace(std::move(ids), prefix.leaves).second) result.paths.push_back(prefix);
+                if (completed.insert(signature(prefix)).second) result.paths.push_back(prefix);
                 return !collectAlternatives;
             }
             for (const auto& alternative : *alternatives[depth]) {
                 auto path = extend(prefix, alternative);
                 if (!path) continue;
-                std::vector<std::string> ids;
-                for (const auto* fact : path->facts)
-                    ids.push_back(fact->id);
-                std::sort(ids.begin(), ids.end());
-                if (depth + 1 < visited.size() && !visited[depth].emplace(std::move(ids), path->leaves).second)
+                if (depth + 1 < visited.size() && !visited[depth].insert(signature(*path)).second)
                     continue;
                 if (search(depth + 1, *path)) return true;
             }
@@ -1574,17 +1576,14 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     }
     for (const auto* child : orderedChildren) {
         std::vector<ProofPath> next;
-        std::set<std::pair<std::vector<std::string>, std::vector<size_t>>> seen;
+        std::set<Signature> seen;
         std::vector<ProofPath> scratch;
         const auto& alternatives = proofPaths(*child, scratch);
         for (const auto& prefix : paths)
             for (const auto& alternative : alternatives) {
                 auto path = extend(prefix, alternative);
                 if (!path) continue;
-                std::vector<std::string> ids;
-                for (const auto* fact : path->facts) ids.push_back(fact->id);
-                std::sort(ids.begin(), ids.end());
-                if (seen.emplace(std::move(ids), path->leaves).second)
+                if (seen.insert(signature(*path)).second)
                     next.push_back(std::move(*path));
             }
         paths = std::move(next);
