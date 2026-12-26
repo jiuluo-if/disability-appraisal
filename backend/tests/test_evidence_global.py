@@ -20,7 +20,7 @@ class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
-                 joint_comparison=False, direct_batch=False, single_scope=False, global_split=False):
+                 joint_comparison=False, direct_batch=False, single_scope=False, global_split=False, compact_proof=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -108,6 +108,11 @@ class GlobalAssessmentTest(unittest.TestCase):
                         if ids and ids <= {p["passageId"] for p in context["sourcePassages"]}:
                             steps.append("raw_gap_visible")
                     clauses = {c["clauseId"]: c for c in context.get("clauses", [])}
+                    if compact_proof and "5.9.3.e" in clauses:
+                        logic = clauses["5.9.3.e"]["logic"]
+                        if (logic.get("op") == "any" and len(logic.get("children", [])) == 1 and
+                                logic["children"][0].get("state") == "satisfied"):
+                            steps.append("compact_proof")
                     passages = {p["passageId"]: p["text"] for p in context.get("sourcePassages", [])}
                     if passage_split and context.get("sourcePassagesScoped") and "choices" not in context:
                         steps.append("source_scoped")
@@ -525,6 +530,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 self.assertIn("scoped", steps)
             if passage_split:
                 self.assertIn("source_scoped", steps)
+            if compact_proof:
+                self.assertIn("compact_proof", steps)
             if single_scope:
                 self.assertIn("single_scope", steps)
             if count_comparison_tokens:
@@ -670,6 +677,10 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(True, padding="overflow", global_split=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
+
+    def test_complete_proof_compacts_optional_branches(self):
+        result = self.run_case(False, compact_proof=True)
+        self.assertEqual(result["status"], "preliminary")
 
     def test_single_candidate_splits_source_passages(self):
         result = self.run_case(True, padding=True, passage_split=True)

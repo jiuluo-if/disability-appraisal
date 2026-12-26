@@ -78,16 +78,24 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
                 "选中条款时status填grade。无需排除引文时evidenceQuote填空字符串。reason简述依据。";
 }
 
-Json compactLogic(const Json& node, const std::string& clauseText, bool bindingPending = false) {
+bool fullyVerifiedLogic(const Json& node);
+
+Json compactLogic(const Json& node, const std::string& clauseText, bool bindingPending = false, bool proven = false) {
     if (node.contains("children")) {
         const auto& original = node.at("children");
         const bool any = node.at("op") == "any";
         for (const auto& child : original)
             if (!any && !child.contains("children") && child.value("locked", false) &&
                 child.value("state", "") == "contradicted" && !child.at("factIds").empty())
-                return compactLogic(child, clauseText, bindingPending);
+                return compactLogic(child, clauseText, bindingPending, proven);
+        const bool optional = any && proven && !bindingPending &&
+            std::any_of(original.begin(), original.end(), fullyVerifiedLogic);
         Json children = Json::array();
         for (const auto& child : original) {
+            // A coherent complete proof already exists for this clause.
+            // Keep all verified alternatives, but omit unfinished branches
+            // from the model packet. The full tree remains in the validator.
+            if (optional && !fullyVerifiedLogic(child)) continue;
             // An objectively false alternative needs no model work while
             // another alternative is still open. The full tree is retained.
             if (any && child.value("locked", false) && child.value("state", "") == "contradicted" &&
@@ -95,7 +103,7 @@ Json compactLogic(const Json& node, const std::string& clauseText, bool bindingP
                     return other.value("state", "") != "contradicted" || !other.value("locked", false);
                 }))
                 continue;
-            children.push_back(compactLogic(child, clauseText, bindingPending));
+            children.push_back(compactLogic(child, clauseText, bindingPending, proven));
         }
         return {{"op", node.at("op")}, {"children", children}};
     }
@@ -125,7 +133,7 @@ Json compactClause(const Json& candidate) {
     Json result = {{"clauseId", candidate.at("clauseId")}, {"grade", candidate.at("grade")},
                    {"text", candidate.at("text")},
                    {"logic", compactLogic(candidate.at("logic"), candidate.at("text").get<std::string>(),
-                                          candidate.value("bindingPending", false))}};
+                                          candidate.value("bindingPending", false), candidate.value("objectiveComplete", false))}};
     if (candidate.value("bindingPending", false)) result["bindingPending"] = true;
     if (candidate.value("reviewOnly", false))
         result["reviewOnly"] = true;
@@ -509,7 +517,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         // The model still decides applicability and final grade.
                         // Include the verified candidate in the same packet as
                         // unresolved candidates so a second comparison is optional.
-                        pending.push_back(candidate);
+                        auto complete = candidate;
+                        complete["objectiveComplete"] = true;
+                        pending.push_back(std::move(complete));
                         continue;
                     }
                     const auto trace = verified.diagnostics.value("conditionValidation", Json::array());
