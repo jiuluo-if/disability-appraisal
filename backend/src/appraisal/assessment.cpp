@@ -441,7 +441,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json independent;
         };
         std::vector<ValidatedProposal> proposals;
-        std::shared_ptr<Evidence> sharedEvidence;
         auto sameEvidence = [](const Evidence& a, const Evidence& b) {
             if (a.facts.size() != b.facts.size() || a.audit != b.audit || a.conflicts != b.conflicts ||
                 a.missing != b.missing || a.reviewReasons != b.reviewReasons || a.warnings != b.warnings ||
@@ -465,16 +464,21 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             // Repeated batches may return the same proof. Retain distinct
             // evidence and independent conclusions, but avoid comparing an
             // identical proposal with itself.
-            for (const auto& saved : proposals)
-                if (saved.decision.grade == decision.grade && saved.decision.refs == decision.refs &&
-                    saved.independent == independent && sameEvidence(*saved.evidence, trial))
-                    return;
             std::shared_ptr<Evidence> snapshot;
-            if (sharedEvidence && sameEvidence(trial, *sharedEvidence)) snapshot = sharedEvidence;
-            else if (!sharedEvidence && sameEvidence(trial, evidence)) {
-                sharedEvidence = std::make_shared<Evidence>(std::move(trial));
-                snapshot = sharedEvidence;
-            } else snapshot = std::make_shared<Evidence>(std::move(trial));
+            std::set<const Evidence*> different;
+            for (const auto& saved : proposals) {
+                if (saved.evidence != snapshot) {
+                    if (different.count(saved.evidence.get())) continue;
+                    if (!sameEvidence(*saved.evidence, trial)) {
+                        different.insert(saved.evidence.get());
+                        continue;
+                    }
+                    snapshot = saved.evidence;
+                }
+                if (saved.decision.grade == decision.grade && saved.decision.refs == decision.refs &&
+                    saved.independent == independent) return;
+            }
+            if (!snapshot) snapshot = std::make_shared<Evidence>(std::move(trial));
             proposals.push_back({std::move(decision), std::move(snapshot), std::move(independent)});
         };
         std::set<std::string> objectiveIds;
