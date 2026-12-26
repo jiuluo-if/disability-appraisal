@@ -44,7 +44,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/tokenize":
                     content = request["content"]
-                    if count_comparison_tokens and '"choices"' in content and '"clauses"' in content:
+                    if count_comparison_tokens == "all" or (count_comparison_tokens and '"choices"' in content and '"clauses"' in content):
                         comparison_tokenizations.append(content)
                     # Simulate a full global packet exceeding the model budget.
                     global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
@@ -621,6 +621,10 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(True, padding=True, count_comparison_tokens=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
+
+    def test_request_reuses_token_counts(self):
+        result = self.run_case(True, padding=True, count_comparison_tokens="all")
+        self.assertEqual(result["status"], "preliminary")
 
     def test_clause_exclusion_survives_an_inconclusive_batch(self):
         result = self.run_case("negative_review")

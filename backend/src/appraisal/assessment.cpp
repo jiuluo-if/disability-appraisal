@@ -414,10 +414,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages,
                                                                  &deferredCandidates)
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
+        std::map<std::string, size_t> tokenCounts;
+        auto tokenCount = [&](const std::string& text) {
+            const auto key = sha256(text);
+            auto found = tokenCounts.find(key);
+            if (found != tokenCounts.end()) return found->second;
+            return tokenCounts.emplace(key, model.tokenCount(text)).first->second;
+        };
         auto withinBudget = [&](const std::string& text, size_t limit) {
             // Tokenization without special tokens cannot exceed the UTF-8 byte count.
             // Avoid a tokenizer request when this conservative bound is sufficient.
-            return text.size() <= limit || model.tokenCount(text) <= limit;
+            return text.size() <= limit || tokenCount(text) <= limit;
         };
         struct ModelBatch {
             Json candidates;
@@ -2141,7 +2148,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     {"eventId", p.event}, {"text", p.text}});
                         comparisonContext["sourcePassages"] = std::move(scopedPassages);
                         comparisonContext["sourcePassagesScoped"] = true;
-                        comparisonFit = model.tokenCount(comparisonContext.dump()) <= 11500;
+                        comparisonFit = tokenCount(comparisonContext.dump()) <= 11500;
                     }
                     if (!*comparisonFit) {
                         // Resolve important candidates separately when the joint
