@@ -2983,8 +2983,25 @@ int main(int argc, char** argv) {
         auto otherTreatment = observation("F4", "须手术治疗", "I1");
         evidence.facts.push_back(std::move(otherTreatment));
         const auto both = confirmModelClause(standard, material, evidence, "5.6.2.d", Json::array(), true);
+        auto proofSets = [](const Decision& decision) {
+            std::set<std::set<std::string>> paths;
+            if (decision.status != "preliminary") return paths;
+            const auto& ref = decision.refs.front();
+            auto collect = [&](const Json& path) {
+                std::set<std::string> facts;
+                for (const auto& condition : path)
+                    for (const auto& id : condition.at("factIds")) facts.insert(id.get<std::string>());
+                paths.insert(std::move(facts));
+            };
+            collect(ref.at("conditions"));
+            if (ref.contains("proofAlternatives"))
+                for (const auto& path : ref.at("proofAlternatives")) collect(path);
+            return paths;
+        };
+        std::reverse(evidence.facts.begin(), evidence.facts.end());
+        const auto reversed = confirmModelClause(standard, material, evidence, "5.6.2.d", Json::array(), true);
         if (both.status != "preliminary" || !both.refs.front().contains("proofAlternatives") ||
-            both.refs.front().at("proofAlternatives").empty()) {
+            both.refs.front().at("proofAlternatives").empty() || proofSets(both) != proofSets(reversed)) {
             std::cerr << "Independent objective proofs must reach global comparison\n";
             ++failures;
         }
