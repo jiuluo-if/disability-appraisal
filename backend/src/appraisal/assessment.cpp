@@ -464,6 +464,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return true;
         };
         auto storeProposal = [&](Decision decision, Evidence trial, Json independent) {
+            // Repeated batches may return the same proof. Retain distinct
+            // evidence and independent conclusions, but avoid comparing an
+            // identical proposal with itself.
+            for (const auto& saved : proposals)
+                if (saved.decision.grade == decision.grade && saved.decision.refs == decision.refs &&
+                    saved.independent == independent && sameEvidence(*saved.evidence, trial))
+                    return;
             std::shared_ptr<Evidence> snapshot;
             if (sharedEvidence && sameEvidence(trial, *sharedEvidence)) snapshot = sharedEvidence;
             else if (!sharedEvidence && sameEvidence(trial, evidence)) {
