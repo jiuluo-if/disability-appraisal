@@ -43,6 +43,25 @@ int main(int argc, char** argv) {
             }
         }
         {
+            const auto& standard = catalog("injury");
+            Material material(std::vector<Source>{{"description", normalize(
+                "右股骨骨折不愈合。未见右股骨假关节。右股骨未形成假关节。")}}, "");
+            Evidence evidence;
+            Json positive = {{"conditionId", "5.9.2.l:0"}, {"status", "satisfied"}, {"relation", "subtype"},
+                {"quote", "右股骨骨折不愈合"}, {"passageId", material.passages[0].id()},
+                {"factIds", Json::array()}, {"rationale", "原文记载不愈合"}};
+            Json negative = {{"conditionId", "5.9.2.l:1"}, {"status", "contradicted"}, {"relation", "contradiction"},
+                {"quote", "未见右股骨假关节"}, {"passageId", material.passages[1].id()},
+                {"factIds", Json::array()}, {"rationale", "原文未见假关节"}};
+            auto other = negative;
+            other["quote"] = "右股骨未形成假关节";
+            other["passageId"] = material.passages[2].id();
+            if (confirmModelClause(standard, material, evidence, "5.9.2.l", Json::array({positive, negative, other}), true).status != "preliminary") {
+                std::cerr << "Independent exclusions of an alternative must not invalidate a complete proof\n";
+                return 1;
+            }
+        }
+        {
             Material material(std::vector<Source>{{"description", normalize("右股骨骨折。")}}, "");
             Evidence evidence;
             Json candidates = Json::array({{{"clauseId", "C"}, {"logic", {

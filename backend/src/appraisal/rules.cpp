@@ -2964,6 +2964,11 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         auto [entry, inserted] = indexed.emplace(index, check);
         if (!inserted) {
             if (evidenceDriven && entry->second == check) continue;
+            // Repeated grounded exclusions do not conflict with each other.
+            // Keep a verdict so a later positive check still triggers review.
+            if (evidenceDriven && entry->second.value("status", "") == "contradicted" &&
+                check.value("status", "") == "contradicted" && groundedQuote(entry->second) && groundedQuote(check))
+                continue;
             if (evidenceDriven && entry->second.value("status", "") == "satisfied" &&
                 check.value("status", "") == "satisfied" && groundedQuote(entry->second) && groundedQuote(check)) {
                 auto& alternatives = alternativeVerdicts[index];
