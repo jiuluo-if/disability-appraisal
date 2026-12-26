@@ -20,7 +20,7 @@ class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
-                 joint_comparison=False, direct_batch=False, single_scope=False):
+                 joint_comparison=False, direct_batch=False, single_scope=False, global_split=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -62,6 +62,14 @@ class GlobalAssessmentTest(unittest.TestCase):
                         if (any(c["clauseId"] == "5.9.2.l" for c in clauses) and
                                 len(packet.get("sourcePassages", [])) > 1):
                             count = 12000
+                    if global_split and content.startswith("{"):
+                        packet = json.loads(content)
+                        if (packet.get("sourcePassagesScoped") and packet.get("facts") == [] and
+                                len(packet.get("sourcePassages", [])) > 100):
+                            count = 12000
+                            if ("reviewRequests" in packet and
+                                    [c["clauseId"] for c in packet.get("clauses", [])] == ["5.9.2.l"]):
+                                steps.append("global_split_budget")
                     if cross_checks == "review" and '"choices":[[' in content:
                         count = 9000
                     if budget_probe and content.lstrip().startswith("[") and '"clauseId"' in content:
@@ -69,6 +77,11 @@ class GlobalAssessmentTest(unittest.TestCase):
                     self.reply({"tokens": [0] * (12000 if global_full else count)})
                     return
                 context = json.loads(request["messages"][1]["content"])
+                if (global_split and context.get("sourcePassagesScoped") and context.get("facts") == [] and
+                        "reviewRequests" in context and
+                        [c["clauseId"] for c in context.get("clauses", [])] == ["5.9.2.l"] and
+                        "choices" not in context):
+                    steps.append("global_piece")
                 if padding == "overflow" and context.get("sourcePassagesScoped") and "choices" not in context:
                     steps.append("targeted_overflow")
                 properties = request["response_format"]["json_schema"]["schema"]["properties"]
@@ -304,10 +317,13 @@ class GlobalAssessmentTest(unittest.TestCase):
                         steps.append("evidence_review")
                         leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                     if "conditionId" in l and "不愈合" in l.get("text", ""))
-                        passage = next(p for p in context["sourcePassages"] if "右股骨骨折不愈合" in p["text"])
-                        output.update(status="grade", clauseId="5.9.2.l", checks=[{
-                            "conditionId": leaf["conditionId"], "quote": "右股骨骨折不愈合",
-                            "passageId": passage["passageId"], "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
+                        passage = next((p for p in context["sourcePassages"] if "右股骨骨折不愈合" in p["text"]), None)
+                        if passage:
+                            output.update(status="grade", clauseId="5.9.2.l", checks=[{
+                                "conditionId": leaf["conditionId"], "quote": "右股骨骨折不愈合",
+                                "passageId": passage["passageId"], "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
+                        else:
+                            output.update(status="review", clauseId=None, checks=[])
                         if padding == "overflow" and not context.get("sourcePassagesScoped"):
                             output.update(status="review", checks=[])
                     elif cross_checks == "review" and "reviewRequests" in context and "5.9.2.l" in clauses:
@@ -365,6 +381,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                     output.pop("additionalSelections", None)
                     if "additionalSelections" in properties:
                         raise AssertionError("全局比较不需要重复输出独立结论")
+                if (global_split and "choices" not in context and output.get("clauseId") == "5.9.2.l" and
+                        not (context.get("sourcePassagesScoped") and context.get("facts") == [] and
+                             "reviewRequests" in context)):
+                    output["status"] = "review"
                 self.reply({"choices": [{"finish_reason": "stop", "message": {
                     "content": json.dumps(output, ensure_ascii=False)}}]})
 
@@ -415,6 +435,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description += "肾损伤致肾性高血压。"
             if padding:
                 description += "资料归档完成。" * 600
+            if global_split:
+                description += "股骨骨折不愈合鉴别资料待核。" * 450
             if global_conflict:
                 description += "左手背有一长4.2cm瘢痕。"
             if ribs:
@@ -427,7 +449,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                 with urllib.request.urlopen(request, timeout=60) as response:
                     result = json.load(response)["result"]
             except urllib.error.HTTPError as error:
-                self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps}")
+                self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps[-20:]}")
             diagnostics = result.get("retrievalDiagnostics") or {}
             if joint_comparison:
                 self.assertIn("joint_comparison", steps, (result["status"], steps))
@@ -475,6 +497,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                 return result
             if padding == "overflow":
                 self.assertIn("targeted_overflow", steps)
+                if global_split:
+                    self.assertGreaterEqual(steps.count("global_piece"), 2)
+                    self.assertIn("global_split_budget", steps)
                 return result
             if extraction_gap:
                 self.assertIn("raw_gap_visible", steps)
@@ -638,6 +663,11 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_overflow_resolves_pending_candidate_separately(self):
         result = self.run_case(True, padding="overflow")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_global_review_splits_oversized_evidence(self):
+        result = self.run_case(True, padding="overflow", global_split=True)
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 
