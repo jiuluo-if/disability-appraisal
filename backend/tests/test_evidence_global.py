@@ -21,7 +21,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
                  joint_comparison=False, direct_batch=False, single_scope=False, global_split=False, compact_proof=False,
-                 unanswered_higher=False, independent_injury=False):
+                 unanswered_higher=False, independent_injury=False, independent_extra=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -301,7 +301,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                             lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
                             output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
                         else:
-                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks or duplicate_proof or single_scope else "5.9.3.e", "reason": "比较已核验条例"}
+                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks or duplicate_proof or single_scope or independent_extra else "5.9.3.e", "reason": "比较已核验条例"}
                     elif "choices" in context and "clauses" in context:
                         steps.append("global")
                         if context.get("sourcePassagesScoped"):
@@ -393,19 +393,20 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="grade", clauseId="5.9.2.l")
                         if nonunion == "bare_with_evidence":
                             output.update(status="review")
-                        if (nonunion == "excluded" or global_conflict) and "5.9.3.e" in clauses:
+                        if (nonunion == "excluded" or global_conflict or independent_extra) and "5.9.3.e" in clauses:
                             leaf = next(l for l in leaves(clauses["5.9.3.e"]["logic"])
                                         if "conditionId" in l and "粉碎性" in l.get("text", ""))
-                            passage = next(p for p in context["sourcePassages"] if "右股骨粉碎性骨折" in p["text"])
-                            output["additionalSelections"] = [{"clauseId": "5.9.3.e", "separationBasis": "同一损伤",
-                                "checks": [{"conditionId": leaf["conditionId"], "quote": "右股骨粉碎性骨折",
+                            extra_quote = "左股骨粉碎性骨折" if independent_extra else "右股骨粉碎性骨折"
+                            passage = next(p for p in context["sourcePassages"] if extra_quote in p["text"])
+                            output["additionalSelections"] = [{"clauseId": "5.9.3.e", "separationBasis": "独立损伤" if independent_extra else "同一损伤",
+                                "checks": [{"conditionId": leaf["conditionId"], "quote": extra_quote,
                                             "passageId": passage["passageId"], "factIds": [], "relation": "direct",
                                             "rationale": "明确粉碎性骨折"}]}]
                         if nonunion is True or nonunion == "review_exclusion":
                             leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                         if "conditionId" in l and "不愈合" in l.get("text", ""))
                             passage = next(p for p in context["sourcePassages"] if quote in p["text"])
-                            output.update(status="grade" if global_conflict else "review", checks=[{
+                            output.update(status="grade" if global_conflict or independent_extra else "review", checks=[{
                                 "conditionId": leaf["conditionId"], "quote": quote,
                                 "passageId": passage["passageId"], "factIds": [],
                                 "relation": "subtype", "rationale": "明确不愈合，整体待核"
@@ -493,6 +494,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description += "左手背有一长4.2cm瘢痕。"
             if independent_injury:
                 description += "左桡骨骨折。"
+            if independent_extra:
+                description += "左股骨粉碎性骨折。"
             if ribs:
                 description += "左侧第1-6肋骨骨折。"
             body = json.dumps({"assessmentType": "disability" if joint_comparison else "injury",
@@ -721,6 +724,13 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(True, global_conflict=True, unresolved_recheck=True)
         self.assertEqual(result["status"], "needs_review")
         self.assertIsNone(result["grade"])
+
+    def test_independent_additional_proof_survives_comparison(self):
+        result = self.run_case(True, global_conflict=True, independent_extra=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+        conclusions = result["retrievalDiagnostics"]["independentConclusions"]
+        self.assertTrue(any(item["clauseId"] == "5.9.3.e" for item in conclusions))
 
     def test_higher_candidate_can_locate_omitted_evidence_in_review(self):
         result = self.run_case("bare_with_evidence")
