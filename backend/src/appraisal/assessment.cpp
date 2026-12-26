@@ -628,6 +628,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             std::string grade;
             bool reviewOnly = false;
             bool pending = false;
+            bool excluded = false;
             Json verifiedChecks = Json::object();
             Json verifiedAlternatives = Json::array();
             Json reviewRequest = nullptr;
@@ -636,7 +637,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             size_t reviewOrigin = 0;
         };
         std::map<std::string, CandidateState> candidateStates;
-        std::set<std::string> excludedIds;
         // Keep only independently validated semantic checks. The evidence
         // produced during a failed proposal lives in a trial copy, so carry
         // its source checks forward and validate them again in the next trial.
@@ -730,14 +730,27 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return found != candidateStates.end() && found->second.pending && !found->second.reviewOnly;
         };
         auto clearPotential = [&](const std::string& id) {
-            if (hasPotential(id)) candidateStates.at(id).pending = false;
+            const auto found = candidateStates.find(id);
+            if (found != candidateStates.end()) {
+                found->second.pending = false;
+                found->second.excluded = false;
+            }
         };
         auto markPotential = [&](const std::string& id, const std::string& grade, bool reviewOnly) {
-            excludedIds.erase(id);
             auto& state = candidateStates[id];
+            state.excluded = false;
             state.grade = grade;
             state.reviewOnly = reviewOnly;
             state.pending = true;
+        };
+        auto markExcluded = [&](const std::string& id) {
+            auto& state = candidateStates[id];
+            state.pending = false;
+            state.excluded = true;
+        };
+        auto isExcluded = [&](const std::string& id) {
+            const auto found = candidateStates.find(id);
+            return found != candidateStates.end() && found->second.excluded;
         };
         auto reviewCanAffect = [&](const Json& candidate, size_t bestRank) {
             if (size_t(gradeRank(candidate.at("grade").get<std::string>())) <= bestRank) return true;
@@ -1585,8 +1598,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     const bool excluded = citations && confirmExclusions(material, Json::array({candidate}), scopedChecks, &evidence);
                     reviewValidation.push_back({{"clauseId", id}, {"reason", scopedChecks.empty() ? "no_checks" :
                         !citations ? "citation_outside_input" : excluded ? "excluded" : "exclusion_unconfirmed"}});
-                    if (excluded)
-                        { clearPotential(id); excludedIds.insert(id); }
+                    if (excluded) markExcluded(id);
                 }
             }
             const auto quote = answer.value("evidenceQuote", std::string{});
@@ -1672,8 +1684,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         }
                         if (!negatives.empty() && exclusionCitationsValid(negatives) &&
                             confirmExclusions(material, Json::array({candidate}), negatives, &evidence)) {
-                            clearPotential(id);
-                            excludedIds.insert(id);
+                            markExcluded(id);
                             if (input.type == "injury") rememberExclusions(negatives);
                         }
                     }
@@ -1848,7 +1859,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             const auto id = candidate.at("clauseId").get<std::string>();
                             const auto state = candidateStates.find(id);
                             if (candidate.value("reviewOnly", false) || size_t(gradeRank(candidate.at("grade").get<std::string>())) >= best ||
-                                excludedIds.count(id) || (state != candidateStates.end() &&
+                                isExcluded(id) || (state != candidateStates.end() &&
                                 (state->second.pending || !state->second.reviewRequest.is_null())) ||
                                 std::any_of(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
                                     return p.decision.refs.front().at("id") == id;
@@ -2022,7 +2033,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& batch : inputBatches)
                     for (const auto& id : batch.at("clauseIds")) sent.insert(id.get<std::string>());
                 const bool complete = std::all_of(allAllowed.begin(), allAllowed.end(), [&](const std::string& id) {
-                    return sent.count(id) && (batches.size() == 1 || id == batchSelectedClause || excludedIds.count(id));
+                    return sent.count(id) && (batches.size() == 1 || id == batchSelectedClause || isExcluded(id));
                 });
                 Strings validatedGrades;
                 for (const auto& p : proposals) appendUnique(validatedGrades, p.decision.grade.get<std::string>());
@@ -2292,7 +2303,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             reviewPassages(passages);
                             checks = confirmSiteMappings(id, std::move(checks));
                             if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence)) {
-                                clearPotential(id);
+                                markExcluded(id);
                                 rebuildComparison = true;
                             } else if (proposedGrade) {
                                 auto trial = evidence;
@@ -2373,7 +2384,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                                     &evidence, false, &validation);
                             comparison["pendingExclusions"].push_back({{"clauseId", otherId}, {"excluded", excluded},
                                                                       {"validation", validation}});
-                            if (excluded) clearPotential(otherId);
+                            if (excluded) markExcluded(otherId);
                             else {
                                 // A comparison can also supply a complete proof for a
                                 // nonselected candidate. Retain it for the next global
