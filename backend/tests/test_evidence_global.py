@@ -117,6 +117,12 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.reply({"choices": [{"finish_reason": "length", "message": {"content": ""}}]})
                         return
                     output = {"facts": [], "missingMaterials": [], "requiresReview": False, "conflicts": []}
+                    if independent_extra is True:
+                        for index, finding_quote in enumerate(("右股骨骨折不愈合", "左股骨粉碎性骨折"), 1):
+                            if finding_quote in context.get("description", ""):
+                                output["facts"].append({"id": f"F{index}", "eventId": "E1", "injuryId": f"I{index}",
+                                    "field": "clinical_finding", "value": finding_quote, "certainty": "reported",
+                                    "source": "description", "evidence": finding_quote})
                 else:
                     if extraction_gap:
                         ids = set(context.get("unprocessedPassageIds", []))
@@ -731,6 +737,11 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["grade"], "重伤二级")
         conclusions = result["retrievalDiagnostics"]["independentConclusions"]
         self.assertTrue(any(item["clauseId"] == "5.9.3.e" for item in conclusions))
+
+    def test_unbound_additional_proof_waits_for_global_comparison(self):
+        result = self.run_case(True, global_conflict=True, independent_extra="unbound")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["retrievalDiagnostics"]["independentConclusions"], [])
 
     def test_higher_candidate_can_locate_omitted_evidence_in_review(self):
         result = self.run_case("bare_with_evidence")

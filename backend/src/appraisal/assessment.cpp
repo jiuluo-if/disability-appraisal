@@ -1743,6 +1743,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                         const auto found = facts.find(fid.get<std::string>());
                                         if (found == facts.end()) continue;
                                         const auto& fact = *found->second;
+                                        if (fact.field.rfind("age_at_", 0) == 0 || fact.field == "injury_date" ||
+                                            fact.field == "assessment_date") continue;
                                         keys.insert("quote:" + Json::array({fact.source, fact.event, fact.evidence}).dump());
                                         if (!fact.injuryEntity.empty()) keys.insert("injury:" + fact.injuryEntity);
                                     }
@@ -1814,7 +1816,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             continue;
                         }
                         const auto keys = proofKeys(independent, extraEvidence);
-                        const bool overlaps = std::any_of(keys.begin(), keys.end(), [&](const auto& key) {
+                        const auto hasInjury = [](const auto& set) {
+                            return std::any_of(set.begin(), set.end(), [](const auto& key) { return key.rfind("injury:", 0) == 0; });
+                        };
+                        const bool overlaps = !hasInjury(used) || !hasInjury(keys) ||
+                            std::any_of(keys.begin(), keys.end(), [&](const auto& key) {
                             return used.count(key) != 0;
                         });
                         if (overlaps) {
