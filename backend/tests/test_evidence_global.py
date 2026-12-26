@@ -70,6 +70,15 @@ class GlobalAssessmentTest(unittest.TestCase):
                             if ("reviewRequests" in packet and
                                     [c["clauseId"] for c in packet.get("clauses", [])] == ["5.9.2.l"]):
                                 steps.append("global_split_budget")
+                    if compact_proof == "overflow" and content.startswith("{"):
+                        packet = json.loads(content)
+                        for clause in packet.get("clauses", []):
+                            logic = clause.get("logic", {})
+                            if (clause["clauseId"] == "5.9.3.e" and logic.get("op") == "any" and
+                                    len(logic.get("children", [])) > 1 and
+                                    any(c.get("state") == "satisfied" for c in logic["children"])):
+                                count = 12000
+                                steps.append("compact_budget")
                     if cross_checks == "review" and '"choices":[[' in content:
                         count = 9000
                     if budget_probe and content.lstrip().startswith("[") and '"clauseId"' in content:
@@ -113,6 +122,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                         if (logic.get("op") == "any" and len(logic.get("children", [])) > 1 and
                                 any(child.get("state") == "satisfied" for child in logic["children"])):
                             steps.append("full_proof")
+                        if (logic.get("op") == "any" and len(logic.get("children", [])) == 1 and
+                                logic["children"][0].get("state") == "satisfied"):
+                            steps.append("pruned_proof")
                     passages = {p["passageId"]: p["text"] for p in context.get("sourcePassages", [])}
                     if passage_split and context.get("sourcePassagesScoped") and "choices" not in context:
                         steps.append("source_scoped")
@@ -442,6 +454,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description += "资料归档完成。" * 600
             if global_split:
                 description += "".join(f"股骨骨折不愈合鉴别资料待核，资料序号{i}。" for i in range(160))
+            if compact_proof == "overflow":
+                description += "".join(f"股骨骨折复查资料待核，资料序号{i}。" for i in range(160))
             if global_conflict:
                 description += "左手背有一长4.2cm瘢痕。"
             if ribs:
@@ -530,7 +544,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                 self.assertIn("scoped", steps)
             if passage_split:
                 self.assertIn("source_scoped", steps)
-            if compact_proof:
+            if compact_proof == "overflow":
+                self.assertIn("compact_budget", steps)
+                self.assertIn("pruned_proof", steps)
+            elif compact_proof:
                 self.assertIn("full_proof", steps)
             if single_scope:
                 self.assertIn("single_scope", steps)
@@ -680,6 +697,10 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_complete_proof_retains_optional_branches_when_budget_allows(self):
         result = self.run_case(False, compact_proof=True)
+        self.assertEqual(result["status"], "preliminary")
+
+    def test_complete_proof_compacts_when_over_budget(self):
+        result = self.run_case(False, padding=True, compact_proof="overflow")
         self.assertEqual(result["status"], "preliminary")
 
     def test_single_candidate_splits_source_passages(self):
