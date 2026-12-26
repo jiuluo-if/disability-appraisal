@@ -641,6 +641,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool excluded = false;
             Json verifiedChecks = Json::object();
             Json verifiedAlternatives = Json::array();
+            Json exclusions = Json::array();
             Json reviewRequest = nullptr;
             bool reviewQueued = false;
             bool bindingPending = false;
@@ -812,7 +813,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             return checks;
         };
-        Json exclusionChecks = Json::array();
         bool globalNegativeProposed = false;
         Strings exclusionQuotes;
         auto sameExclusion = [](const Json& prior, const Json& check) {
@@ -822,9 +822,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         auto rememberExclusions = [&](const Json& checks) {
             for (const auto& check : checks) {
-                const bool duplicate = std::any_of(exclusionChecks.begin(), exclusionChecks.end(),
+                const auto condition = check.value("conditionId", std::string{});
+                const auto separator = condition.rfind(':');
+                if (separator == std::string::npos) continue;
+                auto& exclusions = candidateStates[condition.substr(0, separator)].exclusions;
+                const bool duplicate = std::any_of(exclusions.begin(), exclusions.end(),
                     [&](const Json& prior) { return sameExclusion(prior, check); });
-                if (!duplicate) exclusionChecks.push_back(check);
+                if (!duplicate) exclusions.push_back(check);
             }
         };
         Json inputBatches = Json::array();
@@ -2740,6 +2744,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 evidence = std::move(bestEvidence);
             Json exclusionComparison = nullptr;
             Json exclusionValidation = Json::array();
+            Json exclusionChecks = Json::array();
+            for (const auto& [id, state] : candidateStates)
+                for (const auto& check : state.exclusions) exclusionChecks.push_back(check);
             // A plausible unresolved injury clause prevents a global negative
             // conclusion even when a different batch supplied exclusions.
             bool globallyExcluded = !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
