@@ -968,6 +968,32 @@ int main(int argc, char** argv) {
     {
         auto standard = catalog("injury");
         for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.3.4.b")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "condition"}, {"sourceText", "开放性颞骨骨折"}, {"conditionText", "开放性颞骨骨折"},
+                    {"factMatch", {{"field", "diagnosis"}, {"values", Json::array({"开放性颞骨骨折"})}}}
+                }}};
+        std::vector<Source> sources{{"description", normalize("开放性颞骨骨折")}};
+        Material material(sources, "");
+        Evidence evidence;
+        Fact fact{};
+        fact.id = "F1"; fact.field = "clinical_finding"; fact.value = "开放性颞骨骨折";
+        fact.evidence = "开放性颞骨骨折"; fact.source = "description"; fact.event = "E1";
+        fact.eligible = true; fact.certainty = "reported";
+        evidence.facts.push_back(fact);
+        if (checkClause(standard, "5.3.4.b", material, evidence) != true) {
+            std::cerr << "A complete literal finding must survive a different extraction field\n";
+            return 1;
+        }
+        evidence.facts.front().eligible = false;
+        if (checkClause(standard, "5.3.4.b", material, evidence) == true) {
+            std::cerr << "An ineligible literal finding cannot establish a condition\n";
+            return 1;
+        }
+    }
+    {
+        auto standard = catalog("injury");
+        for (auto& clause : standard.document["clauses"])
             if (clause.at("id") == "5.9.3.e") {
                 auto leaf = clause.at("conditionLogic").at("logic").at("children").at(0);
                 clause["conditionLogic"]["logic"] = leaf;

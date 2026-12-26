@@ -9,6 +9,7 @@ namespace {
 bool semanticSite(const std::string& condition, const std::string& quote);
 const std::vector<Strings>& anatomicalGroups();
 std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote);
+bool requiresInjuryLink(const Json& node);
 }
 static bool medicalFact(const Fact& fact) {
     return fact.eligible && fact.field.rfind("age_at_", 0) != 0 && fact.field != "injury_date" &&
@@ -1058,6 +1059,15 @@ Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
     std::set<std::string> excludedSides;
     bool ambiguous = false;
     bool measured = node.contains("predicate");
+    auto matchesFinding = [&](const Fact& fact) {
+        const auto finding = node.value("conditionText", node.value("sourceText", std::string{}));
+        if (matchWords(node.at("factMatch"), fact, finding)) return true;
+        // An independently eligible, verbatim complete finding can be indexed
+        // under another field. Do not infer quantities or causal relations.
+        return medicalFact(fact) && length16(finding) >= 4 && normalize(fact.evidence) == normalize(finding) &&
+               !hasQuantifiedRequirement(finding) && !requiresInjuryLink(node) &&
+               surgeryNecessitySupported(finding, fact.evidence) && surgicalInjurySupported(finding, fact.evidence);
+    };
     std::map<std::string, std::vector<const Fact*>> unknownAgeReadings;
     for (const auto& f : ctx.evidence.facts) {
         if (f.source != "description")
@@ -1066,7 +1076,7 @@ Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
             const auto finding = node.value("conditionText", node.value("sourceText", std::string{}));
             const bool relevant = measured ? fitsMeasurement(node.at("predicate"), f, ctx.evidence.facts) :
                 (f.certainty == "excluded" ? semanticSite(finding, f.evidence) && explicitNegation(node.at("factMatch"), f.evidence)
-                                           : matchWords(node.at("factMatch"), f, finding));
+                                           : matchesFinding(f));
             disputedRelevant |= relevant;
             continue;
         }
@@ -1091,8 +1101,7 @@ Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
             continue;
         }
         if (measured ? !fitsMeasurement(node["predicate"], f, ctx.evidence.facts)
-                     : !matchWords(node["factMatch"], f,
-                                   node.value("conditionText", node.value("sourceText", std::string{}))))
+                     : !matchesFinding(f))
             continue;
         const auto foundAge = ctx.ages.find(f.event);
         const auto age = foundAge == ctx.ages.end() ? EventAges{} : foundAge->second;
