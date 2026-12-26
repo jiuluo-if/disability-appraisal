@@ -5,6 +5,7 @@
 #include <ctime>
 #include <limits>
 #include <memory>
+#include <utility>
 
 namespace appraisal {
 namespace {
@@ -460,7 +461,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             return true;
         };
-        auto storeProposal = [&](Decision decision, Evidence trial, Json independent) {
+        auto storeProposal = [&](Decision decision, auto&& trial, Json independent) {
             // Repeated batches may return the same proof. Retain distinct
             // evidence and independent conclusions, but avoid comparing an
             // identical proposal with itself.
@@ -478,7 +479,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (saved.decision.grade == decision.grade && saved.decision.refs == decision.refs &&
                     saved.independent == independent) return;
             }
-            if (!snapshot) snapshot = std::make_shared<Evidence>(std::move(trial));
+            if (!snapshot) snapshot = std::make_shared<Evidence>(std::forward<decltype(trial)>(trial));
             proposals.push_back({std::move(decision), std::move(snapshot), std::move(independent)});
         };
         std::set<std::string> objectiveIds;
