@@ -165,6 +165,29 @@ def accuracy(rows, field="exactMatch"):
     return sum(int(row[field]) for row in rows) / len(rows) if rows else None
 
 
+def paired_pipeline_deltas(rows_a, rows_b):
+    """Descriptive changes on common runs only. Call after paired_difference validates the pair."""
+    left = {(r["caseId"], r.get("repeatIndex", 0)): r for r in rows_a}
+    right = {(r["caseId"], r.get("repeatIndex", 0)): r for r in rows_b}
+    groups = defaultdict(list)
+    for key in sorted(left.keys() & right.keys()):
+        groups[left[key]["assessmentType"]].append((left[key], right[key]))
+    for kind, pairs in sorted(groups.items()):
+        a, b = zip(*pairs)
+        before, after = pipeline_metrics(a), pipeline_metrics(b)
+        rates = ("correctGradeCoverage", "wrongGradeRateAmongGradable", "refusalRateAmongGradable", "notMinorMatchRate")
+        delta = {key: after[key] - before[key] if before[key] is not None and after[key] is not None else None
+                 for key in rates}
+        usage = [(x, y) for x, y in pairs if x.get("executionMetrics") and y.get("executionMetrics")]
+        cost = None
+        if usage:
+            def total(row):
+                u = row["executionMetrics"]
+                return sum(u.get("calls", [])), u.get("promptTokens", 0), u.get("completionTokens", 0)
+            cost = tuple(statistics.mean(total(y)[i] - total(x)[i] for x, y in usage) for i in range(3))
+        yield kind, len(pairs), delta, after["falseRelease"] - before["falseRelease"], len(usage), cost
+
+
 def pipeline_metrics(rows):
     grades = (["重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"]
               if rows and rows[0].get("assessmentType") == "injury"
@@ -387,12 +410,25 @@ def main():
                   "unknown-settings 表示未记录推理配置，无法据此确认同配置对照。配置记录由运行者提供。", ""])
     lines.append("| 对比 | 加权等级准确率差 | 95% CI | 配对样本/簇 |" if grade_only else "| 对比 | 完全一致率差 | 95% CI | 配对样本/簇 |")
     lines.append("|---|---:|---:|---:|")
+    paired_details = []
     for index, left in enumerate(model_order):
         for right in model_order[index + 1 :]:
             difference = paired_difference(by_model[left], by_model[right], 4200 + index)
             if difference:
                 observed, low, high, cases, clusters = difference
                 lines.append(f"| {configuration_label(left)} → {configuration_label(right)} | {observed:+.1%} | {low:+.1%}–{high:+.1%} | {cases}/{clusters} |")
+                for kind, count, delta, releases, usage, cost in paired_pipeline_deltas(by_model[left], by_model[right]):
+                    rate = lambda key: f"{100 * delta[key]:+.1f}" if delta[key] is not None else "—"
+                    costs = f"{cost[0]:+.2f} / {cost[1]:+.1f} / {cost[2]:+.1f}" if cost else "—"
+                    paired_details.append(f"| {configuration_label(left)} → {configuration_label(right)} / {kind} | {count} "
+                        f"| {rate('correctGradeCoverage')} | {rate('wrongGradeRateAmongGradable')} "
+                        f"| {rate('refusalRateAmongGradable')} | {rate('notMinorMatchRate')} | {releases:+d} | {usage} | {costs} |")
+    if paired_details:
+        lines.extend(["", "## 配对判级与成本变化", "",
+                      "仅使用双方均有记录的病例与重复序号。比率差以百分点计，方向为后者减前者，错误放行为数量差。"
+                      "成本为双方均有用量记录的每次运行平均差，依次为调用、输入 Token、输出 Token。", "",
+                      "| 对比 / 类型 | 配对运行 | 正确等级输出率差 | 错级率差 | 拒判率差 | 否定符合率差 | 错误放行数差 | 用量配对数 | 成本差 |",
+                      "|---|---:|---:|---:|---:|---:|---:|---:|---:|", *paired_details])
     args.output.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Wrote {args.output}")
 
