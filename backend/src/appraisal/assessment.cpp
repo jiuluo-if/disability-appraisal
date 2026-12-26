@@ -202,8 +202,7 @@ std::vector<Source> transcribe(const Input& input, const Model& model, std::stri
         if (text != raw) appendUnique(warnings, "已移除图片中的鉴定结论或标准引用。");
         if (text.empty()) continue;
         texts.push_back("【图片" + std::to_string(n) + "】\n" + text);
-        if (!text.empty())
-            sources.push_back({"image-" + std::to_string(n), normalize(text)});
+        sources.push_back({"image-" + std::to_string(n), normalize(text)});
         for (const auto& issue : page["issues"])
             appendUnique(warnings, "图片" + std::to_string(n) + "：" + issue.get<std::string>());
     }
@@ -278,7 +277,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
     constexpr int minimumExtractionChunk = 128;
     const std::string sourceText = input.description + "\n" + recognized;
     const int extractionChunk = model.config.chunkChars ? model.config.chunkChars : (evidenceDriven ? 5000 : 0);
-    const bool splitSources = evidenceDriven || (extractionChunk && (model.config.chunkChars || length16(sourceText) > extractionChunk));
+    const bool splitSources = evidenceDriven || model.config.chunkChars != 0;
     if (evidenceDriven && !material.reviewReason.empty()) {
         // Event scope is unresolved before extraction. No model can select
         // the user's event from a date that is missing or ambiguous.
@@ -286,14 +285,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             extractionCoverage.push_back({{"sourceId", source.id}, {"start", 0},
                                           {"end", length16(source.text)}, {"status", "event_scope_review"}});
     } else if (!splitSources) {
-        std::string prompt = evidenceDriven ? std::string(contract::evidenceFactPrompt)
-                                            : std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
+        std::string prompt = std::string(contract::factPrompt) + "\n\n" + contract::measurementPrompt;
         nlohmann::ordered_json body = {{"description", input.description}, {"recognizedText", recognized}};
         if (!input.date.empty()) {
             prompt += "\n\n" + std::string(contract::selectedDatePrompt);
             body["assessmentContext"] = {{"selectedInjuryDate", input.date}};
         }
-        if (!evidenceDriven) prompt +=
+        prompt +=
             "\n\n输出版本：" + std::string(contract::factPromptVersion) +
             "\n\n候选条款核验所需事实清单（字段名: 可接受取值短语，| 分隔）：\n" +
             standard.hints(standard.search(sourceText, 40)) +
