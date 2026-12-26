@@ -402,6 +402,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.warnings = evidence.reviewReasons;
             appendUnique(decision.warnings, material.reviewReason);
         }
+        if (input.description.empty() && !input.images.empty()) {
+            decision.status = "needs_review";
+            appendUnique(decision.missing, "请核对图片原件并提供经核实的诊疗文字，以便判级。");
+        }
         if (incompleteExtraction && decision.status != "needs_review")
             appendUnique(warnings, "部分原文事实提取不完整，已将对应原文保留在判级核验输入中。");
     } else {

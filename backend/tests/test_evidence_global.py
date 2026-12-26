@@ -1,4 +1,5 @@
 """Exercise global pending-clause validation with a local synthetic model."""
+import base64
 import json
 import os
 import socket
@@ -21,7 +22,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
                  joint_comparison=False, direct_batch=False, single_scope=False, global_split=False, compact_proof=False,
-                 unanswered_higher=False, independent_injury=False, independent_extra=False):
+                 unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -86,6 +87,12 @@ class GlobalAssessmentTest(unittest.TestCase):
                         count = 9000
                     self.reply({"tokens": [0] * (12000 if global_full else count)})
                     return
+                properties = request["response_format"]["json_schema"]["schema"]["properties"]
+                if image_only and "pages" in properties:
+                    steps.append("transcribed")
+                    self.reply({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+                        "pages": [{"imageIndex": 1, "text": "右膝关节未见骨折。", "issues": []}]}, ensure_ascii=False)}}]})
+                    return
                 context = json.loads(request["messages"][1]["content"])
                 if (global_split and context.get("sourcePassagesScoped") and context.get("facts") == [] and
                         "reviewRequests" in context and
@@ -94,7 +101,6 @@ class GlobalAssessmentTest(unittest.TestCase):
                     steps.append("global_piece")
                 if padding == "overflow" and context.get("sourcePassagesScoped") and "choices" not in context:
                     steps.append("targeted_overflow")
-                properties = request["response_format"]["json_schema"]["schema"]["properties"]
                 if direct_batch and "checks" in properties and "clauses" in context:
                     condition_ids = {leaf["conditionId"] for clause in context["clauses"]
                                      for leaf in leaves(clause["logic"]) if "conditionId" in leaf}
@@ -507,6 +513,12 @@ class GlobalAssessmentTest(unittest.TestCase):
             body = json.dumps({"assessmentType": "disability" if joint_comparison else "injury",
                                "treatmentStatus": "stable" if joint_comparison else "unknown", "description": description,
                                "forceReanalysis": True}, ensure_ascii=False).encode()
+            if image_only:
+                payload = json.loads(body)
+                payload["description"] = ""
+                payload["images"] = [{"mimeType": "image/jpeg", "data": base64.b64encode(
+                    b"\xff\xd8\xff" + b"\x00" * 16 + b"\xff\xd9").decode()}]
+                body = json.dumps(payload, ensure_ascii=False).encode()
             request = urllib.request.Request(base + "/api/analyze", body, {"Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(request, timeout=60) as response:
@@ -514,6 +526,12 @@ class GlobalAssessmentTest(unittest.TestCase):
             except urllib.error.HTTPError as error:
                 self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps[-20:]}")
             diagnostics = result.get("retrievalDiagnostics") or {}
+            if image_only:
+                self.assertIn("transcribed", steps)
+                self.assertEqual(result["status"], "needs_review")
+                self.assertIsNone(result["grade"])
+                self.assertEqual(result["executionMetrics"]["calls"][2:], [0, 0])
+                return result
             if joint_comparison:
                 self.assertIn("joint_comparison", steps, (result["status"], steps))
                 return result
@@ -622,6 +640,9 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(sum(result["executionMetrics"]["calls"]), 2)
         proposals = result["retrievalDiagnostics"]["validatedProposals"]
         self.assertEqual(sum(ref["id"] == "5.2.5.d" for p in proposals for ref in p["references"]), 1)
+
+    def test_image_only_skips_unverifiable_grading(self):
+        self.run_case(False, image_only=True)
 
     def test_global_comparison_keeps_distinct_joint_evidence(self):
         self.assertEqual(self.run_case(False, joint_comparison=True)["status"], "preliminary")
