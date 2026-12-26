@@ -380,8 +380,6 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="review", clauseId=None, checks=[{
                             "conditionId": leaf["conditionId"], "quote": quote, "passageId": passage["passageId"],
                             "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
-                        if context.get("sourcePassagesScoped") and context.get("facts") == []:
-                            output.update(status="grade", clauseId="5.9.2.l")
                     elif single_scope and "5.9.2.l" in clauses and any(quote in p for p in passages.values()):
                         leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                     if "conditionId" in l and "不愈合" in l.get("text", ""))

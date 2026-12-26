@@ -2280,7 +2280,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence)) {
                                 markExcluded(id);
                                 rebuildComparison = true;
-                            } else if (proposedGrade) {
+                            } else {
+                                // A review may return usable condition evidence
+                                // without selecting a grade. Validate it now;
+                                // the global comparison still decides applicability.
                                 auto trial = evidence;
                                 auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, checks, material, trial));
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
