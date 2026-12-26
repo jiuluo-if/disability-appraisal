@@ -582,7 +582,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             baseDecision.refs = Json::array();
         }
         Decision bestDecision = decision;
-        Evidence bestEvidence = evidence;
+        Evidence bestEvidence;
         bool additionalNeedsComparison = false;
         std::map<std::string, std::string> retrievalGroups;
         auto indexRetrievalGroups = [&](const Json& candidates) {
