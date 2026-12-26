@@ -762,7 +762,8 @@ int main(int argc, char** argv) {
                 Json bindingReplay = nullptr;
                 Json unresolvedCause = nullptr;
                 if (std::any_of(validation.begin(), validation.end(), [](const Json& item) {
-                        return item.value("reason", std::string{}) == "condition_or_injury_binding_unresolved";
+                        const auto reason = item.value("reason", std::string{});
+                        return reason == "condition_or_injury_binding_unresolved" || reason == "condition_evidence_incomplete";
                     })) {
                     unresolvedCause = candidate == replayCandidates.end() ? "candidate_not_retrieved" : "condition_evidence_incomplete";
                     if (candidate != replayCandidates.end()) {
@@ -1417,7 +1418,7 @@ int main(int argc, char** argv) {
         auto decision = confirmModelClause(standard, material, evidence, "5.5.2.e", Json::array(), true);
         const auto trace = decision.diagnostics.value("conditionValidation", Json::array());
         if (std::none_of(trace.begin(), trace.end(), [](const Json& item) {
-                return item.value("reason", std::string{}) == "condition_or_injury_binding_unresolved";
+                return item.value("reason", std::string{}) == "condition_evidence_incomplete";
             })) {
             std::cerr << "Unresolved proposals must expose a review reason\n";
             ++failures;
@@ -3016,7 +3017,12 @@ int main(int argc, char** argv) {
         const bool matched = result.status == "preliminary" &&
             result.refs.front().at("conditions").at(0).at("factIds") == Json::array({"F2"});
         evidence.facts[2].injuryEntity = "I3";
-        if (!matched || confirmModelClause(standard, material, evidence, "5.6.2.d", Json::array(), true).status == "preliminary") {
+        const auto unbound = confirmModelClause(standard, material, evidence, "5.6.2.d", Json::array(), true);
+        const auto trace = unbound.diagnostics.value("conditionValidation", Json::array());
+        const bool bindingReason = std::any_of(trace.begin(), trace.end(), [](const Json& item) {
+            return item.value("reason", std::string{}) == "condition_or_injury_binding_unresolved";
+        });
+        if (!matched || unbound.status == "preliminary" || !bindingReason) {
             std::cerr << "Nested alternatives must share a coherent injury with the required condition\n";
             ++failures;
         }

@@ -1430,6 +1430,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (validation.is_array())
                     for (const auto& item : validation) {
                         const auto reason = item.value("reason", std::string{});
+                        // Leaf-level reasons already identify the missing work.
+                        // A clause-wide incomplete marker adds no locator.
+                        if (reason == "condition_evidence_incomplete") continue;
                         if (optionalAlternatives.count(item.value("conditionId", std::string{}))) continue;
                         if (reason != "objective_satisfied" && reason != "objective_contradicted" &&
                             reason != "semantic_supported" && reason != "measurement_verified")

@@ -3485,9 +3485,25 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     if (!indexed.empty() && indexed.rbegin()->first >= index)
         return reject("unknown_condition_id");
     if (met.met != true) {
-        if (evidenceDriven && !met.met.has_value())
+        if (evidenceDriven && !met.met.has_value()) {
+            size_t leafIndex = 0;
+            std::function<bool(const Json&)> independentlyProven = [&](const Json& node) {
+                const auto op = node.at("op").get<std::string>();
+                if (op != "all" && op != "any") {
+                    const auto at = leafIndex++;
+                    return at < conditions.size() && conditions.at(at).value("met", Json(nullptr)) == true;
+                }
+                bool result = op == "all" && !node.at("children").empty();
+                for (const auto& child : node.at("children")) {
+                    const bool proven = independentlyProven(child);
+                    result = op == "all" ? result && proven : result || proven;
+                }
+                return result;
+            };
+            const bool binding = independentlyProven(root);
             decision.diagnostics["conditionValidation"].push_back({{"conditionId", id},
-                {"reason", "condition_or_injury_binding_unresolved"}});
+                {"reason", binding ? "condition_or_injury_binding_unresolved" : "condition_evidence_incomplete"}});
+        }
         return decision;
     }
     const auto disputed = disputedFactIds(evidence);
