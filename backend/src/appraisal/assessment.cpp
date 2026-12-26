@@ -32,7 +32,7 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
                     "未知条件填unknown，缺少记录不能作为反证。"
                     "checks可包含本批其他复核请求的条件。逐条核查所有请求，明确反证或未知均保留。"
                     "any已有满足分支时优先复用，先核对外层all尚未满足的条件及同一损伤关系。"
-                    "每个conditionId只输出一次。relation表示条件结论及原文关系。"
+                    "同一conditionId仅在存在独立损伤证明或相互冲突的原文时分别输出，避免重复引文。relation表示条件结论及原文关系。"
                     "relation描述证据对条件的结论。条件不成立且有明确反证填contradiction，未知填unknown。"
                     "direct仅用于原文直接满足条件，医学改写用synonym或subtype，因果关系用causal并引用伤因。"
                     "已核实条件无需重复引用。其他有原文支持且可能改变等级或属于独立损伤的候选"

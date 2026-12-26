@@ -95,6 +95,11 @@ class GlobalAssessmentTest(unittest.TestCase):
                 if padding == "overflow" and context.get("sourcePassagesScoped") and "choices" not in context:
                     steps.append("targeted_overflow")
                 properties = request["response_format"]["json_schema"]["schema"]["properties"]
+                if direct_batch and "checks" in properties and "clauses" in context:
+                    condition_ids = {leaf["conditionId"] for clause in context["clauses"]
+                                     for leaf in leaves(clause["logic"]) if "conditionId" in leaf}
+                    if properties["checks"]["maxItems"] < min(256, 2 * len(condition_ids)):
+                        raise AssertionError("同一条件须允许独立损伤或冲突证据分别返回")
                 if retry_contract and "facts" not in properties:
                     instruction = request["messages"][0]["content"]
                     if not retry_instructions:

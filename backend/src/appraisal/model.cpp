@@ -405,9 +405,12 @@ Json Model::complete(Stage stage, const std::string& system, const OrderedJson& 
                     if (emptyAllowed) valuesJson.push_back("");
                     return OrderedJson{{"enum", valuesJson}};
                 };
-                // One verdict per supplied condition is sufficient. A conflict
-                // belongs in the verdict, rather than repeated check objects.
-                spec["properties"]["checks"]["maxItems"] = std::min<size_t>(256, conditions.size());
+                // A condition can have independent injury witnesses or
+                // opposing source findings. Keep room for both in one call.
+                const size_t witnesses = std::max({size_t(2), facts.size(), passages.size()});
+                const size_t limit = conditions.empty() ? 0 :
+                    conditions.size() > 256 / witnesses ? 256 : conditions.size() * witnesses;
+                spec["properties"]["checks"]["maxItems"] = std::min<size_t>(256, limit);
                 if (!conditions.empty())
                     check["properties"]["conditionId"] = enumerationFor(conditions, false);
                 check["properties"]["passageId"] = enumerationFor(passages, true);
