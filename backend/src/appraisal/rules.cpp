@@ -2979,7 +2979,36 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             if (status != "satisfied" && status != "contradicted") continue;
             auto& scope = scopes[check.at("conditionId").get<std::string>()];
             const auto injury = checkInjury(check);
-            if (!injury) scope.unbound = true;
+            // Scope pruning is irreversible. A grounded negative quote about
+            // another finding cannot remove a witness for this condition.
+            bool scopedNegative = true;
+            if (status == "contradicted") {
+                const auto cid = check.at("conditionId").get<std::string>();
+                const auto prefix = id + ":";
+                size_t leaf = leaves.size();
+                if (cid.rfind(prefix, 0) == 0) {
+                    const auto parsed = std::from_chars(cid.data() + prefix.size(), cid.data() + cid.size(), leaf);
+                    if (parsed.ec != std::errc{} || parsed.ptr != cid.data() + cid.size()) leaf = leaves.size();
+                }
+                auto quote = normalize(check.value("quote", std::string{}));
+                const auto negatives = matches(quote, R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名))([^,。！？;、\n]{1,80}))");
+                scopedNegative = false;
+                if (leaf < leaves.size() && check.value("relation", "") == "contradiction")
+                    for (const auto& negative : negatives) {
+                        const auto pos = quote.find(negative.group[0]);
+                        if (pos == std::string::npos) continue;
+                        auto prefixText = quote.substr(0, pos);
+                        for (const std::string separator : {",", "，", "。", ";", "；", "、", "\n"}) {
+                            const auto boundary = prefixText.rfind(separator);
+                            if (boundary != std::string::npos) prefixText.erase(0, boundary + separator.size());
+                        }
+                        auto finding = prefixText + negative.group[1];
+                        // Only an exact finding in the negative's own clause
+                        // can establish a scope for pruning other proofs.
+                        scopedNegative |= exactLeaf(leaf, finding);
+                    }
+            }
+            if (!injury || !scopedNegative) scope.unbound = true;
             else (status == "satisfied" ? scope.positive : scope.negative).insert(*injury);
         }
         for (auto it = scopedChecks.begin(); it != scopedChecks.end();) {

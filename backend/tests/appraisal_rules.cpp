@@ -3620,7 +3620,7 @@ int main(int argc, char** argv) {
     }
     {
         const auto& standard = catalog("injury");
-        std::vector<Source> sources{{"description", normalize("左眶内壁骨折。右眶内壁未见骨折。右眶内壁骨折。")}};
+        std::vector<Source> sources{{"description", normalize("左眶内壁骨折。右眶内壁未见骨折。右眶内壁骨折。右眶内壁未见积液。")}};
         Material material(sources, "");
         Evidence evidence;
         Fact positive{};
@@ -3661,6 +3661,18 @@ int main(int argc, char** argv) {
         checks.push_back(extra);
         std::swap(evidence.facts[0], evidence.facts[2]);
         const auto remaining = confirmModelClause(standard, material, evidence, "5.2.5.d", checks, true);
+        auto unrelatedEvidence = evidence;
+        Fact unrelated = negative;
+        unrelated.id = "F4"; unrelated.evidence = "右眶内壁未见积液";
+        unrelated.refs = Json::array({{{"passageId", material.passages[3].id()}}});
+        unrelatedEvidence.facts.push_back(unrelated);
+        auto unrelatedChecks = checks;
+        for (auto& check : unrelatedChecks)
+            if (check.at("status") == "contradicted") {
+                check["quote"] = unrelated.evidence;
+                check["passageId"] = material.passages[3].id();
+            }
+        const auto unrelatedResult = confirmModelClause(standard, material, unrelatedEvidence, "5.2.5.d", unrelatedChecks, true);
         bool disputedWitness = false;
         if (remaining.status == "preliminary") {
             const auto& ref = remaining.refs.front();
@@ -3674,7 +3686,7 @@ int main(int argc, char** argv) {
         }
         if (first.status != "preliminary" || unknownFirst.status != first.status || unknownLast.status != first.status ||
             reversed.status != "preliminary" || conflict.status == "preliminary" ||
-            remaining.status != "preliminary" || disputedWitness) {
+            remaining.status != "preliminary" || disputedWitness || unrelatedResult.status == "preliminary") {
             std::cerr << "Opposing checks must respect distinct injury identities and input order\n";
             ++failures;
         }
