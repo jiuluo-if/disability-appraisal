@@ -115,6 +115,15 @@ bool contradictory(const Fact& a, const Fact& b) {
     };
     if (side(a.evidence) * side(b.evidence) < 0)
         return false;
+    // Separate injuries within one extraction batch can each have their own
+    // count. Aggregate readings still share the event-wide scope.
+    if ((a.field == "fractured_rib_count" || a.field == "fracture_site_count") &&
+        a.aggregateRegion.empty() && b.aggregateRegion.empty() && a.parents.size() <= 1 && b.parents.size() <= 1 &&
+        !a.injuryEntity.empty() && !b.injuryEntity.empty() && a.injuryEntity != b.injuryEntity) {
+        const auto x = a.injuryEntity.rfind(':'), y = b.injuryEntity.rfind(':');
+        if (x != std::string::npos && y != std::string::npos &&
+            a.injuryEntity.substr(0, x) == b.injuryEntity.substr(0, y)) return false;
+    }
     if (a.value == b.value)
         return (a.certainty == "excluded" && (b.eligible || b.certainty == "uncertain")) ||
                (b.certainty == "excluded" && (a.eligible || a.certainty == "uncertain"));

@@ -7,6 +7,28 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            Fact a{};
+            a.id = "F1"; a.field = "fracture_site_count"; a.value = 2; a.number = 2;
+            a.evidence = "检查记载两处骨折"; a.source = "description"; a.event = "E1";
+            a.injuryEntity = "description:0:I1"; a.eligible = true; a.certainty = "reported";
+            Fact b = a;
+            b.id = "F2"; b.value = 3; b.number = 3; b.evidence = "复查记载三处骨折";
+            b.injuryEntity = "description:0:I2";
+            for (int scope = 0; scope < 3; ++scope) {
+                Evidence counts;
+                auto second = b;
+                auto first = a;
+                if (scope == 1) second.injuryEntity = first.injuryEntity;
+                if (scope == 2) first.aggregateRegion = second.aggregateRegion = "limb_long_bone";
+                counts.facts = {first, second};
+                finalizeEvidence(counts);
+                if (counts.conflicts.empty() != (scope == 0)) {
+                    std::cerr << "Count conflicts must respect independent injury and aggregate scope\n";
+                    return 1;
+                }
+            }
+        }
+        {
             Evidence evidence;
             Fact base{};
             base.field = "clinical_finding"; base.value = "骨折"; base.evidence = "右股骨骨折";
