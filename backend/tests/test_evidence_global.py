@@ -80,8 +80,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                                     any(c.get("state") == "satisfied" for c in logic["children"])):
                                 count = 12000
                                 steps.append("compact_budget")
-                    if cross_checks == "review" and '"choices":[[' in content:
-                        count = 9000
+                    if cross_checks == "review" and '"choices"' in content and '"clauses"' in content:
+                        count = 12000
                     if budget_probe and content.lstrip().startswith("[") and '"clauseId"' in content:
                         count = 9000
                     self.reply({"tokens": [0] * (12000 if global_full else count)})
@@ -380,6 +380,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                         output.update(status="review", clauseId=None, checks=[{
                             "conditionId": leaf["conditionId"], "quote": quote, "passageId": passage["passageId"],
                             "factIds": [], "relation": "subtype", "rationale": "明确不愈合"}])
+                        if context.get("sourcePassagesScoped") and context.get("facts") == []:
+                            output.update(status="grade", clauseId="5.9.2.l")
                     elif single_scope and "5.9.2.l" in clauses and any(quote in p for p in passages.values()):
                         leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
                                     if "conditionId" in l and "不愈合" in l.get("text", ""))

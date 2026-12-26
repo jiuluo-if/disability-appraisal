@@ -1947,50 +1947,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         for (const auto& proposal : proposals)
                             if (proposal.decision.grade.is_string())
                                 bestRank = std::min(bestRank, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
-                        // Estimate the global packet with full references and
-                        // quotes. If it fits comfortably, the global comparison
-                        // can resolve these same conditions in one call.
-                        OrderedJson estimate = {{"choices", OrderedJson::array()}, {"evidence", OrderedJson::array()},
-                                                {"clauses", compactClauses(reviewCandidates)},
-                                                {"sourcePassages", OrderedJson::array()}, {"reviewRequests", OrderedJson::array()}};
+                        // The global comparison budgets its actual compact
+                        // packet and splits unresolved candidates if needed.
+                        Json remaining = Json::array();
                         for (const auto& candidate : reviewCandidates) {
                             const auto id = candidate.at("clauseId").get<std::string>();
-                            if (reviewRequest(id)) estimate["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
+                            const auto potential = candidateStates.find(id);
+                            if (hasPotential(id) && size_t(gradeRank(potential->second.grade)) < bestRank)
+                                appendUnique(deferredGlobalReviews, id);
+                            else
+                                remaining.push_back(candidate);
                         }
-                        std::set<std::string> estimatedFacts;
-                        for (const auto& proposal : proposals) {
-                            estimate["choices"].push_back(OrderedJson(proposal.decision.refs));
-                            std::set<std::string> usedIds;
-                            auto collectIds = [&](const Json& conditions) {
-                                for (const auto& condition : conditions)
-                                    for (const auto& id : condition.at("factIds")) usedIds.insert(id.get<std::string>());
-                            };
-                            for (const auto& ref : proposal.decision.refs) {
-                                collectIds(ref.at("conditions"));
-                                if (ref.contains("proofAlternatives"))
-                                    for (const auto& path : ref.at("proofAlternatives")) collectIds(path);
-                            }
-                            for (const auto& fact : proposal.evidence->facts)
-                                if (usedIds.count(fact.id) && estimatedFacts.insert(comparisonFactKey(fact).dump()).second)
-                                    estimate["evidence"].push_back({{"quote", fact.evidence}, {"sourceId", fact.source},
-                                        {"eventId", fact.event}, {"injuryId", fact.injuryEntity}, {"id", fact.id}});
-                        }
-                        for (const auto& p : material.passages)
-                            if (material.inScope(p))
-                                estimate["sourcePassages"].push_back({{"passageId", p.id()}, {"sourceId", p.source},
-                                    {"eventId", p.event}, {"text", p.text}});
-                        if (withinBudget(estimate.dump(), 8500)) {
-                            Json remaining = Json::array();
-                            for (const auto& candidate : reviewCandidates) {
-                                const auto id = candidate.at("clauseId").get<std::string>();
-                                const auto potential = candidateStates.find(id);
-                                if (hasPotential(id) && size_t(gradeRank(potential->second.grade)) < bestRank)
-                                    appendUnique(deferredGlobalReviews, id);
-                                else
-                                    remaining.push_back(candidate);
-                            }
-                            reviewCandidates = std::move(remaining);
-                        }
+                        reviewCandidates = std::move(remaining);
                     }
                     partition(groupCandidates(reviewCandidates), true);
                 }
