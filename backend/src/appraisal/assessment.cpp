@@ -2264,7 +2264,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (passages.empty()) continue;
                             reviewPassages(passages);
                             checks = confirmSiteMappings(id, std::move(checks));
-                            if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence, true)) {
+                            if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence)) {
                                 clearPotential(id);
                                 rebuildComparison = true;
                             } else if (proposedGrade) {
@@ -2343,7 +2343,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (checks.empty()) continue;
                             Json validation = Json::array();
                             const bool excluded = confirmExclusions(material, Json::array({alternative}), checks,
-                                                                    &evidence, true, &validation);
+                                                                    &evidence, false, &validation);
                             comparison["pendingExclusions"].push_back({{"clauseId", otherId}, {"excluded", excluded},
                                                                       {"validation", validation}});
                             if (excluded) clearPotential(otherId);

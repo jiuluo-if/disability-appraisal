@@ -21,7 +21,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
                  joint_comparison=False, direct_batch=False, single_scope=False, global_split=False, compact_proof=False,
-                 unanswered_higher=False):
+                 unanswered_higher=False, independent_injury=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -156,6 +156,13 @@ class GlobalAssessmentTest(unittest.TestCase):
                         if any(r["clauseId"] == "5.9.2.c" for r in context.get("reviewRequests", [])):
                             steps.append("unanswered_review")
                             output.update(status="review", clauseId=None)
+                            if unanswered_higher == "excluded":
+                                leaf = next(l for l in leaves(clauses["5.9.2.c"]["logic"])
+                                            if "conditionId" in l and "肌瘫" in l.get("text", ""))
+                                passage = next(p for p in context["sourcePassages"] if "左手未见肌瘫" in p["text"])
+                                output["checks"] = [{"conditionId": leaf["conditionId"], "status": "contradicted",
+                                    "quote": "左手未见肌瘫", "passageId": passage["passageId"], "factIds": [],
+                                    "relation": "contradiction", "rationale": "原文明确排除肌瘫"}]
                         elif "choices" in context:
                             output = {"clauseId": "5.9.3.e", "reason": "核对骨折条例"}
                             if "status" in properties:
@@ -446,6 +453,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description = "左眶内壁骨折。\n三、鉴定结论：轻伤二级"
             elif unanswered_higher:
                 description = "右股骨粉碎性骨折。左正中神经肘部以上损伤。"
+                if unanswered_higher == "excluded":
+                    description += "左手未见肌瘫。"
             elif joint_comparison:
                 description = ("本次外伤后左肩关节活动度受限。关节功能丧失80%。"
                                "左肘关节活动度受限。关节功能丧失80%。左腕关节活动度受限。关节功能丧失80%。")
@@ -477,6 +486,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description += "".join(f"股骨骨折复查资料待核，资料序号{i}。" for i in range(160))
             if global_conflict:
                 description += "左手背有一长4.2cm瘢痕。"
+            if independent_injury:
+                description += "左桡骨骨折。"
             if ribs:
                 description += "左侧第1-6肋骨骨折。"
             body = json.dumps({"assessmentType": "disability" if joint_comparison else "injury",
@@ -715,6 +726,16 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(False, unanswered_higher=True)
         self.assertEqual(result["status"], "needs_review")
         self.assertIsNone(result["grade"])
+
+    def test_unbound_exclusion_keeps_review(self):
+        result = self.run_case(False, unanswered_higher="excluded")
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+
+    def test_clause_exclusion_allows_independent_injury(self):
+        result = self.run_case("excluded", independent_injury=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "轻伤一级")
 
     def test_overflow_resolves_pending_candidate_separately(self):
         result = self.run_case(True, padding="overflow")

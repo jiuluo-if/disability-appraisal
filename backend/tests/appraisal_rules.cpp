@@ -2135,6 +2135,17 @@ int main(int argc, char** argv) {
             std::cerr << "Verified contradictions must not require repeated model evidence\n";
             ++failures;
         }
+        Evidence evidence;
+        Fact negative{};
+        negative.id = "F1"; negative.certainty = "excluded"; negative.injuryEntity = "I1";
+        Fact independent{};
+        independent.id = "F2"; independent.eligible = true; independent.injuryEntity = "I2";
+        evidence.facts = {negative, independent};
+        if (!confirmExclusions(material, candidates, Json::array(), &evidence) ||
+            confirmExclusions(material, candidates, Json::array(), &evidence, true)) {
+            std::cerr << "Clause exclusion and whole-case coverage must have separate scopes\n";
+            ++failures;
+        }
         candidates[0]["logic"]["factIds"] = Json::array();
         if (confirmExclusions(material, candidates, Json::array(), nullptr)) {
             std::cerr << "A contradiction without proof must remain unknown\n";
