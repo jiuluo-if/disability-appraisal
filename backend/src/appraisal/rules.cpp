@@ -32,13 +32,26 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
                            const Material& material, const Evidence& evidence) {
     if (!candidate.contains("logic") || !validation.is_array() || !checks.is_array()) return false;
     std::map<std::string, const Json*> leaves;
-    std::function<void(const Json&)> collect = [&](const Json& node) {
-        if (node.contains("children")) {
-            for (const auto& child : node.at("children")) collect(child);
-        } else if (node.contains("conditionId"))
-            leaves.emplace(node.at("conditionId").get<std::string>(), &node);
+    std::function<bool(const Json&)> possible = [&](const Json& node) {
+        if (!node.contains("children"))
+            return !(node.value("locked", false) && node.value("state", "") == "contradicted");
+        const auto& children = node.at("children");
+        if (node.value("op", "") == "any") return std::any_of(children.begin(), children.end(), possible);
+        return !children.empty() && std::all_of(children.begin(), children.end(), possible);
     };
-    collect(candidate.at("logic"));
+    std::set<std::string> viable;
+    std::function<void(const Json&, bool)> collect = [&](const Json& node, bool open) {
+        // Evidence on a disproved alternative cannot support a different,
+        // still unknown path through the same clause.
+        open &= possible(node);
+        if (node.contains("children")) {
+            for (const auto& child : node.at("children")) collect(child, open);
+        } else if (node.contains("conditionId")) {
+            leaves.emplace(node.at("conditionId").get<std::string>(), &node);
+            if (open) viable.insert(node.at("conditionId").get<std::string>());
+        }
+    };
+    collect(candidate.at("logic"), true);
     // In an explicitly associated finding, evidence of the accompanying
     // symptom alone cannot establish the primary injury as a competitor.
     // Only apply this distinction when the primary text maps to a leaf.
@@ -60,7 +73,7 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
     for (const auto& item : validation) {
         const auto id = item.value("conditionId", std::string{});
         const auto leaf = leaves.find(id);
-        if (leaf == leaves.end()) continue;
+        if (leaf == leaves.end() || !viable.count(id)) continue;
         const auto reason = item.value("reason", std::string{});
         if (reason == "objective_satisfied" && leaf->second->contains("factIds")) {
             for (const auto& fid : leaf->second->at("factIds"))
@@ -110,6 +123,7 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
         }
     }
     if (primary.empty()) return !supported.empty();
+    if (std::none_of(primary.begin(), primary.end(), [&](const auto& id) { return viable.count(id) != 0; })) return false;
     if (std::any_of(primary.begin(), primary.end(), [&](const std::string& id) { return supported.count(id) != 0; }))
         return true;
     if (supported.empty()) return false;

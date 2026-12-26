@@ -257,6 +257,30 @@ int main(int argc, char** argv) {
             }
         }
         {
+            Material material(std::vector<Source>{{"description", normalize("右膝骨折。右膝活动受限。")}}, "");
+            Evidence evidence;
+            Fact fact{};
+            fact.id = "F1"; fact.field = "diagnosis"; fact.eligible = true;
+            evidence.facts.push_back(fact);
+            Json candidate = {{"text", "膝部损伤或者功能受限"}, {"logic", {{"op", "any"}, {"children", Json::array({
+                Json{{"op", "all"}, {"children", Json::array({
+                    Json{{"conditionId", "C:0"}, {"state", "satisfied"}, {"factIds", Json::array({"F1"})}},
+                    Json{{"conditionId", "C:1"}, {"state", "contradicted"}, {"locked", true}}
+                })}},
+                Json{{"conditionId", "C:2"}, {"state", "semantic_pending"}}
+            })}}}};
+            Json validation = Json::array({{{"conditionId", "C:0"}, {"reason", "objective_satisfied"}}});
+            if (medicalPendingSupport(candidate, validation, Json::array(), material, evidence)) {
+                std::cerr << "A disproved path cannot support an unrelated pending alternative\n";
+                return 1;
+            }
+            candidate["logic"]["children"][0]["children"][1]["state"] = "semantic_pending";
+            if (!medicalPendingSupport(candidate, validation, Json::array(), material, evidence)) {
+                std::cerr << "An open path must retain its medical support\n";
+                return 1;
+            }
+        }
+        {
             Material material(std::vector<Source>{{"description", normalize("腹痛。未见肝破裂。")}}, "");
             Evidence evidence;
             Fact injury{}, symptom{};
