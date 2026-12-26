@@ -1371,7 +1371,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 auto candidate = std::find_if(candidates.begin(), candidates.end(), [&](const Json& c) {
                     return c.at("clauseId") == id && !c.value("reviewOnly", false);
                 });
-                if (candidate == candidates.end() || reviewRequest(id)) return;
+                if (candidate == candidates.end()) return;
                 // A tree can have individually proven leaves while their
                 // injury binding remains unresolved. Expose those leaves for
                 // an explicit causal witness during the targeted review.
@@ -1430,9 +1430,20 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     }
                 }
                 auto& state = candidateStates[id];
+                const bool firstRequest = state.reviewRequest.is_null();
+                if (!state.reviewRequest.is_null()) {
+                    // A clause may be split across source batches. Keep prior
+                    // locators for conditions still unresolved in this trial.
+                    for (const auto& check : state.reviewRequest.at("priorChecks")) {
+                        const auto cid = check.value("conditionId", std::string{});
+                        if ((failed.count(cid) || failed.count(id)) && !optionalAlternatives.count(cid) &&
+                            std::find(prior.begin(), prior.end(), check) == prior.end())
+                            prior.push_back(check);
+                    }
+                }
                 state.reviewRequest = {{"clauseId", id}, {"validation", pendingValidation}, {"priorChecks", prior}};
                 state.reviewQueued = true;
-                state.reviewOrigin = inputBatches.size() - 1;
+                if (firstRequest) state.reviewOrigin = inputBatches.size() - 1;
             };
             auto rememberPotential = [&](const std::string& id, const Json& validation, const Json& checks,
                                          bool emptyPrimary = false) {
