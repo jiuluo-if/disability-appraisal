@@ -3776,6 +3776,22 @@ int main(int argc, char** argv) {
     }
     semantic("本次外伤后检查明确创伤性脑脓肿。", true);
     semantic("本次检查未见创伤性脑脓肿。", false);
+    {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"本次外伤导致脑脓肿", true}, {"并非外伤导致脑脓肿", false}}) {
+            std::vector<Source> sources{{"description", normalize(quote)}};
+            Material material(sources, "");
+            Evidence evidence;
+            Json checks = Json::array({{{"conditionId", "5.1.2.j:0"}, {"status", "satisfied"},
+                {"relation", "subtype"}, {"quote", quote}, {"passageId", material.passages.front().id()},
+                {"factIds", Json::array()}, {"rationale", "核对创伤因果"}}});
+            if ((confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status == "preliminary") != expected) {
+                std::cerr << "A complete causal quotation must preserve its polarity\n";
+                ++failures;
+            }
+        }
+    }
     check("injury", "既往外伤性脑脓肿，本次外伤后检查正常。", "5.1.2.j", false);
     {
         const auto& standard = catalog("disability");

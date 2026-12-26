@@ -252,21 +252,34 @@ bool hasQuantifiedRequirement(const std::string& text) {
     return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚|节|只))", 1).empty();
 }
 
-bool traumaCausationSupported(const std::string& quote, const std::string& context) {
+bool localCausalSupport(const std::string& quote, const std::string& context, bool injuryRequired);
+bool traumaCausationSupported(const std::string& quote, const std::string& context, std::string finding = {}) {
     const auto position = context.find(quote);
     if (quote.empty() || position == std::string::npos)
         return false;
     const int start = length16(context.substr(0, position));
     const auto local = slice16(context, std::max(0, start - 24),
                                std::min(length16(context), start + length16(quote) + 16));
+    static const std::string cause = R"((?:外伤|创伤|受伤|撞击|击打|摔伤|车祸)(?:导致|引起|造成|致)(?:了)?)";
     for (const auto& part : matches(local, R"([^,，。;；\n]+)")) {
         const auto at = part.group[0].find(quote);
         if (at == std::string::npos)
             continue;
         const auto before = part.group[0].substr(0, at);
         const auto after = part.group[0].substr(at + quote.size());
-        if (hasAny(quote, {"外伤性", "创伤性"}) ||
-            !matches(before, R"((?:外伤性|创伤性|(?:外伤|创伤|受伤|撞击|击打|摔伤|车祸)(?:导致|引起|造成|致)(?:了)?)$)", 1).empty() ||
+        bool completeCause = false;
+        for (const std::string qualifier : {"外伤性", "创伤性"})
+            if (finding.rfind(qualifier, 0) == 0) finding.erase(0, qualifier.size());
+        if (!finding.empty() && !hasAny(quote, {"伴", "合并", "另见", "另有", "分别"}))
+            for (const auto& link : matches(quote, cause, 1)) {
+                const auto pos = quote.find(link.group[0]);
+                const auto prefix = pos == std::string::npos ? std::string{} : quote.substr(0, pos);
+                completeCause |= pos != std::string::npos && (prefix.empty() || prefix == "本次" || prefix == "此次") &&
+                    normalize(quote.substr(pos + link.group[0].size())) == normalize(finding) &&
+                    localCausalSupport(quote, context, true);
+            }
+        if (hasAny(quote, {"外伤性", "创伤性"}) || completeCause ||
+            !matches(before, "(?:外伤性|创伤性|" + cause + ")$", 1).empty() ||
             !matches(after, R"(^(?:系|由|因)(?:本次)?(?:外伤|创伤)(?:所致|导致|引起)?)", 1).empty())
             return true;
     }
@@ -3371,7 +3384,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                             break;
                         }
                 const bool traumaSupported = !hasAny(text, {"外伤性", "创伤性"}) ||
-                    traumaCausationSupported(quote, clinicalContext);
+                    traumaCausationSupported(quote, clinicalContext, text);
                 const bool quantitySupported = !hasQuantifiedRequirement(text) ||
                     (!hasAny(quote, {",", "，", "。", ";", "；", "\n"}) && quantifiedSupport(text, quote));
                 const auto siteQuote = evidenceDriven ? semanticSiteQuote(node, verdict->second, quote) : quote;
@@ -3395,7 +3408,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                                         if (term.size() > narrow.size() && term.size() < quote.size() && contains(quote, term) &&
                                             semanticSite(text, term) && semanticRelationSupported(node, verdict->second, term, clinicalContext) &&
                                             (!hasQuantifiedRequirement(text) || quantifiedSupport(text, term)) &&
-                                            (!hasAny(text, {"外伤性", "创伤性"}) || traumaCausationSupported(term, clinicalContext)))
+                                            (!hasAny(text, {"外伤性", "创伤性"}) || traumaCausationSupported(term, clinicalContext, text)))
                                             narrow = term;
                                     }
                         if (!narrow.empty())
