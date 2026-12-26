@@ -436,7 +436,7 @@ class GlobalAssessmentTest(unittest.TestCase):
             if padding:
                 description += "资料归档完成。" * 600
             if global_split:
-                description += "股骨骨折不愈合鉴别资料待核。" * 450
+                description += "".join(f"股骨骨折不愈合鉴别资料待核，资料序号{i}。" for i in range(160))
             if global_conflict:
                 description += "左手背有一长4.2cm瘢痕。"
             if ribs:

@@ -2134,13 +2134,25 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (!targetedComparisons.insert(id).second) continue;
                             const auto locations = scopedLocations(Json::array({candidate}), {});
                             OrderedJson passages = OrderedJson::array();
-                            std::set<std::string> sent;
-                            for (const auto& p : material.passages)
+                            std::set<std::tuple<std::string, std::string, std::string, std::string, std::string, bool, bool>> seenPassages;
+                            for (size_t i = 0; i < material.passages.size(); ++i) {
+                                const auto& p = material.passages[i];
                                 if (material.inScope(p) && locations.count(p.id())) {
+                                    // Repeated unlinked text with identical local
+                                    // context needs one model citation. Keep all
+                                    // original passages in the evidence store.
+                                    if (!passageFacts.count(p.id())) {
+                                        const auto before = i && material.passages[i - 1].source == p.source
+                                            ? material.passages[i - 1].text : std::string{};
+                                        const auto after = i + 1 < material.passages.size() && material.passages[i + 1].source == p.source
+                                            ? material.passages[i + 1].text : std::string{};
+                                        if (!seenPassages.emplace(p.source, p.event, p.text, before, after,
+                                                                  p.current, p.priorHistoryStart >= 0).second) continue;
+                                    }
                                     passages.push_back({{"passageId", p.id()}, {"sourceId", p.source},
                                                         {"eventId", p.event}, {"text", p.text}});
-                                    sent.insert(p.id());
                                 }
+                            }
                             Json checks = Json::array();
                             bool proposedGrade = false;
                             // A single candidate can still exceed the budget.
@@ -2176,7 +2188,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                         std::find(checks.begin(), checks.end(), check) == checks.end())
                                         checks.push_back(check);
                             };
-                            if (sent.empty()) continue;
+                            if (passages.empty()) continue;
                             reviewPassages(passages);
                             checks = confirmSiteMappings(id, std::move(checks));
                             if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence, true)) {
