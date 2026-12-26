@@ -1638,17 +1638,22 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         const auto id = candidate.at("clauseId").get<std::string>();
                         const auto prefix = id + ":";
                         const auto saved = candidateStates.find(id);
-                        const bool positiveWitness = (saved != candidateStates.end() && !saved->second.verifiedChecks.empty()) ||
-                            std::any_of(bound.begin(), bound.end(), [&](const Json& check) {
-                                return check.value("conditionId", std::string{}).rfind(prefix, 0) == 0 &&
-                                       check.value("status", std::string{}) == "satisfied";
-                            });
-                        if (positiveWitness) continue;
-                        Json negatives = Json::array();
+                        std::set<std::string> positiveConditions;
+                        if (saved != candidateStates.end())
+                            for (const auto& item : saved->second.verifiedChecks.items())
+                                positiveConditions.insert(item.key());
                         for (const auto& check : bound)
-                            if (check.value("conditionId", std::string{}).rfind(prefix, 0) == 0 &&
+                            if (check.value("status", std::string{}) == "satisfied")
+                                positiveConditions.insert(check.value("conditionId", std::string{}));
+                        Json negatives = Json::array();
+                        for (const auto& check : bound) {
+                            const auto condition = check.value("conditionId", std::string{});
+                            // Opposing verdicts for the same condition need
+                            // review. Other required conditions may be excluded.
+                            if (condition.rfind(prefix, 0) == 0 && !positiveConditions.count(condition) &&
                                 check.value("relation", std::string{}) == "contradiction")
                                 negatives.push_back(check);
+                        }
                         if (!negatives.empty() && exclusionCitationsValid(negatives) &&
                             confirmExclusions(material, Json::array({candidate}), negatives, &evidence)) {
                             clearPotential(id);
