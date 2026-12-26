@@ -2632,7 +2632,10 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         auto checkEvidence = [&](const Json& check) {
             const auto conditionText = node.value("text", std::string{});
             const auto quote = normalize(check.value("quote", std::string{}));
-            const auto negatives = matches(quote, R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名))[^,。！？;、\n]{1,80})");
+            const std::string negativePattern = R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名))([^,。！？;、\n]{1,80}))";
+            const auto negatives = matches(quote, negativePattern);
+            if (!matches(conditionText, negativePattern, 1).empty())
+                return failLeaf(node, "negative_condition_not_excluded");
             // A directly quoted negative finding can be labeled direct by
             // the model. Its polarity is established from the source below.
             // A condition that itself requires absence cannot use this path.
@@ -2656,19 +2659,43 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                 const auto context = quotedClause(p.text, {{quote}, start, start + length16(quote)}).group[0];
                 bool siteSupported = false;
                 for (const auto& part : negatives) {
-                    bool differentType = false, sharedType = false;
-                    for (const auto& group : injuryTypeGroups()) {
-                        auto mentions = [&](const std::string& value) {
-                            return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(value, term); });
+                    auto conditionFinding = normalize(conditionText);
+                    auto negativeFinding = normalize(part.group[1]);
+                    // Remove shared anatomy before comparing the finding.
+                    // Site agreement alone cannot negate a clinical condition.
+                    Strings sites;
+                    for (const auto& group : anatomicalGroups()) {
+                        const auto mentions = [&](const std::string& text) {
+                            return std::any_of(group.begin(), group.end(), [&](const auto& site) { return contains(text, site); });
                         };
-                        if (mentions(part.group[0])) {
-                            differentType = true;
-                            sharedType |= mentions(conditionText);
-                        }
+                        if (mentions(conditionFinding) && mentions(negativeFinding))
+                            sites.insert(sites.end(), group.begin(), group.end());
                     }
-                    // A negative fracture finding cannot exclude a different
-                    // condition merely because the anatomical site agrees.
-                    if (differentType && !sharedType) continue;
+                    std::sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+                    for (const auto& site : sites)
+                        for (auto* value : {&conditionFinding, &negativeFinding})
+                            for (auto at = value->find(site); at != std::string::npos; at = value->find(site))
+                                value->erase(at, site.size());
+                    for (const std::string side : {"左侧", "右侧", "双侧", "两侧", "左", "右"})
+                        for (auto* value : {&conditionFinding, &negativeFinding})
+                            for (auto at = value->find(side); at != std::string::npos; at = value->find(side))
+                                value->erase(at, side.size());
+                    bool findingSupported = length16(negativeFinding) >= 2 && contains(conditionFinding, negativeFinding);
+                    if (!findingSupported)
+                        for (const auto& group : injuryTypeGroups())
+                            if (std::find(group.begin(), group.end(), negativeFinding) != group.end())
+                                for (const auto& term : group) findingSupported |= contains(conditionFinding, term);
+                    // A conjunctive condition can be excluded by its absent
+                    // component when the quote also names the shared injury.
+                    if (!findingSupported && hasAny(conditionText, {"伴", "合并", "并发", "且", "并有"}) &&
+                        !hasAny(conditionText, {"或", "不伴", "未伴", "不合并", "未合并"}))
+                        for (const auto& group : injuryTypeGroups())
+                            for (const auto& term : group)
+                                if (negativeFinding.rfind(term, 0) == 0 && contains(conditionFinding, term)) {
+                                    const auto component = negativeFinding.substr(term.size());
+                                    findingSupported |= length16(component) >= 2 && contains(conditionFinding, component);
+                                }
+                    if (!findingSupported) continue;
                     if (semanticSite(conditionText, part.group[0])) { siteSupported = true; break; }
                     const auto pos = context.find(part.group[0]);
                     if (pos == std::string::npos) continue;

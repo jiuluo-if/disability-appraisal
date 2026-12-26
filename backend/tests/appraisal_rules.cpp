@@ -2194,7 +2194,7 @@ int main(int argc, char** argv) {
     }
     {
         for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
-                 {"右膝关节未见骨折。", false}, {"右膝关节未见活动受限。", true}}) {
+                 {"右膝关节未见骨折。", false}, {"右膝关节未见感染。", false}, {"右膝关节未见活动受限。", true}}) {
             std::vector<Source> sources{{"description", normalize(text)}};
             Material material(sources, "");
             Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
@@ -2207,6 +2207,13 @@ int main(int argc, char** argv) {
             if (confirmExclusions(material, candidates, checks, nullptr) != expected) {
                 std::cerr << "A negative finding must address the condition, not only its site\n";
                 ++failures;
+            }
+            if (expected) {
+                candidates[0]["logic"]["text"] = "右膝关节无活动受限";
+                if (confirmExclusions(material, candidates, checks, nullptr)) {
+                    std::cerr << "A negative finding cannot contradict an absence condition\n";
+                    ++failures;
+                }
             }
         }
     }
