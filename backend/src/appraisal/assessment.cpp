@@ -1732,20 +1732,30 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     std::set<std::string> used;
                     size_t bestValidatedRank = accepted && decision.grade.is_string()
                         ? size_t(gradeRank(decision.grade.get<std::string>())) : gradeOrder.size();
-                    auto collectProof = [&](const Decision& d) {
-                        for (const auto& ref : d.refs)
-                            for (const auto& condition : ref.at("conditions"))
+                    auto proofKeys = [&](const Decision& d, const Evidence& source) {
+                        std::set<std::string> keys;
+                        std::map<std::string, const Fact*> facts;
+                        for (const auto& fact : source.facts) facts.emplace(fact.id, &fact);
+                        auto collectPath = [&](const Json& path) {
+                            for (const auto& condition : path)
                                 if (condition.value("met", Json(nullptr)) == true)
-                                for (const auto& fid : condition.at("factIds")) {
-                                        const auto& id = fid.get_ref<const std::string&>();
-                                        used.insert(id);
-                                        for (const auto& f : trialEvidence.facts)
-                                            if (f.id == id && !f.injuryEntity.empty())
-                                                used.insert(f.injuryEntity);
+                                    for (const auto& fid : condition.at("factIds")) {
+                                        const auto found = facts.find(fid.get<std::string>());
+                                        if (found == facts.end()) continue;
+                                        const auto& fact = *found->second;
+                                        keys.insert("quote:" + Json::array({fact.source, fact.event, fact.evidence}).dump());
+                                        if (!fact.injuryEntity.empty()) keys.insert("injury:" + fact.injuryEntity);
                                     }
+                        };
+                        for (const auto& ref : d.refs)
+                        {
+                            collectPath(ref.at("conditions"));
+                            if (ref.contains("proofAlternatives"))
+                                for (const auto& path : ref.at("proofAlternatives")) collectPath(path);
+                        }
+                        return keys;
                     };
-                    if (accepted)
-                        collectProof(decision);
+                    if (accepted) used = proofKeys(decision, trialEvidence);
                     for (const auto& extra : answer.at("additionalSelections")) {
                         if (!extra.at("clauseId").is_string() || extra.at("separationBasis").get<std::string>().empty())
                             continue;
@@ -1803,23 +1813,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             storeProposal(std::move(independent), std::move(extraEvidence), Json::array());
                             continue;
                         }
-                        bool overlaps = false;
-                        for (const auto& ref : independent.refs)
-                            for (const auto& condition : ref.at("conditions"))
-                                if (condition.value("met", Json(nullptr)) == true)
-                                    for (const auto& fid : condition.at("factIds")) {
-                                        const auto& id = fid.get_ref<const std::string&>();
-                                        overlaps |= used.count(id) != 0;
-                                        for (const auto& f : extraEvidence.facts)
-                                            if (f.id == id && !f.injuryEntity.empty())
-                                                overlaps |= used.count(f.injuryEntity) != 0;
-                                    }
+                        const auto keys = proofKeys(independent, extraEvidence);
+                        const bool overlaps = std::any_of(keys.begin(), keys.end(), [&](const auto& key) {
+                            return used.count(key) != 0;
+                        });
                         if (overlaps) {
                             // Competing clauses for the same injury belong in the
                             // global comparison, including specific lower-grade clauses.
                             storeProposal(std::move(independent), std::move(extraEvidence), Json::array());
                             continue;
                         }
+                        used.insert(keys.begin(), keys.end());
                         // Independent injuries still compete for the final
                         // grade. Keep both validated decisions in the global
                         // comparison, with the reciprocal conclusion available.
@@ -1828,7 +1832,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             {"requiresReview", true}}});
                         storeProposal(independent, extraEvidence, std::move(reciprocal));
                         trialEvidence = std::move(extraEvidence);
-                        collectProof(independent);
                         independentConclusions.push_back({{"clauseId", id}, {"grade", independent.grade},
                                                           {"references", independent.refs},
                                                           {"separationBasis", extra.at("separationBasis")},
