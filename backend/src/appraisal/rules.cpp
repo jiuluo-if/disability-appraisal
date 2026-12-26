@@ -2841,6 +2841,12 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                 coveredEntities.insert(negative->injuryEntity);
     }
     if (globalCoverage) {
+        // A whole-case negative cannot cover a report whose transcription
+        // still requires verification against the original image.
+        if (std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                return p.source != "description" && material.inScope(p) && !p.text.empty();
+            }))
+            return fail("unverified_image_coverage");
         if (!evidence || coveredEntities.empty())
             return fail("no_covered_injury");
         for (const auto& fact : evidence->facts) {

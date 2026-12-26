@@ -2230,6 +2230,15 @@ int main(int argc, char** argv) {
         Evidence evidence;
         Fact negative{};
         negative.id = "F1"; negative.certainty = "excluded"; negative.injuryEntity = "I1";
+        Evidence covered;
+        covered.facts = {negative};
+        Material withImage(std::vector<Source>{{"description", normalize("本次右膝活动正常。")},
+                                              {"image-1", normalize("左膝活动受限。")}}, "");
+        if (!confirmExclusions(material, candidates, Json::array(), &covered, true) ||
+            confirmExclusions(withImage, candidates, Json::array(), &covered, true)) {
+            std::cerr << "Whole-case exclusion must cover unverified image material\n";
+            ++failures;
+        }
         Fact independent{};
         independent.id = "F2"; independent.eligible = true; independent.injuryEntity = "I2";
         evidence.facts = {negative, independent};
