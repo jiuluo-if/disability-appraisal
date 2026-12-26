@@ -2257,6 +2257,13 @@ int main(int argc, char** argv) {
             std::cerr << "A direct negative quote must retain its local anatomical scope\n";
             ++failures;
         }
+        Material image(std::vector<Source>{{"image-1", normalize("右膝关节未见骨折。")}}, "");
+        auto imageChecks = checks;
+        imageChecks[0]["passageId"] = image.passages.front().id();
+        if (confirmExclusions(image, candidates, imageChecks, nullptr)) {
+            std::cerr << "Unverified image transcription cannot establish an exclusion\n";
+            ++failures;
+        }
         candidates[0]["logic"]["text"] = "右膝关节无骨折";
         if (confirmExclusions(material, candidates, checks, nullptr)) {
             std::cerr << "A negative finding cannot exclude a condition requiring absence\n";

@@ -2711,7 +2711,9 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                 return failLeaf(node, "objective_condition_not_contradicted");
             const auto passage = check.value("passageId", std::string{});
             const bool grounded = !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
-                if (p.id() != passage || !material.inScope(p))
+                // Image transcription is pending verification against the
+                // original and cannot establish a grade or its exclusion.
+                if (p.id() != passage || p.source != "description" || !material.inScope(p))
                     return false;
                 const auto at = p.text.find(quote);
                 if (at == std::string::npos)
