@@ -1813,6 +1813,48 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // Collect outstanding proposals from every necessary retrieval
                 // batch before reviewing them together.
                 expandRelevant(batchIndex);
+                // A model may choose one clause without answering another
+                // medically supported, higher-grade candidate. Queue that
+                // unresolved proof once instead of treating silence as exclusion.
+                if (batchIndex == batches.size() && !proposals.empty()) {
+                    size_t best = gradeOrder.size();
+                    for (const auto& proposal : proposals)
+                        if (proposal.decision.grade.is_string())
+                            best = std::min(best, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
+                    for (size_t origin = 0; origin < batches.size(); ++origin) {
+                        if (batches[origin].review) continue;
+                        for (const auto& candidate : batches[origin].candidates) {
+                            const auto id = candidate.at("clauseId").get<std::string>();
+                            const auto state = candidateStates.find(id);
+                            if (candidate.value("reviewOnly", false) || size_t(gradeRank(candidate.at("grade").get<std::string>())) >= best ||
+                                excludedIds.count(id) || (state != candidateStates.end() &&
+                                (state->second.pending || !state->second.reviewRequest.is_null())) ||
+                                std::any_of(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
+                                    return p.decision.refs.front().at("id") == id;
+                                })) continue;
+                            Json validation = Json::array();
+                            std::function<void(const Json&)> collect = [&](const Json& node) {
+                                if (node.contains("children")) {
+                                    for (const auto& child : node.at("children")) collect(child);
+                                } else if (node.contains("conditionId"))
+                                    validation.push_back({{"conditionId", node.at("conditionId")},
+                                        {"reason", node.value("state", "") == "satisfied" ? "objective_satisfied" : "semantic_unresolved"}});
+                            };
+                            collect(candidate.at("logic"));
+                            if (!medicalPendingSupport(candidate, validation, Json::array(), material, evidence)) continue;
+                            const auto sent = std::find_if(inputBatches.begin(), inputBatches.end(), [&](const Json& batch) {
+                                const auto& ids = batch.at("clauseIds");
+                                return std::find(ids.begin(), ids.end(), Json(id)) != ids.end();
+                            });
+                            if (sent == inputBatches.end()) continue;
+                            markPotential(id, candidate.at("grade").get<std::string>(), false);
+                            auto& queued = candidateStates[id];
+                            queued.reviewRequest = {{"clauseId", id}, {"validation", validation}, {"priorChecks", Json::array()}};
+                            queued.reviewQueued = true;
+                            queued.reviewOrigin = size_t(sent - inputBatches.begin());
+                        }
+                    }
+                }
                 const bool hasQueuedReview = std::any_of(candidateStates.begin(), candidateStates.end(),
                     [](const auto& entry) { return entry.second.reviewQueued; });
                 if (batchIndex == batches.size() && hasQueuedReview) {
