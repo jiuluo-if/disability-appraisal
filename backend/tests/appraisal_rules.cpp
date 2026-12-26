@@ -7,6 +7,33 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            Evidence evidence;
+            Fact base{};
+            base.field = "clinical_finding"; base.value = "骨折"; base.evidence = "右股骨骨折";
+            base.source = "description"; base.event = "E1"; base.injuryEntity = "I1";
+            base.certainty = "reported"; base.eligible = true;
+            for (size_t i = 1; i <= 205; ++i) {
+                auto fact = base;
+                fact.id = "F" + std::to_string(i);
+                fact.sourceFactIds.push_back("R" + std::to_string(i));
+                evidence.facts.push_back(std::move(fact));
+            }
+            auto other = base;
+            other.id = "F206"; other.injuryEntity = "I2"; other.parents = {"F205"};
+            evidence.facts.push_back(std::move(other));
+            finalizeEvidence(evidence);
+            const auto first = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                [](const Fact& f) { return f.injuryEntity == "I1"; });
+            const auto second = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                [](const Fact& f) { return f.injuryEntity == "I2"; });
+            if (evidence.factLimitExceeded || evidence.facts.size() != 2 || first == evidence.facts.end() ||
+                second == evidence.facts.end() || first->sourceFactIds.size() != 205 ||
+                second->parents != Strings{first->id}) {
+                std::cerr << "Duplicate facts must not exhaust the limit or lose proof references\n";
+                return 1;
+            }
+        }
+        {
             const auto standard = catalog("injury");
             for (const auto& [description, expected] : std::vector<std::pair<std::string, bool>>{
                      {"左腕关节活动度掌屈40°。关节功能丧失27.5%。", true},

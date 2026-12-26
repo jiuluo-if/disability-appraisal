@@ -338,6 +338,26 @@ std::string factsDigest(const Evidence& evidence) {
 
 void finalizeEvidence(Evidence& out) {
     auto& facts = out.facts;
+    // Exact duplicates do not consume the safety limit. Keep distinct
+    // injuries, readings, sources and proof parents separate.
+    std::map<std::string, size_t> unique;
+    std::map<std::string, std::string> aliases;
+    std::vector<Fact> retained;
+    retained.reserve(facts.size());
+    for (auto& f : facts) {
+        const auto key = Json::array({f.field, f.value, f.evidence, f.source, f.event, f.certainty, f.refs,
+            f.eligible, f.number ? Json(*f.number) : Json(nullptr), f.unit, f.side, f.parents,
+            f.assertedCertainty, f.measurementAt, f.aggregateRegion, f.regionEvidence, static_cast<int>(f.origin),
+            f.eventFromExtraction, f.unpositionedQuotes, f.attributes, f.injuryEntity}).dump();
+        auto [entry, inserted] = unique.emplace(key, retained.size());
+        if (inserted) retained.push_back(std::move(f));
+        else {
+            auto& existing = retained[entry->second];
+            aliases[f.id] = existing.id;
+            for (const auto& id : f.sourceFactIds) appendUnique(existing.sourceFactIds, id);
+        }
+    }
+    facts = std::move(retained);
     if (facts.size() > 200) {
         out.factLimitExceeded = true;
         facts.resize(200);
@@ -368,6 +388,8 @@ void finalizeEvidence(Evidence& out) {
         f.id = id;
         byId.emplace(id, &f);
     }
+    for (const auto& [alias, original] : aliases)
+        if (auto found = finalIds.find(original); found != finalIds.end()) finalIds[alias] = found->second;
     auto remap = [&](const Strings& old) {
         Strings ids;
         for (const auto& item : old)
