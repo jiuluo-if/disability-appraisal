@@ -631,6 +631,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             size_t reviewOrigin = 0;
         };
         std::map<std::string, CandidateState> candidateStates;
+        std::set<std::string> excludedIds;
         // Keep only independently validated semantic checks. The evidence
         // produced during a failed proposal lives in a trial copy, so carry
         // its source checks forward and validate them again in the next trial.
@@ -727,6 +728,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             if (hasPotential(id)) candidateStates.at(id).pending = false;
         };
         auto markPotential = [&](const std::string& id, const std::string& grade, bool reviewOnly) {
+            excludedIds.erase(id);
             auto& state = candidateStates[id];
             state.grade = grade;
             state.reviewOnly = reviewOnly;
@@ -1568,7 +1570,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     reviewValidation.push_back({{"clauseId", id}, {"reason", scopedChecks.empty() ? "no_checks" :
                         !citations ? "citation_outside_input" : excluded ? "excluded" : "exclusion_unconfirmed"}});
                     if (excluded)
-                        clearPotential(id);
+                        { clearPotential(id); excludedIds.insert(id); }
                 }
             }
             const auto quote = answer.value("evidenceQuote", std::string{});
@@ -1650,6 +1652,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (!negatives.empty() && exclusionCitationsValid(negatives) &&
                             confirmExclusions(material, Json::array({candidate}), negatives, &evidence)) {
                             clearPotential(id);
+                            excludedIds.insert(id);
                             if (input.type == "injury") rememberExclusions(negatives);
                         }
                     }
@@ -1937,15 +1940,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             for (const auto& id : objectiveIds) {
                 appendUnique(programConfirmedIds, id);
             }
-            // A single complete model packet can already be the global choice.
-            // Split packets and unshown proof alternatives still require comparison.
+            // A complete packet, or fully covered packets with every other
+            // candidate explicitly excluded, already have a model choice.
             bool batchCompared = false;
-            if (!batchSelectedClause.empty() && uniqueProposals.size() == 1 && batches.size() == 1 && batches.front().passages.empty() &&
+            if (!batchSelectedClause.empty() && proposals.size() == 1 && uniqueProposals.size() == 1 &&
+                std::all_of(batches.begin(), batches.end(), [](const ModelBatch& batch) { return batch.passages.empty(); }) &&
                 !pendingMayChangeGrade && !hasProofAlternatives &&
                 !additionalNeedsComparison && !inputBatches.empty()) {
-                const auto sent = inputBatches.front().at("clauseIds").get<Strings>();
+                std::set<std::string> sent;
+                for (const auto& batch : inputBatches)
+                    for (const auto& id : batch.at("clauseIds")) sent.insert(id.get<std::string>());
                 const bool complete = std::all_of(allAllowed.begin(), allAllowed.end(), [&](const std::string& id) {
-                    return std::find(sent.begin(), sent.end(), id) != sent.end();
+                    return sent.count(id) && (batches.size() == 1 || id == batchSelectedClause || excludedIds.count(id));
                 });
                 Strings validatedGrades;
                 for (const auto& p : proposals) appendUnique(validatedGrades, p.decision.grade.get<std::string>());
