@@ -2373,7 +2373,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     // reachable even when it falls outside every lexical shortlist.
     std::set<size_t> rankedIds, verifiedOutsideRanking;
     for (const auto& entry : ranked) rankedIds.insert(entry.first);
-    for (const auto i : standard.search("", 0, evidence.facts)) {
+    for (const auto i : standard.structuredCandidates(evidence.facts)) {
         if (rankedIds.count(i)) continue;
         const auto& clause = clauses.at(i);
         const auto& annotation = clause.at("conditionLogic");

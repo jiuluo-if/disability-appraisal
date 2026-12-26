@@ -8,6 +8,22 @@ int main(int argc, char** argv) {
     if (argc == 1) {
         {
             const auto& standard = catalog("injury");
+            Material material(std::vector<Source>{{"description", normalize("检查四肢长骨粉碎性骨折。")}}, "");
+            Fact fact{};
+            fact.id = "F1"; fact.field = "symptom"; fact.value = "四肢长骨粉碎性骨折";
+            fact.evidence = "四肢长骨粉碎性骨折"; fact.source = "description"; fact.event = "E1";
+            fact.injuryEntity = "I1"; fact.eligible = true; fact.certainty = "reported";
+            Evidence evidence;
+            evidence.facts = {fact};
+            const auto matches = standard.structuredCandidates(evidence.facts);
+            if (std::find(matches.begin(), matches.end(), standard.clauseIndices.at("5.9.3.e")) == matches.end() ||
+                checkClause(standard, "5.9.3.e", material, evidence) != true) {
+                std::cerr << "Literal evidence under another field must remain structurally retrievable\n";
+                return 1;
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
             std::vector<Source> sources{{"description", normalize("检查左第1、2肋骨骨折。")}};
             Material material(sources, "");
             auto evidence = verify(material, sources, Json::array(), true, &standard);

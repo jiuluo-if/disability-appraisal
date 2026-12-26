@@ -82,7 +82,7 @@ bool fieldMatches(const Json& node, const Fact& fact) {
     return clinical.count(fact.field);
 }
 
-bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
+bool matchesFacts(const Json& node, const std::vector<Fact>& facts, bool evidenceRecall = false) {
     for (const auto* key : {"factMatch", "confirmedBy", "predicate"}) {
         if (!node.contains(key))
             continue;
@@ -93,10 +93,16 @@ bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
                 return true;
             // Retrieval may be broader than verification. Scoped measurement
             // checks in the rule engine still validate unit and anatomy.
-            if (spec.contains("operator") && fact.number &&
+            if (evidenceRecall && spec.contains("operator") && fact.number &&
                 ((fact.field == "measurement" && spec.value("unit", std::string{}) == fact.unit) ||
                  (spec.at("field") == "fracture_site_count" && fact.field == "fractured_rib_count" &&
                   spec.value("operator", std::string{}) == "gte"))) return true;
+            if (evidenceRecall && std::string_view(key) == "factMatch")
+                for (const char* list : {"values", "valueIncludes", "evidenceAliases"})
+                    if (spec.contains(list))
+                        for (const auto& term : spec.at(list))
+                            if (term.is_string() && !term.get_ref<const std::string&>().empty() &&
+                                contains(fact.evidence, normalize(term.get_ref<const std::string&>()))) return true;
             if (!fieldMatches(spec, fact))
                 continue;
             if (spec.contains("operator"))
@@ -122,7 +128,7 @@ bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
         }
     }
     return node.contains("children") && std::any_of(node["children"].begin(), node["children"].end(),
-                                                    [&](const Json& child) { return matchesFacts(child, facts); });
+        [&](const Json& child) { return matchesFacts(child, facts, evidenceRecall); });
 }
 
 using DimensionTerms = std::map<std::string, std::set<std::string>>;
@@ -334,6 +340,17 @@ Catalog::Catalog(const std::string& type)
 const Json* Catalog::findClause(const std::string& id) const {
     const auto found = clauseIndices.find(id);
     return found == clauseIndices.end() ? nullptr : &document.at("clauses").at(found->second);
+}
+
+std::vector<size_t> Catalog::structuredCandidates(const std::vector<Fact>& facts) const {
+    std::vector<size_t> result;
+    const auto& clauses = document.at("clauses");
+    if (facts.empty()) return result;
+    for (size_t i = 0; i < clauses.size(); ++i) {
+        const auto& logic = clauses[i].at("conditionLogic");
+        if (logic.at("annotation") == "explicit" && matchesFacts(logic.at("logic"), facts, true)) result.push_back(i);
+    }
+    return result;
 }
 
 std::vector<size_t> Catalog::searchEvidence(const std::string& text, size_t limit, const std::vector<Fact>& facts) const {
