@@ -949,7 +949,7 @@ bool explicitNegation(const Json& spec, const std::string& quote) {
     return false;
 }
 
-Check leaf(const Json& node, const Context& ctx) {
+Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
     Check yes, no;
     const std::string field = node.contains("predicate") ? node["predicate"]["field"].get<std::string>() : "";
     if (node.contains("predicate") && node.at("predicate").contains("distinctMinimum")) {
@@ -998,6 +998,14 @@ Check leaf(const Json& node, const Context& ctx) {
                 (void)joint;
                 if (!reading.conflict && compare(*reading.fact->number, predicate.at("operator"),
                                                  predicate.at("value").get<double>())) qualifying.push_back(reading.fact);
+            }
+            // A root count has no parent requiring a particular subset.
+            // Keep its complete witness group and lower bound in one path.
+            if (compactDistinct && minimum && qualifying.size() >= minimum) {
+                yes.met = true;
+                if (yes.proof.empty()) yes.proof = qualifying;
+                yes.paths.push_back({std::move(qualifying), {}});
+                continue;
             }
             std::vector<const Fact*> proof;
             std::function<void(size_t)> search = [&](size_t start) {
@@ -1599,13 +1607,15 @@ Check combineChecks(const Json& node, const std::vector<Check>& children, const 
     return result;
 }
 
-Check tree(const Json& node, const Context& ctx, const std::string& relationText = {}, LeafCache* cache = nullptr) {
+Check tree(const Json& node, const Context& ctx, const std::string& relationText = {}, LeafCache* cache = nullptr,
+           bool compactDistinct = false) {
     auto op = node.at("op").get<std::string>();
     if (op == "condition") {
-        if (!cache) return leaf(node, ctx);
+        compactDistinct |= !relationText.empty();
+        if (!cache) return leaf(node, ctx, compactDistinct);
         const auto found = cache->find(&node);
         if (found != cache->end()) return found->second;
-        return cache->emplace(&node, leaf(node, ctx)).first->second;
+        return cache->emplace(&node, leaf(node, ctx, compactDistinct)).first->second;
     }
     if (op == "not") {
         if (node.contains("confirmedBy")) {
@@ -3118,7 +3128,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                                  &node == &root && (!alternativeVerdicts.empty() || independentWitnesses));
         }
         const size_t at = index++;
-        auto known = tree(node, ctx);
+        auto known = tree(node, ctx, {}, nullptr, &node == &root);
         const auto disputed = disputedInjuries.find(id + ":" + std::to_string(at));
         if (known.met == true && disputed != disputedInjuries.end()) {
             auto isDisputed = [&](const Fact* fact) {

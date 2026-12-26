@@ -3787,7 +3787,11 @@ int main(int argc, char** argv) {
         Material material(sources, "");
         auto evidence = verify(material, sources, Json::array(), true, &standard);
         const auto first = confirmModelClause(standard, material, evidence, "5.7.6.4", Json::array(), true);
-        if (first.status != "preliminary") return 1;
+        if (first.status != "preliminary" || first.refs.front().at("conditions").front().at("factIds").size() != 3 ||
+            first.refs.front().contains("proofAlternatives")) {
+            std::cerr << "Root distinct counts must retain the complete witness group without enumerating subsets\n";
+            return 1;
+        }
         const auto disputed = first.refs.front().at("conditions").front().at("factIds").front();
         evidence.conflicts.push_back({{"factIds", Json::array({disputed})}, {"reason", "test"}});
         const auto alternative = confirmModelClause(standard, material, evidence, "5.7.6.4", Json::array(), true);
