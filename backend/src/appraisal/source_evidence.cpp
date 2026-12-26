@@ -731,6 +731,16 @@ void mergeClinicalFindings(Evidence& evidence) {
         for (const auto& finding : sig.diagnoses)
             matchesBySignature[{event, "diagnosis", finding}].push_back(entity);
     }
+    // A repeated extraction of the same localized source occurrence can
+    // connect batch-local IDs even for a general site. Distinct positions
+    // and competing IDs in one batch remain separate below.
+    for (const auto& fact : evidence.facts)
+        if (!fact.injuryEntity.empty() && signatures.count(canonicalEntity(fact.injuryEntity)))
+            if (const auto local = occurrence(fact)) {
+                const auto& [source, position, finding] = local->first;
+                matchesBySignature[{fact.event, "occurrence:" + source + ":" + std::to_string(position), finding}]
+                    .push_back(canonicalEntity(fact.injuryEntity));
+            }
     std::map<std::string, std::set<std::string>> rootBatches;
     for (const auto& [entity, sig] : signatures) {
         (void)sig;

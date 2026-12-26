@@ -3293,6 +3293,26 @@ int main(int argc, char** argv) {
         a.eligible = true; a.certainty = "reported";
         a.attributes["anatomy"] = "左膝"; a.attributes["injury"] = "骨折";
         Fact b = a;
+        Fact localized = a;
+        localized.value = localized.evidence = "左膝关节骨折";
+        localized.attributes["anatomy"] = "左膝关节";
+        localized.injuryEntity = "description:0:I1";
+        localized.refs = Json::array({{{"normalizedStart", 0}, {"normalizedEnd", 6}}});
+        b = localized; b.id = "F2"; b.field = "clinical_finding"; b.injuryEntity = "description:1:I1";
+        evidence.facts = {localized, b};
+        mergeClinicalFindings(evidence);
+        if (evidence.facts[0].injuryEntity.empty() || evidence.facts[0].injuryEntity != evidence.facts[1].injuryEntity) {
+            std::cerr << "The same localized source occurrence must link across extraction batches\n";
+            ++failures;
+        }
+        b.refs = Json::array({{{"normalizedStart", 20}, {"normalizedEnd", 26}}});
+        evidence.facts = {localized, b};
+        mergeClinicalFindings(evidence);
+        if (!evidence.facts[0].injuryEntity.empty() && evidence.facts[0].injuryEntity == evidence.facts[1].injuryEntity) {
+            std::cerr << "Repeated findings at different positions must remain independent\n";
+            ++failures;
+        }
+        b = a;
         b.id = "F2"; b.value = "右眼挫伤"; b.evidence = "右眼挫伤";
         b.attributes["anatomy"] = "右眼"; b.attributes["injury"] = "挫伤";
         evidence.facts = {a, b};
