@@ -8,6 +8,11 @@
 
 namespace appraisal {
 namespace {
+Json comparisonFactKey(const Fact& fact) {
+    return Json::array({fact.source, fact.event, fact.injuryEntity, fact.evidence,
+        fact.field, fact.value, fact.side, fact.unit, fact.measurementAt,
+        fact.attributes.value("anatomy", Json(nullptr))});
+}
 constexpr char factPrompt[] =
     "逐字摘录本段病历明确记载的主要事实。field用提示中的字段或clinical_finding，value用原文短语。"
     "evidence复制原文连续短句。肯定记载填reported，否定填excluded，疑似填uncertain。保留部位、数字和单位。两个记录"
@@ -1923,15 +1928,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             const auto id = candidate.at("clauseId").get<std::string>();
                             if (reviewRequest(id)) estimate["reviewRequests"].push_back(OrderedJson(reviewPacket(id)));
                         }
+                        std::set<std::string> estimatedFacts;
                         for (const auto& proposal : proposals) {
                             estimate["choices"].push_back(OrderedJson(proposal.decision.refs));
+                            std::set<std::string> usedIds;
+                            auto collectIds = [&](const Json& conditions) {
+                                for (const auto& condition : conditions)
+                                    for (const auto& id : condition.at("factIds")) usedIds.insert(id.get<std::string>());
+                            };
+                            for (const auto& ref : proposal.decision.refs) {
+                                collectIds(ref.at("conditions"));
+                                if (ref.contains("proofAlternatives"))
+                                    for (const auto& path : ref.at("proofAlternatives")) collectIds(path);
+                            }
                             for (const auto& fact : proposal.evidence->facts)
-                                for (const auto& ref : proposal.decision.refs)
-                                    for (const auto& condition : ref.at("conditions"))
-                                        if (std::find(condition.at("factIds").begin(), condition.at("factIds").end(), Json(fact.id)) !=
-                                            condition.at("factIds").end())
-                                            estimate["evidence"].push_back({{"quote", fact.evidence}, {"sourceId", fact.source},
-                                                {"eventId", fact.event}, {"injuryId", fact.injuryEntity}, {"id", fact.id}});
+                                if (usedIds.count(fact.id) && estimatedFacts.insert(comparisonFactKey(fact).dump()).second)
+                                    estimate["evidence"].push_back({{"quote", fact.evidence}, {"sourceId", fact.source},
+                                        {"eventId", fact.event}, {"injuryId", fact.injuryEntity}, {"id", fact.id}});
                         }
                         for (const auto& p : material.passages)
                             if (material.inScope(p))
@@ -2069,9 +2082,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 const auto& fact = *foundFact->second;
                                 // Identical measurement wording can describe different joints.
                                 // Keep the scoped observation distinct in the comparison packet.
-                                const auto key = Json::array({fact.source, fact.event, fact.injuryEntity, fact.evidence,
-                                    fact.field, fact.value, fact.side, fact.unit, fact.measurementAt,
-                                    fact.attributes.value("anatomy", Json(nullptr))}).dump();
+                                const auto key = comparisonFactKey(fact).dump();
                                 auto [entry, inserted] = evidenceIds.emplace(key, "Q" + std::to_string(evidenceIds.size() + 1));
                                 if (inserted) {
                                     OrderedJson item = {{"id", entry->second}, {"quote", fact.evidence},
