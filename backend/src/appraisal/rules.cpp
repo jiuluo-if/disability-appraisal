@@ -2369,12 +2369,29 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     const auto ages = eventAges(evidence);
     Context ctx{evidence, material, ages};
     const auto& clauses = standard.document.at("clauses");
+    // Ranking is a retrieval hint. A complete medical proof must remain
+    // reachable even when it falls outside every lexical shortlist.
+    std::set<size_t> rankedIds, verifiedOutsideRanking;
+    for (const auto& entry : ranked) rankedIds.insert(entry.first);
+    for (const auto i : standard.search("", 0, evidence.facts)) {
+        if (rankedIds.count(i)) continue;
+        const auto& clause = clauses.at(i);
+        const auto& annotation = clause.at("conditionLogic");
+        if (annotation.at("annotation") != "explicit") continue;
+        const auto proof = tree(annotation.at("logic"), ctx, clause.at("text").get<std::string>());
+        if (proof.met == true && std::any_of(proof.proof.begin(), proof.proof.end(),
+                                            [](const Fact* fact) { return medicalFact(*fact); })) {
+            ranked.emplace_back(i, 0.0);
+            verifiedOutsideRanking.insert(i);
+        }
+    }
     std::set<size_t> measurementCandidates;
     for (const auto& [anchor, indices] : standard.measurementAnchors)
         if (contains(whole, anchor))
             measurementCandidates.insert(indices.begin(), indices.end());
     std::set<std::string> relevantCategories;
     std::set<size_t> initialCandidates;
+    initialCandidates.insert(verifiedOutsideRanking.begin(), verifiedOutsideRanking.end());
     for (const auto& entry : ranked) {
         if (relevantCategories.insert(clauses[entry.first].at("category").get<std::string>()).second)
             initialCandidates.insert(entry.first);

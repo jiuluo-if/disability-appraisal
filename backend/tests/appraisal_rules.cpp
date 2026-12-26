@@ -7,6 +7,22 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            const auto& standard = catalog("injury");
+            std::vector<Source> sources{{"description", normalize("检查左第1、2肋骨骨折。")}};
+            Material material(sources, "");
+            auto evidence = verify(material, sources, Json::array(), true, &standard);
+            auto structured = standard.search("", 0, evidence.facts);
+            const auto index = standard.clauseIndices.at("5.6.4.b");
+            Strings ids;
+            const auto candidates = evidenceCandidates(standard, material, evidence, ids);
+            if (std::find(structured.begin(), structured.end(), index) == structured.end() ||
+                checkClause(standard, "5.6.4.b", material, evidence) != true ||
+                std::find(ids.begin(), ids.end(), "5.6.4.b") == ids.end() || candidates.empty()) {
+                std::cerr << "Verified rib-count evidence must remain retrievable\n";
+                return 1;
+            }
+        }
+        {
             Fact a{};
             a.id = "F1"; a.field = "fracture_site_count"; a.value = 2; a.number = 2;
             a.evidence = "检查记载两处骨折"; a.source = "description"; a.event = "E1";

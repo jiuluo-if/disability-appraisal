@@ -91,6 +91,12 @@ bool matchesFacts(const Json& node, const std::vector<Fact>& facts) {
             if (std::string_view(key) == "factMatch" && spec.at("field") == "clinical_finding" &&
                 woundSupportsFinding(fact, node.value("conditionText", node.value("sourceText", std::string{}))))
                 return true;
+            // Retrieval may be broader than verification. Scoped measurement
+            // checks in the rule engine still validate unit and anatomy.
+            if (spec.contains("operator") && fact.number &&
+                ((fact.field == "measurement" && spec.value("unit", std::string{}) == fact.unit) ||
+                 (spec.at("field") == "fracture_site_count" && fact.field == "fractured_rib_count" &&
+                  spec.value("operator", std::string{}) == "gte"))) return true;
             if (!fieldMatches(spec, fact))
                 continue;
             if (spec.contains("operator"))
