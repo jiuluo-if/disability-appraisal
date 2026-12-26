@@ -23,7 +23,7 @@ bool unresolvedGradeProposal(const Json& validation, bool unverifiedPrimary) {
         const auto reason = item.value("reason", std::string{});
         return reason == "objective_satisfied" || reason == "semantic_supported" || reason == "measurement_verified" ||
                reason == "quote_conflicted" || reason == "site_unconfirmed" || reason == "measurement_not_verified" ||
-               reason == "measurement_threshold_unconfirmed" || (unverifiedPrimary &&
+               reason == "measurement_threshold_unconfirmed" || reason == "quantity_unconfirmed" || (unverifiedPrimary &&
                (reason == "semantic_unresolved" || reason == "citation_outside_input" ||
                 reason == "duplicate_condition_id" || reason == "invalid_condition_id"));
     });
@@ -83,7 +83,8 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
         }
         if (reason != "semantic_supported" && reason != "measurement_verified" &&
             reason != "measurement_not_verified" && reason != "measurement_threshold_unconfirmed" &&
-            reason != "quote_conflicted" && reason != "semantic_unresolved" && reason != "site_unconfirmed") continue;
+            reason != "quote_conflicted" && reason != "semantic_unresolved" && reason != "site_unconfirmed" &&
+            reason != "quantity_unconfirmed") continue;
         for (const auto& check : checks) {
             if (check.value("conditionId", std::string{}) != id) continue;
             const auto relation = check.value("relation", std::string{});
@@ -123,14 +124,28 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             if (!recordSemanticQuote(trial, material, quote, passage, nullptr, absence).empty()) supported.insert(id);
         }
     }
-    if (primary.empty()) return !supported.empty();
-    if (std::none_of(primary.begin(), primary.end(), [&](const auto& id) { return viable.count(id) != 0; })) return false;
+    if (!primary.empty() && std::none_of(primary.begin(), primary.end(), [&](const auto& id) { return viable.count(id) != 0; })) return false;
     if (std::any_of(primary.begin(), primary.end(), [&](const std::string& id) { return supported.count(id) != 0; }))
         return true;
-    if (supported.empty()) return false;
+    auto sourceSearch = primary;
+    // A proposed quantity can be unconfirmed while another alternative in
+    // the same clause has an explicit source finding. Search viable leaves
+    // for review only; the quantity is still required for a proof.
+    const bool quantityPending = std::any_of(validation.begin(), validation.end(), [&](const Json& item) {
+        return item.value("reason", std::string{}) == "quantity_unconfirmed" &&
+               viable.count(item.value("conditionId", std::string{}));
+    });
+    const bool searchAlternatives = quantityPending && std::any_of(checks.begin(), checks.end(), [&](const Json& check) {
+            return viable.count(check.value("conditionId", std::string{})) &&
+                   hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"});
+        });
+    if (primary.empty() && !searchAlternatives) return !supported.empty();
+    if (searchAlternatives && primary.empty())
+        sourceSearch.insert(viable.begin(), viable.end());
+    if (supported.empty() && !searchAlternatives) return false;
     // A model can omit the primary finding even when it is explicitly in the
     // source. Keep that candidate for review if the original confirms it.
-    for (const auto& id : primary) {
+    for (const auto& id : sourceSearch) {
         if (!viable.count(id)) continue;
         auto text = normalize(leaves.at(id)->value("text", std::string{}));
         for (const std::string qualifier : {"外伤性", "创伤性"})

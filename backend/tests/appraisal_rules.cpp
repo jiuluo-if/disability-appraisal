@@ -226,14 +226,29 @@ int main(int argc, char** argv) {
                     Json{{"conditionId", "C:0"}, {"text", "四肢长骨粉碎性骨折"}},
                     Json{{"conditionId", "C:1"}, {"text", "四肢长骨两处以上骨折"}}
                 })}}}};
-            Json validation = Json::array({{{"conditionId", "C:1"}, {"reason", "measurement_not_verified"}}});
             for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
                      {"右第八肋骨骨折", false}, {"右股骨骨折", true}}) {
                 Material material(std::vector<Source>{{"description", normalize(text)}}, "");
                 Json checks = Json::array({{{"conditionId", "C:1"}, {"relation", "direct"},
                     {"quote", text}, {"passageId", material.passages.front().id()}}});
+                for (const std::string reason : {"measurement_not_verified", "quantity_unconfirmed"}) {
+                    Json validation = Json::array({{{"conditionId", "C:1"}, {"reason", reason}}});
+                    if (!unresolvedGradeProposal(validation, false) ||
+                        medicalPendingSupport(candidate, validation, checks, material, Evidence{}) != expected) {
+                        std::cerr << "Pending support must match the specific condition's anatomical scope\n";
+                        return 1;
+                    }
+                }
+            }
+            for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"右肋骨骨折。左股骨粉碎性骨折。", true},
+                     {"右肋骨骨折。未见左股骨粉碎性骨折。", false}}) {
+                Material material(std::vector<Source>{{"description", normalize(text)}}, "");
+                Json checks = Json::array({{{"conditionId", "C:1"}, {"relation", "direct"},
+                    {"quote", "右肋骨骨折"}, {"passageId", material.passages.front().id()}}});
+                Json validation = Json::array({{{"conditionId", "C:1"}, {"reason", "quantity_unconfirmed"}}});
                 if (medicalPendingSupport(candidate, validation, checks, material, Evidence{}) != expected) {
-                    std::cerr << "Pending support must match the specific condition's anatomical scope\n";
+                    std::cerr << "An unconfirmed count must retain an independently supported alternative for review\n";
                     return 1;
                 }
             }
