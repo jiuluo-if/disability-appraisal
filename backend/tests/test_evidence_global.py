@@ -110,9 +110,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                     clauses = {c["clauseId"]: c for c in context.get("clauses", [])}
                     if compact_proof and "5.9.3.e" in clauses:
                         logic = clauses["5.9.3.e"]["logic"]
-                        if (logic.get("op") == "any" and len(logic.get("children", [])) == 1 and
-                                logic["children"][0].get("state") == "satisfied"):
-                            steps.append("compact_proof")
+                        if (logic.get("op") == "any" and len(logic.get("children", [])) > 1 and
+                                any(child.get("state") == "satisfied" for child in logic["children"])):
+                            steps.append("full_proof")
                     passages = {p["passageId"]: p["text"] for p in context.get("sourcePassages", [])}
                     if passage_split and context.get("sourcePassagesScoped") and "choices" not in context:
                         steps.append("source_scoped")
@@ -531,7 +531,7 @@ class GlobalAssessmentTest(unittest.TestCase):
             if passage_split:
                 self.assertIn("source_scoped", steps)
             if compact_proof:
-                self.assertIn("compact_proof", steps)
+                self.assertIn("full_proof", steps)
             if single_scope:
                 self.assertIn("single_scope", steps)
             if count_comparison_tokens:
@@ -678,7 +678,7 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 
-    def test_complete_proof_compacts_optional_branches(self):
+    def test_complete_proof_retains_optional_branches_when_budget_allows(self):
         result = self.run_case(False, compact_proof=True)
         self.assertEqual(result["status"], "preliminary")
 

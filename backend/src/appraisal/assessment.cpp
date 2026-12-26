@@ -129,11 +129,12 @@ Json compactLogic(const Json& node, const std::string& clauseText, bool bindingP
     return result;
 }
 
-Json compactClause(const Json& candidate) {
+Json compactClause(const Json& candidate, bool pruneProven = false) {
     Json result = {{"clauseId", candidate.at("clauseId")}, {"grade", candidate.at("grade")},
                    {"text", candidate.at("text")},
                    {"logic", compactLogic(candidate.at("logic"), candidate.at("text").get<std::string>(),
-                                          candidate.value("bindingPending", false), candidate.value("objectiveComplete", false))}};
+                                          candidate.value("bindingPending", false),
+                                          pruneProven && candidate.value("objectiveComplete", false))}};
     if (candidate.value("bindingPending", false)) result["bindingPending"] = true;
     if (candidate.value("reviewOnly", false))
         result["reviewOnly"] = true;
@@ -142,10 +143,10 @@ Json compactClause(const Json& candidate) {
     return result;
 }
 
-Json compactClauses(const Json& candidates) {
+Json compactClauses(const Json& candidates, bool pruneProven = false) {
     Json result = Json::array();
     for (const auto& candidate : candidates)
-        result.push_back(compactClause(candidate));
+        result.push_back(compactClause(candidate, pruneProven));
     return result;
 }
 
@@ -1146,6 +1147,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         }
             }
             bool contextTooLong = evidenceDriven && !withinBudget(context.dump(), 11500);
+            if (contextTooLong) {
+                const auto compact = OrderedJson(compactClauses(candidates, true));
+                if (context.at("clauses") != compact) {
+                    context["clauses"] = compact;
+                    contextTooLong = !withinBudget(context.dump(), 11500);
+                }
+            }
             if (contextTooLong) {
                 if (candidates.size() > 1) {
                     splitBatch();
