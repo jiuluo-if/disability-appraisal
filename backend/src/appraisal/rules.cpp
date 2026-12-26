@@ -2656,6 +2656,19 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                 const auto context = quotedClause(p.text, {{quote}, start, start + length16(quote)}).group[0];
                 bool siteSupported = false;
                 for (const auto& part : negatives) {
+                    bool differentType = false, sharedType = false;
+                    for (const auto& group : injuryTypeGroups()) {
+                        auto mentions = [&](const std::string& value) {
+                            return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(value, term); });
+                        };
+                        if (mentions(part.group[0])) {
+                            differentType = true;
+                            sharedType |= mentions(conditionText);
+                        }
+                    }
+                    // A negative fracture finding cannot exclude a different
+                    // condition merely because the anatomical site agrees.
+                    if (differentType && !sharedType) continue;
                     if (semanticSite(conditionText, part.group[0])) { siteSupported = true; break; }
                     const auto pos = context.find(part.group[0]);
                     if (pos == std::string::npos) continue;

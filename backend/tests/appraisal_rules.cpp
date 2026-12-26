@@ -2193,6 +2193,24 @@ int main(int argc, char** argv) {
         }
     }
     {
+        for (const auto& [text, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"右膝关节未见骨折。", false}, {"右膝关节未见活动受限。", true}}) {
+            std::vector<Source> sources{{"description", normalize(text)}};
+            Material material(sources, "");
+            Json candidates = Json::array({{{"reviewOnly", false}, {"logic", {
+                {"op", "condition"}, {"conditionId", "E:0"}, {"text", "右膝关节活动受限"}, {"locked", false}
+            }}}});
+            Json checks = Json::array({{{"conditionId", "E:0"}, {"status", "contradicted"},
+                {"relation", "contradiction"}, {"rationale", "核对活动受限"},
+                {"quote", normalize(text.substr(0, text.size() - std::string("。").size()))},
+                {"passageId", material.passages.front().id()}}});
+            if (confirmExclusions(material, candidates, checks, nullptr) != expected) {
+                std::cerr << "A negative finding must address the condition, not only its site\n";
+                ++failures;
+            }
+        }
+    }
+    {
         for (const auto& [text, quote, expected] : std::vector<std::tuple<std::string, std::string, bool>>{
                  {"不能排除右膝关节骨折。", "排除右膝关节骨折", false}, {"未见右膝关节骨折。", "未见右膝关节骨折", true},
                  {"右膝关节未见骨折。", "未见骨折", true},
