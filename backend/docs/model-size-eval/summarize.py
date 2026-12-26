@@ -237,6 +237,9 @@ def pipeline_metrics(rows):
         "failedRequests": sum(bool(r.get("errorCode")) for r in rows),
         "falseNotMinor": sum(r.get("actualStatus") == "not_minor" and
                              (r.get("expectedGrade") in rank or r.get("expectedStatus") == "insufficient") for r in rows),
+        "falseRelease": sum(r.get("actualStatus") == "preliminary" and
+                            (r.get("expectedStatus") != "preliminary" or r.get("actualGrade") != r.get("expectedGrade"))
+                            for r in rows),
         "overGrade": sum(rank[r["actualGrade"]] < rank[r["expectedGrade"]] for r in comparable),
         "underGrade": sum(rank[r["actualGrade"]] > rank[r["expectedGrade"]] for r in comparable),
         "falseGradeOnNotMinor": sum(r.get("expectedStatus") == "not_minor" and r.get("actualGrade") in rank
@@ -361,6 +364,25 @@ def main():
                 f"| {format_accuracy(subtype(lambda row: row['caseKind'] == 'uncertain'))} "
                 f"| {errors} | {lat_median} | {lat_p95} |"
             )
+    lines.extend(["", "## 判级与调用指标", "",
+                  "按评估类型分别统计。等级符合率仅反映参考标签，不能证明专业鉴定准确率。"
+                  "错级率与拒判率以参考可判级样本为分母。调用与 Token 仅统计记录了用量的运行。", "",
+                  "| 配置 / 类型 | 正确等级输出率 | 错级率 | 拒判率 | 否定符合率 | 错误放行数 | 错误否定数 | 调用数 | 输入 / 输出 Token | 用量记录数 |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
+    for model in model_order:
+        by_type = defaultdict(list)
+        for row in by_model[model]:
+            by_type[row.get("assessmentType") or "unknown"].append(row)
+        for kind, rows in sorted(by_type.items()):
+            metrics = pipeline_metrics(rows)
+            rate = lambda key: f"{metrics[key]:.1%}" if metrics[key] is not None else "—"
+            usage = metrics["usageRuns"]
+            calls = metrics["modelCalls"] if usage else "—"
+            tokens = f"{metrics['promptTokens']} / {metrics['completionTokens']}" if usage else "—"
+            lines.append(f"| {configuration_label(model)} / {kind} | {rate('correctGradeCoverage')} "
+                         f"| {rate('wrongGradeRateAmongGradable')} | {rate('refusalRateAmongGradable')} "
+                         f"| {rate('notMinorMatchRate')} | {metrics['falseRelease']} | {metrics['falseNotMinor']} "
+                         f"| {calls} | {tokens} | {usage} |")
     lines.extend(["", "## 成对模型差异", "", "正值表示后一模型更符合历史标签。按同一病例配对并按簇重采样。",
                   "unknown-settings 表示未记录推理配置，无法据此确认同配置对照。配置记录由运行者提供。", ""])
     lines.append("| 对比 | 加权等级准确率差 | 95% CI | 配对样本/簇 |" if grade_only else "| 对比 | 完全一致率差 | 95% CI | 配对样本/簇 |")
