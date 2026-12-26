@@ -1741,12 +1741,13 @@ bool lockedCondition(const Json& node) {
            hasAny(text, {"不含", "除外", "排除"});
 }
 
-Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* cache = nullptr) {
+Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* cache = nullptr,
+                const std::string& clauseId = {}) {
     const auto op = node.at("op").get<std::string>();
     if (op == "all" || op == "any") {
         Json children = Json::array();
         for (const auto& child : node.at("children"))
-            children.push_back(modelLogic(child, ctx, index, cache));
+            children.push_back(modelLogic(child, ctx, index, cache, clauseId));
         return {{"op", op}, {"children", children}};
     }
     auto result = tree(node, ctx, {}, cache);
@@ -1754,21 +1755,11 @@ Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* 
     for (const auto* f : result.proof)
         if (f->eligible)
             appendUnique(proof, f->id);
-    return {{"op", "condition"}, {"index", index++},
-            {"text", node.value("conditionText", node.value("sourceText", std::string{}))},
-            {"state", result.met ? Json(*result.met ? "satisfied" : "contradicted") : Json("unknown")},
-            {"locked", lockedCondition(node)}, {"factIds", proof}};
-}
-
-Json evidenceLogic(const Json& node, const Context& ctx, size_t& index, const std::string& clauseId, LeafCache* cache) {
-    const auto op = node.at("op").get<std::string>();
-    if (op == "all" || op == "any") {
-        Json children = Json::array();
-        for (const auto& child : node.at("children"))
-            children.push_back(evidenceLogic(child, ctx, index, clauseId, cache));
-        return {{"op", op}, {"children", children}};
-    }
-    auto logic = modelLogic(node, ctx, index, cache);
+    Json logic = {{"op", "condition"}, {"index", index++},
+                  {"text", node.value("conditionText", node.value("sourceText", std::string{}))},
+                  {"state", result.met ? Json(*result.met ? "satisfied" : "contradicted") : Json("unknown")},
+                  {"locked", lockedCondition(node)}, {"factIds", proof}};
+    if (clauseId.empty()) return logic;
     logic["conditionId"] = clauseId + ":" + std::to_string(index - 1);
     const bool resolved = logic.at("state") != "unknown";
     if (resolved)
@@ -2429,7 +2420,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
                      {"text", clause.at("text")}, {"state", "semantic_pending"}, {"locked", true},
                      {"factIds", Json::array()}};
         } else {
-            logic = evidenceLogic(annotation.at("logic"), ctx, index, id, &cache);
+            logic = modelLogic(annotation.at("logic"), ctx, index, &cache, id);
         }
         Json candidate = {{"clauseId", id}, {"grade", clause.at("grade")},
                           {"category", clause.at("category")}, {"text", clause.at("text")},
