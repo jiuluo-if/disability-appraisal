@@ -371,12 +371,23 @@ def replay_snapshot(cases, args):
                 retrieval["unreachable"] += not bool(targets & (initial | deferred))
                 retrieval["initialCandidates"] += len(initial)
                 retrieval["deferredCandidates"] += len(deferred)
+            def condition_details(index, proposal):
+                checks = proposals[index]["checks"]
+                details = []
+                for item in proposal["validation"].get("conditionValidation", []):
+                    cid = item.get("conditionId")
+                    inputs = [check for check in checks if check.get("conditionId") == cid]
+                    details.append({"conditionId": cid, "reason": item.get("reason"),
+                                    "relations": sorted({check.get("relation", "unknown") for check in inputs}),
+                                    "hasQuote": any(bool(check.get("quote")) for check in inputs)})
+                return details
             if args.replay_case_details:
                 case_details.append({
                     "caseId": case["caseId"], "historicalFailureStage": row.get("failureStage"),
                     "proposals": [
                         {"clauseId": proposals[i]["clauseId"], "status": proposal["status"],
                          "unresolvedCause": proposal.get("unresolvedCause"),
+                         "conditions": condition_details(i, proposal),
                          "reasons": dict(Counter(item["reason"] for item in
                              proposal["validation"].get("conditionValidation", []) if "reason" in item))}
                         for i, proposal in enumerate(result["replay"]) if i < individual_count
