@@ -7,6 +7,52 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            Material material(std::vector<Source>{{"description", normalize("未见肋骨骨折。")}}, "");
+            const Evidence evidence;
+            const auto candidates = sourceExclusionCandidates(catalog("injury"), material, evidence);
+            const bool found = std::any_of(candidates.begin(), candidates.end(), [](const Json& candidate) {
+                return candidate.at("clauseId") == "5.6.4.b";
+            });
+            if (!found) {
+                std::cerr << "Source-only exclusions must reach the full clause catalog\n";
+                return 1;
+            }
+        }
+        {
+            Json candidates = Json::array();
+            for (const auto& [id, finding] : std::vector<std::pair<std::string, std::string>>{
+                     {"A", "肋骨骨折"}, {"B", "鼻骨骨折"}}) {
+                candidates.push_back({{"clauseId", id}, {"text", finding}, {"logic", {
+                    {"op", "condition"}, {"conditionId", id + ":0"}, {"text", finding},
+                    {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({finding})}}}
+                }}});
+            }
+            Evidence evidence;
+            for (const auto& [description, expected] : std::vector<std::pair<std::string, size_t>>{
+                     {"未见肋骨骨折。", 1}, {"不能排除肋骨骨折。", 0}}) {
+                Material material(std::vector<Source>{{"description", normalize(description)}}, "");
+                const auto scope = exclusionScope(candidates, Json::array(), &evidence, &material);
+                if (scope.size() != expected || (expected && scope.front().at("clauseId") != "A")) {
+                    std::cerr << "Source-only negative examinations must locate relevant clauses\n";
+                    return 1;
+                }
+                if (expected) {
+                    Json checks = Json::array({{{"conditionId", "A:0"}, {"status", "contradicted"},
+                        {"relation", "contradiction"}, {"quote", "未见肋骨骨折"},
+                        {"passageId", material.passages.front().id()}, {"rationale", "明确阴性"}}});
+                    if (!confirmExclusions(material, scope, checks, &evidence, true)) {
+                        std::cerr << "A source-only negative must support scoped exclusion\n";
+                        return 1;
+                    }
+                    Json other = Json::array({{{"conditionId", "B:0"}, {"status", "unknown"}}});
+                    if (exclusionScope(candidates, other, &evidence, &material).size() != 2) {
+                        std::cerr << "Other checks must not hide source-only negative scope\n";
+                        return 1;
+                    }
+                }
+            }
+        }
+        {
             const auto& standard = catalog("injury");
             for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                      {"头皮挫伤", true}, {"手背挫伤", false}}) {

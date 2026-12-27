@@ -2809,13 +2809,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     && std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
                                         return entry.second.pending;
                                     });
-            const bool negativeFindings = std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& fact) {
-                return fact.certainty == "excluded" && fact.source == "description" && !fact.evidence.empty();
-            });
-            const bool reviewExclusion = !haveAccepted && revokedProposals.empty() && input.type == "injury" &&
-                (negativeFindings || std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
-                    return entry.second.pending;
-                }));
+            // Inspect source examinations even when extraction found no negative fact.
+            const bool reviewExclusion = !haveAccepted && revokedProposals.empty() && input.type == "injury";
             if (reviewExclusion) {
                 Json allCandidates = Json::array();
                 for (const auto& batch : batches)
@@ -2825,9 +2820,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // clauses still participate in the global negative proof.
                 for (const auto& candidate : deferredCandidates)
                     allCandidates.push_back(candidate);
+                // Exact source exclusions can identify clauses omitted by
+                // ranked retrieval. Include them in the same global scope.
+                for (auto& candidate : sourceExclusionCandidates(standard, material, evidence)) {
+                    auto existing = std::find_if(allCandidates.begin(), allCandidates.end(), [&](const Json& item) {
+                        return item.at("clauseId") == candidate.at("clauseId");
+                    });
+                    if (existing == allCandidates.end()) allCandidates.push_back(std::move(candidate));
+                    else (*existing)["sourceExclusionCandidate"] = true;
+                }
                 // Rebuild the scope globally, including partially supported
                 // alternatives from batches that did not propose exclusion.
-                auto globalScope = exclusionScope(allCandidates, exclusionChecks, &evidence);
+                auto globalScope = exclusionScope(allCandidates, exclusionChecks, &evidence, &material);
                 if (globalScope.empty())
                     globallyExcluded = false;
                 // A complete initial review already considered the entire case.
@@ -2895,7 +2899,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         for (const auto& check : exclusionComparison.at("checks"))
                             if (std::none_of(checks.begin(), checks.end(), [&](const Json& prior) { return sameProof(prior, check); }))
                                 checks.push_back(check);
-                        auto scope = exclusionScope(allCandidates, checks, &evidence);
+                        auto scope = exclusionScope(allCandidates, checks, &evidence, &material);
                         std::set<std::string> permitted(ids.begin(), ids.end());
                         const bool inScope = !scope.empty() && std::all_of(scope.begin(), scope.end(), [&](const Json& c) {
                             return permitted.count(c.at("clauseId").get<std::string>()) != 0;

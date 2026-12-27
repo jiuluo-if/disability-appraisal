@@ -2816,7 +2816,69 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     return result;
 }
 
-Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* evidence) {
+namespace {
+// Locate source-backed negative examinations without changing the evidence set.
+Strings sourceExclusions(const Material& material, const Evidence& evidence) {
+    static const std::string pattern = R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名))([^,。！？;、\n]{1,80}))";
+    Strings result;
+    auto trial = evidence;
+    for (const auto& passage : material.passages) {
+        if (passage.source != "description" || !material.inScope(passage)) continue;
+        for (const auto& match : matches(passage.text, pattern))
+            if (!recordSemanticQuote(trial, material, match.group[0], passage.id(), nullptr, false, true).empty())
+                appendUnique(result, match.group[0]);
+    }
+    return result;
+}
+
+bool negativeMatches(const Json& node, const std::string& quote) {
+    if (node.value("op", std::string{}) == "not") return false;
+    if (node.contains("children"))
+        return std::any_of(node.at("children").begin(), node.at("children").end(),
+                           [&](const Json& child) { return negativeMatches(child, quote); });
+    const auto text = node.value("conditionText", node.value("sourceText", node.value("text", std::string{})));
+    if (text.empty() || !semanticSite(text, quote)) return false;
+    if (node.contains("factMatch") && explicitNegation(node.at("factMatch"), quote)) return true;
+    if (explicitNegation(Json{{"values", Json::array({text})}}, quote)) return true;
+    const auto key = node.contains("predicate") ? "predicate" : "measurementPredicate";
+    if (!node.contains(key)) return false;
+    const auto& predicate = node.at(key);
+    if (!predicate.contains("evidenceGroups") || !predicate.contains("value") ||
+        !predicate.at("value").is_number() || predicate.at("value").get<double>() <= 0 ||
+        !hasAny(predicate.value("operator", std::string{}), {"gte", "gt"})) return false;
+    const auto& groups = predicate.at("evidenceGroups");
+    return !groups.empty() && std::all_of(groups.begin(), groups.end(), [&](const Json& group) {
+        return group.is_array() && std::any_of(group.begin(), group.end(), [&](const Json& term) {
+            return term.is_string() && contains(quote, normalize(term.get<std::string>()));
+        });
+    });
+}
+} // namespace
+
+Json sourceExclusionCandidates(const Catalog& standard, const Material& material, const Evidence& evidence) {
+    Json result = Json::array();
+    const auto negatives = sourceExclusions(material, evidence);
+    if (negatives.empty()) return result;
+    const auto ages = eventAges(evidence);
+    const Context ctx{evidence, material, ages};
+    for (const auto& clause : standard.document.at("clauses")) {
+        const auto& annotation = clause.at("conditionLogic");
+        if (annotation.at("annotation") != "explicit" ||
+            std::none_of(negatives.begin(), negatives.end(), [&](const auto& quote) {
+                return negativeMatches(annotation.at("logic"), quote);
+            })) continue;
+        const auto id = clause.at("id").get<std::string>();
+        size_t index = 0;
+        auto logic = modelLogic(annotation.at("logic"), ctx, index, nullptr, id);
+        result.push_back({{"clauseId", id}, {"grade", clause.at("grade")}, {"category", clause.at("category")},
+                          {"text", clause.at("text")}, {"reviewOnly", false}, {"sourceExclusionCandidate", true},
+                          {"logic", std::move(logic)}});
+    }
+    return result;
+}
+
+Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* evidence,
+                    const Material* material) {
     Json scoped = Json::array();
     if (!checks.is_array())
         return scoped;
@@ -2900,6 +2962,14 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
                     selected.insert(i);
                     break;
                 }
+    // Source-only findings initiate review without becoming exclusion proofs.
+    if (material && evidence) {
+        for (size_t i = 0; i < candidates.size(); ++i)
+            if (candidates[i].value("sourceExclusionCandidate", false)) selected.insert(i);
+        for (const auto& quote : sourceExclusions(*material, *evidence))
+            for (size_t i = 0; i < candidates.size(); ++i)
+                if (negativeMatches(candidates[i].at("logic"), quote)) selected.insert(i);
+    }
     for (auto i : selected)
         scoped.push_back(candidates[i]);
     return scoped;

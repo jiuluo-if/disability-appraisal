@@ -198,7 +198,9 @@ bool clauseEvidenceSiteCompatible(const std::string& clause, const std::string& 
 bool medicalPendingSupport(const Json& candidate, const Json& validation, const Json& checks,
                            const Material& material, const Evidence& evidence);
 bool unresolvedGradeProposal(const Json& validation, bool emptyPrimary);
-Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* evidence = nullptr);
+Json sourceExclusionCandidates(const Catalog& standard, const Material& material, const Evidence& evidence);
+Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* evidence = nullptr,
+                    const Material* material = nullptr);
 
 struct Config {
     std::string host, upstream, textModel, visionModel;
