@@ -3006,12 +3006,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 auto globalScope = exclusionScope(allCandidates, exclusionChecks, &evidence, &material);
                 if (globalScope.empty())
                     globallyExcluded = false;
-                // A complete initial review already considered the entire case.
-                // Reuse its negative only after the same global coverage check
-                // required for a separate review has independently passed.
-                globallyExcluded = globallyExcluded &&
-                    confirmExclusions(material, globalScope, exclusionChecks, &evidence, true,
-                                      &exclusionValidation, &exclusionQuotes);
                 Strings ids, grades;
                 for (const auto& candidate : globalScope) {
                     ids.push_back(candidate.at("clauseId").get<std::string>());
@@ -3020,8 +3014,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 decision.diagnostics["exclusionScopeClauseIds"] = ids;
                 const bool completeNegativeDecision = completeBatchOutcome == "not_minor" && batches.size() == 1;
                 Strings coverageQuotes;
+                // The same coverage proof serves both the initial decision and
+                // a possible final review packet.
                 const bool completeProof = !globalScope.empty() &&
-                    confirmExclusions(material, globalScope, exclusionChecks, &evidence, true, nullptr, &coverageQuotes);
+                    confirmExclusions(material, globalScope, exclusionChecks, &evidence, true,
+                                      globallyExcluded ? &exclusionValidation : nullptr, &coverageQuotes);
+                globallyExcluded = globallyExcluded && completeProof;
+                if (globallyExcluded) exclusionQuotes = coverageQuotes;
                 if (!globallyExcluded && !completeNegativeDecision && !ids.empty()) {
                     OrderedJson packet = {{"assessmentType", input.type}, {"decisionScope", "case"},
                         {"clauses", OrderedJson(compactClauses(globalScope))},
