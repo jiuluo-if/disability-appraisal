@@ -424,6 +424,11 @@ def replay_snapshot(cases, args):
                 case_details.append({
                     "caseId": case["caseId"], "historicalFailureStage": row.get("failureStage"),
                     "exclusionReplay": exclusion,
+                    "historicalComparison": {
+                        "selectedClause": comparison.get("clauseId"),
+                        "validationReason": comparison.get("validationReason"),
+                        "blockingClauses": comparison.get("blockingClauses", [])
+                    } if isinstance(comparison, dict) else None,
                     "proposals": [
                         {"clauseId": proposals[i]["clauseId"], "status": proposal["status"],
                          "unresolvedCause": proposal.get("unresolvedCause"),
