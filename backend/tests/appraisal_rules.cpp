@@ -11,6 +11,10 @@ int main(int argc, char** argv) {
             // their individual conditions to the proof engine.
             std::function<bool(const Json&)> valid = [&](const Json& node) {
                 if (!node.contains("children")) return true;
+                if (node.value("fallbackOnUnknown", false)) {
+                    const auto& children = node.at("children");
+                    if (children.size() != 2 || !children.back().contains("confirmedBy")) return false;
+                }
                 if (node.value("op", "") == "not" && !node.contains("confirmedBy") &&
                     node.at("children").size() == 1) {
                     const auto op = node.at("children").front().value("op", "");

@@ -1548,6 +1548,8 @@ bool multipleUnboundInjuries(const std::string& quote) {
 
 Check combineChecks(const Json& node, const std::vector<Check>& children, const std::string& relationText,
                     bool firstProofOnly = false, bool collectAlternatives = false) {
+    if (node.value("fallbackOnUnknown", false) && children.size() == 2)
+        return children.front().met.has_value() ? children.front() : children.back();
     using Signature = std::pair<std::vector<std::string>, std::vector<size_t>>;
     auto signature = [](const ProofPath& path) -> Signature {
         // Compatibility is evaluated against the first non-event witness.
@@ -1885,7 +1887,9 @@ Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* 
         Json children = Json::array();
         for (const auto& child : node.at("children"))
             children.push_back(modelLogic(child, ctx, index, cache, clauseId));
-        return {{"op", op}, {"children", children}};
+        Json logic = {{"op", op}, {"children", children}};
+        if (node.value("fallbackOnUnknown", false)) logic["fallbackOnUnknown"] = true;
+        return logic;
     }
     auto result = tree(node, ctx, {}, cache);
     Strings proof;

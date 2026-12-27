@@ -269,14 +269,13 @@ Catalog::Catalog(const std::string& type)
     for (auto& clause : sourceDocument.at("clauses"))
         clause["conditionLogic"] = metadata.at(clause.at("id").get<std::string>());
     document = sourceDocument;
-    // Expose compound exclusions as independently provable leaves. Keep the
-    // original form when it has a separately curated confirmation fallback.
+    // Expose compound exclusions as independently provable leaves. Retain
+    // the original expression as a fallback when it has curated confirmation.
     std::function<Json(const Json&)> expandExclusions = [&](const Json& node) -> Json {
         Json result = node;
         if (!result.contains("children")) return result;
         for (auto& child : result["children"]) child = expandExclusions(child);
-        if (result.value("op", "") != "not" || result.contains("confirmedBy") ||
-            result.at("children").size() != 1) return result;
+        if (result.value("op", "") != "not" || result.at("children").size() != 1) return result;
         const auto child = result.at("children").front();
         const auto op = child.value("op", "");
         if ((op != "all" && op != "any") || !child.contains("children") ||
@@ -290,9 +289,13 @@ Catalog::Catalog(const std::string& type)
                 negated["conditionText"] = negated.at("conditionText").get<std::string>() + "除外";
             children.push_back(std::move(negated));
         }
-        return Json{{"op", op == "all" ? "any" : "all"}, {"children", std::move(children)},
-                    {"sourceText", result.value("sourceText", std::string{})},
-                    {"conditionText", result.value("conditionText", std::string{})}};
+        Json expanded = {{"op", op == "all" ? "any" : "all"}, {"children", std::move(children)},
+                         {"sourceText", result.value("sourceText", std::string{})},
+                         {"conditionText", result.value("conditionText", std::string{})}};
+        if (result.contains("confirmedBy"))
+            return Json{{"op", "any"}, {"fallbackOnUnknown", true}, {"children", Json::array({expanded, result})},
+                        {"sourceText", result.value("sourceText", std::string{})}};
+        return expanded;
     };
     for (auto& clause : document.at("clauses")) {
         auto& annotation = clause.at("conditionLogic");

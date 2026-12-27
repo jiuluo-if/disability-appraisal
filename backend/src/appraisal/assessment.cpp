@@ -87,11 +87,12 @@ Json compactLogic(const Json& node, const std::string& clauseText, bool bindingP
     if (node.contains("children")) {
         const auto& original = node.at("children");
         const bool any = node.at("op") == "any";
+        const bool fallback = node.value("fallbackOnUnknown", false);
         for (const auto& child : original)
             if (!any && !child.contains("children") && child.value("locked", false) &&
                 child.value("state", "") == "contradicted" && !child.at("factIds").empty())
                 return compactLogic(child, clauseText, bindingPending, proven);
-        const bool optional = any && proven && !bindingPending &&
+        const bool optional = any && !fallback && proven && !bindingPending &&
             std::any_of(original.begin(), original.end(), fullyVerifiedLogic);
         Json children = Json::array();
         for (const auto& child : original) {
@@ -101,14 +102,16 @@ Json compactLogic(const Json& node, const std::string& clauseText, bool bindingP
             if (optional && !fullyVerifiedLogic(child)) continue;
             // An objectively false alternative needs no model work while
             // another alternative is still open. The full tree is retained.
-            if (any && child.value("locked", false) && child.value("state", "") == "contradicted" &&
+            if (any && !fallback && child.value("locked", false) && child.value("state", "") == "contradicted" &&
                 !child.at("factIds").empty() && std::any_of(original.begin(), original.end(), [](const Json& other) {
                     return other.value("state", "") != "contradicted" || !other.value("locked", false);
                 }))
                 continue;
             children.push_back(compactLogic(child, clauseText, bindingPending, proven));
         }
-        return {{"op", node.at("op")}, {"children", children}};
+        Json result = {{"op", node.at("op")}, {"children", children}};
+        if (fallback) result["fallbackOnUnknown"] = true;
+        return result;
     }
     const bool resolved = node.contains("state") &&
         (node.at("state") == "satisfied" || node.at("state") == "contradicted");
