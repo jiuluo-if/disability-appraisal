@@ -185,7 +185,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
                         Json* stages = nullptr, Json* deferred = nullptr);
 Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const Json& checks,
                             const Material& material, const Evidence& evidence);
-bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, const Json& reference);
+bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, Json& reference);
 Json reusableConditionChecks(const Catalog& standard, const std::string& sourceId,
                              const std::string& targetId, const Json& checks);
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,

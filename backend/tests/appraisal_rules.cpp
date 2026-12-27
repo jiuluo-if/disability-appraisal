@@ -1602,6 +1602,11 @@ int main(int argc, char** argv) {
             std::cerr << "An independent alternative must survive a scoped conflict\n";
             ++failures;
         }
+        if (reference.at("conditions") != second || reference.contains("proofAlternatives")) {
+            std::cerr << "A valid alternative must replace the disputed primary path\n";
+            ++failures;
+        }
+        reference["conditions"] = first;
         reference["proofAlternatives"] = Json::array();
         if (!allProofPathsDisputed(current, saved, reference)) {
             std::cerr << "A disputed sole witness must be revoked\n";

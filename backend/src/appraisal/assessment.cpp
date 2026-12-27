@@ -2055,7 +2055,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             // Only a verified conflict on the same source witness can
             // invalidate a saved proof. Missing later answers do not.
             for (auto it = proposals.begin(); it != proposals.end();) {
-                const auto& ref = it->decision.refs.front();
+                auto& ref = it->decision.refs.front();
                 if (!allProofPathsDisputed(evidence, *it->evidence, ref)) { ++it; continue; }
                 const auto id = ref.at("id").get<std::string>();
                 revokedProposals.push_back({{"clauseId", id}, {"reason", "disputed_source_witness"}});

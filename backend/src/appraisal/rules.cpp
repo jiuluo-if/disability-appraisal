@@ -3067,7 +3067,7 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
     return result;
 }
 
-bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, const Json& reference) {
+bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, Json& reference) {
     auto key = [](const Fact& f) {
         return Json::array({f.source, f.event, f.injuryEntity, f.evidence, f.field, f.value,
                             f.side, f.unit, f.measurementAt, f.attributes.value("anatomy", Json(nullptr))}).dump();
@@ -3095,11 +3095,18 @@ bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, const
                     if (id == fact.id && disputed.count(key(fact))) return true;
         return false;
     };
-    if (!reference.contains("conditions") || !pathDisputed(reference.at("conditions"))) return false;
+    if (!reference.contains("conditions")) return false;
+    Json valid = Json::array();
+    if (!pathDisputed(reference.at("conditions"))) valid.push_back(reference.at("conditions"));
     if (reference.contains("proofAlternatives"))
         for (const auto& path : reference.at("proofAlternatives"))
-            if (!pathDisputed(path)) return false;
-    return true;
+            if (!pathDisputed(path)) valid.push_back(path);
+    if (valid.empty()) return true;
+    reference["conditions"] = valid.front();
+    valid.erase(valid.begin());
+    if (valid.empty()) reference.erase("proofAlternatives");
+    else reference["proofAlternatives"] = std::move(valid);
+    return false;
 }
 
 Json reusableConditionChecks(const Catalog& standard, const std::string& sourceId,
