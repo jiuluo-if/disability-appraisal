@@ -3392,6 +3392,14 @@ int main(int argc, char** argv) {
         Json checks = Json::array({{{"conditionId", "C:0"}, {"status", "contradicted"},
             {"relation", "contradiction"}, {"quote", "未见骨折"}, {"passageId", material.passages.front().id()},
             {"factIds", Json::array()}, {"rationale", "右膝检查未见骨折"}}});
+        Fact negative{};
+        negative.id = "F1"; negative.certainty = "excluded"; negative.field = "diagnosis";
+        negative.evidence = "右膝关节未见骨折"; negative.source = "description";
+        evidence.facts.push_back(negative);
+        if (exclusionScope(candidates, Json::array(), &evidence).empty()) {
+            std::cerr << "Negative examination findings must initiate exclusion review\n";
+            ++failures;
+        }
         if (!confirmExclusions(material, candidates, checks, &evidence, true)) {
             std::cerr << "Verified negative examination coverage must not require a positive injury entity\n";
             ++failures;

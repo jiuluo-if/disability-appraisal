@@ -2702,6 +2702,18 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
             return Json::array();
         selected.insert(owner->second);
     }
+    // Without a positive injury entity, explicit negative findings can
+    // initiate review of anatomically relevant clauses. This is retrieval
+    // only. confirmExclusions still requires a complete scoped proof.
+    if (selected.empty() && checks.empty() && evidence)
+        for (size_t i = 0; i < candidates.size(); ++i)
+            for (const auto& fact : evidence->facts)
+                if (fact.certainty == "excluded" && fact.source == "description" &&
+                    !fact.evidence.empty() &&
+                    clauseEvidenceSiteCompatible(candidates[i].value("text", std::string{}), fact.evidence)) {
+                    selected.insert(i);
+                    break;
+                }
     for (auto i : selected)
         scoped.push_back(candidates[i]);
     return scoped;

@@ -2816,10 +2816,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     && std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
                                         return entry.second.pending;
                                     });
+            const bool negativeFindings = std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& fact) {
+                return fact.certainty == "excluded" && fact.source == "description" && !fact.evidence.empty();
+            });
             const bool reviewExclusion = !haveAccepted && input.type == "injury" &&
-                std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
+                (negativeFindings || std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
                     return entry.second.pending;
-                });
+                }));
             if (reviewExclusion) {
                 Json allCandidates = Json::array();
                 for (const auto& batch : batches)
@@ -2904,9 +2907,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         const bool inScope = !scope.empty() && std::all_of(scope.begin(), scope.end(), [&](const Json& c) {
                             return permitted.count(c.at("clauseId").get<std::string>()) != 0;
                         });
-                        if (!inScope)
+                        const bool completeScope = inScope && std::all_of(ids.begin(), ids.end(), [&](const std::string& id) {
+                            return std::any_of(scope.begin(), scope.end(), [&](const Json& c) {
+                                return c.at("clauseId") == id;
+                            });
+                        });
+                        if (!completeScope)
                             exclusionValidation.push_back({{"reason", "exclusion_scope_unconfirmed"}});
-                        globallyExcluded = inScope &&
+                        globallyExcluded = completeScope &&
                             confirmExclusions(material, scope, checks, &evidence, true, &exclusionValidation, &exclusionQuotes);
                     }
                 }
