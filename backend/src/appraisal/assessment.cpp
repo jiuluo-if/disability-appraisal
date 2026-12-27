@@ -465,6 +465,22 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json independent;
         };
         std::vector<ValidatedProposal> proposals;
+        auto visitProofFacts = [](const ValidatedProposal& proposal, const auto& visit) {
+            if (proposal.decision.refs.empty()) return;
+            std::map<std::string, const Fact*> facts;
+            for (const auto& fact : proposal.evidence->facts) facts.emplace(fact.id, &fact);
+            auto path = [&](const Json& conditions) {
+                for (const auto& condition : conditions)
+                    for (const auto& id : condition.at("factIds")) {
+                        const auto found = facts.find(id.get<std::string>());
+                        visit(found == facts.end() ? nullptr : found->second);
+                    }
+            };
+            const auto& ref = proposal.decision.refs.front();
+            path(ref.at("conditions"));
+            if (ref.contains("proofAlternatives"))
+                for (const auto& alternative : ref.at("proofAlternatives")) path(alternative);
+        };
         auto sameEvidence = [](const Evidence& a, const Evidence& b) {
             if (a.facts.size() != b.facts.size() || a.audit != b.audit || a.conflicts != b.conflicts ||
                 a.missing != b.missing || a.reviewReasons != b.reviewReasons || a.warnings != b.warnings ||
@@ -615,20 +631,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& proposal : proposals)
                     if (proposal.decision.grade.is_string()) {
                         bestRank = std::min(bestRank, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
-                        const auto& ref = proposal.decision.refs.front();
-                        auto collect = [&](const Json& path) {
-                            for (const auto& condition : path)
-                                for (const auto& fid : condition.at("factIds"))
-                                    for (const auto& fact : proposal.evidence->facts)
-                                        if (fid == fact.id && fact.eligible) {
-                                            provenFacts.insert(fact.id);
-                                            if (!fact.injuryEntity.empty() && !fact.event.empty() && fact.event.front() != 'U')
-                                                provenInjuries.emplace(fact.injuryEntity, fact.event);
-                                        }
-                        };
-                        collect(ref.at("conditions"));
-                        if (ref.contains("proofAlternatives"))
-                            for (const auto& path : ref.at("proofAlternatives")) collect(path);
+                        visitProofFacts(proposal, [&](const Fact* fact) {
+                            if (!fact || !fact->eligible) return;
+                            provenFacts.insert(fact->id);
+                            if (!fact->injuryEntity.empty() && !fact->event.empty() && fact->event.front() != 'U')
+                                provenInjuries.emplace(fact->injuryEntity, fact->event);
+                        });
                     }
                 Json expand = Json::array(), remaining = Json::array();
                 for (const auto& candidate : deferredCandidates) {
@@ -822,19 +830,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto sharesProvenInjury = [&](const Json& candidate, const ValidatedProposal& proposal) {
             const auto entities = candidateEntities(candidate);
             if (entities.empty()) return false;
-            const auto& ref = proposal.decision.refs.front();
-            auto matchesPath = [&](const Json& path) {
-                for (const auto& condition : path)
-                    for (const auto& id : condition.at("factIds"))
-                        for (const auto& fact : proposal.evidence->facts)
-                            if (id == fact.id && fact.eligible && entities.count(fact.injuryEntity)) return true;
-                return false;
-            };
-            if (matchesPath(ref.at("conditions"))) return true;
-            if (ref.contains("proofAlternatives"))
-                for (const auto& path : ref.at("proofAlternatives"))
-                    if (matchesPath(path)) return true;
-            return false;
+            bool matched = false;
+            visitProofFacts(proposal, [&](const Fact* fact) {
+                matched |= fact && fact->eligible && entities.count(fact->injuryEntity);
+            });
+            return matched;
         };
         auto reviewCanAffect = [&](const Json& candidate, size_t bestRank) {
             // An independent candidate at the same grade cannot change the
@@ -2683,27 +2683,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 Strings validatedGrades;
                 for (const auto& proposal : proposals)
                     appendUnique(validatedGrades, proposal.decision.grade.get<std::string>());
-                auto proofScope = [](const ValidatedProposal& proposal) {
+                auto proofScope = [&](const ValidatedProposal& proposal) {
                     std::set<std::pair<std::string, std::string>> injuries;
                     bool unbound = false;
-                    std::map<std::string, const Fact*> facts;
-                    for (const auto& fact : proposal.evidence->facts) facts.emplace(fact.id, &fact);
-                    auto collect = [&](const Json& path) {
-                        for (const auto& condition : path)
-                            for (const auto& id : condition.at("factIds")) {
-                                const auto found = facts.find(id.get<std::string>());
-                                if (found == facts.end()) { unbound = true; continue; }
-                                const auto& fact = *found->second;
-                                if (fact.field.rfind("age_at_", 0) == 0 || fact.field == "injury_date" ||
-                                    fact.field == "assessment_date") continue;
-                                if (fact.injuryEntity.empty() || fact.event.empty() || fact.event.front() == 'U') unbound = true;
-                                else injuries.emplace(fact.injuryEntity, fact.event);
-                            }
-                    };
-                    const auto& ref = proposal.decision.refs.front();
-                    collect(ref.at("conditions"));
-                    if (ref.contains("proofAlternatives"))
-                        for (const auto& path : ref.at("proofAlternatives")) collect(path);
+                    visitProofFacts(proposal, [&](const Fact* fact) {
+                        if (!fact) { unbound = true; return; }
+                        if (fact->field.rfind("age_at_", 0) == 0 || fact->field == "injury_date" ||
+                            fact->field == "assessment_date") return;
+                        if (fact->injuryEntity.empty() || fact->event.empty() || fact->event.front() == 'U') unbound = true;
+                        else injuries.emplace(fact->injuryEntity, fact->event);
+                    });
                     return std::make_pair(injuries, unbound || injuries.empty());
                 };
                 auto selectionConsistent = [&](const ValidatedProposal& selected) {
@@ -2822,13 +2811,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             for (const auto& proposal : proposals) {
                 std::set<std::string> usedFacts;
                 const auto& ref = proposal.decision.refs.front();
-                auto collectProof = [&](const Json& conditions) {
-                    for (const auto& condition : conditions)
-                        for (const auto& id : condition.at("factIds")) usedFacts.insert(id.get<std::string>());
-                };
-                collectProof(ref.at("conditions"));
-                if (ref.contains("proofAlternatives"))
-                    for (const auto& path : ref.at("proofAlternatives")) collectProof(path);
+                visitProofFacts(proposal, [&](const Fact* fact) { if (fact) usedFacts.insert(fact->id); });
                 Json proof = Json::array();
                 for (const auto& fact : proposal.evidence->facts)
                     if (usedFacts.count(fact.id))
