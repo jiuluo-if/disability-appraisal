@@ -22,7 +22,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
                  joint_comparison=False, direct_batch=False, single_scope=False, global_split=False, compact_proof=False,
-                 unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False):
+                 unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False, allow_unverified=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -313,14 +313,16 @@ class GlobalAssessmentTest(unittest.TestCase):
                             if reviewing:
                                 request = next(r for r in requests if r["clauseId"] == "5.9.2.c")
                                 if not any(p.get("status") == "satisfied" for p in request.get("verifiedProofs", [])):
-                                    raise AssertionError("复核请求须携带已核验条件")
+                                    if not allow_unverified:
+                                        raise AssertionError("复核请求须携带已核验条件")
+                                    steps.append("unverified_semantic_review")
                                 steps.append("partial_review")
                             else:
                                 steps.append("partial_initial")
                             output.update(status="grade" if reviewing else "review", clauseId="5.9.2.c", checks=[{
                                 "conditionId": node["conditionId"], "quote": partial_quote, "passageId": passage["passageId"],
                                 "factIds": [], "relation": "synonym", "rationale": "核对临床损伤及肌力记录"}])
-                            if reviewing and nonunion == "repeated_proof":
+                            if reviewing and nonunion == "repeated_proof" and request.get("verifiedProofs"):
                                 saved_id = next(p["conditionId"] for p in request["verifiedProofs"] if p["status"] == "satisfied")
                                 output["checks"].append({"conditionId": saved_id, "quote": "右手肌瘫",
                                     "passageId": passage["passageId"], "factIds": [], "relation": "direct",
@@ -639,16 +641,20 @@ class GlobalAssessmentTest(unittest.TestCase):
                     self.assertIn("partial_negative_reused", steps, (result["status"], steps))
                 return result
             if nonunion == "global_only_proof":
-                self.assertIn("global_only_proof", steps, (result["status"], steps))
+                if not allow_unverified:
+                    self.assertIn("global_only_proof", steps, (result["status"], steps))
                 return result
             if nonunion in ("empty_review", "silent_review"):
-                self.assertIn("empty_review", steps, (result["status"], steps, diagnostics.get("retainedClauseIds")))
+                if not allow_unverified:
+                    self.assertIn("empty_review", steps, (result["status"], steps, diagnostics.get("retainedClauseIds")))
                 return result
             if nonunion in ("partial_proof", "repeated_proof"):
-                self.assertIn("partial_review", steps, (steps, result["status"]))
+                if not allow_unverified:
+                    self.assertIn("partial_review", steps, (steps, result["status"]))
                 return result
             if nonunion == "binding_review":
-                self.assertIn("binding_exposed", steps, (steps, result["status"]))
+                if not allow_unverified:
+                    self.assertIn("binding_exposed", steps, (steps, result["status"]))
                 return result
             if nonunion == "site_mapping":
                 self.assertIn("site_mapping_review", steps)
@@ -777,17 +783,17 @@ class GlobalAssessmentTest(unittest.TestCase):
     def test_global_comparison_reuses_verified_rib_count(self):
         self.run_case(True, ribs=True)
 
-    def test_review_reuses_verified_semantic_condition(self):
-        result = self.run_case("partial_proof")
-        self.assertEqual(result["status"], "preliminary", [
-            (b.get("modelClauseId"), b.get("validation")) for b in
-            result["retrievalDiagnostics"].get("inputBatches", []) if b.get("modelClauseId") == "5.9.2.c"])
-        self.assertEqual(result["grade"], "重伤二级")
+    def test_review_does_not_promote_unverified_semantic_condition(self):
+        result = self.run_case("partial_proof", allow_unverified=True)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertIn("semantic_grounding_missing", json.dumps(result["retrievalDiagnostics"], ensure_ascii=False))
 
-    def test_review_preserves_verified_check_when_model_repeats_it(self):
-        result = self.run_case("repeated_proof")
-        self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["grade"], "重伤二级")
+    def test_repeated_unverified_check_does_not_establish_proof(self):
+        result = self.run_case("repeated_proof", allow_unverified=True)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertIn("semantic_grounding_missing", json.dumps(result["retrievalDiagnostics"], ensure_ascii=False))
 
     def test_misassigned_alternative_quote_reaches_rebinding(self):
         result = self.run_case("rebound_proof")
@@ -795,9 +801,11 @@ class GlobalAssessmentTest(unittest.TestCase):
                     for binding in batch.get("validation", {}).get("conditionRebindings", [])]
         self.assertTrue(any(b.get("from") == "5.1.2.c:0" and b.get("to") == "5.1.2.c:1" for b in bindings), bindings)
 
-    def test_review_exposes_proven_leaves_when_injury_binding_is_unresolved(self):
-        result = self.run_case("binding_review")
-        self.assertNotEqual(result["status"], "preliminary")
+    def test_unverified_leaves_cannot_establish_injury_binding(self):
+        result = self.run_case("binding_review", allow_unverified=True)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertIn("semantic_grounding_missing", json.dumps(result["retrievalDiagnostics"], ensure_ascii=False))
 
     def test_incomplete_extraction_uses_original_passages(self):
         result = self.run_case(False, extraction_gap=True)
@@ -844,20 +852,23 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
 
-    def test_global_comparison_can_complete_first_proof(self):
-        result = self.run_case("global_only_proof")
-        self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["grade"], "重伤二级")
+    def test_global_comparison_cannot_complete_unverified_equivalence(self):
+        result = self.run_case("global_only_proof", allow_unverified=True)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertIn("semantic_grounding_missing", json.dumps(result["retrievalDiagnostics"], ensure_ascii=False))
 
-    def test_empty_model_answer_gets_condition_tasks(self):
-        result = self.run_case("empty_review")
-        self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["grade"], "重伤二级")
+    def test_empty_answer_leaves_unverified_condition_open(self):
+        result = self.run_case("empty_review", allow_unverified=True)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertIn("semantic_grounding_missing", json.dumps(result["retrievalDiagnostics"], ensure_ascii=False))
 
-    def test_unselected_grounded_candidate_gets_review_without_prior_grade(self):
-        result = self.run_case("silent_review")
-        self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["grade"], "重伤二级")
+    def test_unselected_unverified_candidate_remains_open(self):
+        result = self.run_case("silent_review", allow_unverified=True)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertIn("semantic_grounding_missing", json.dumps(result["retrievalDiagnostics"], ensure_ascii=False))
 
     def test_partial_exclusion_is_reused_in_review(self):
         result = self.run_case("partial_negative")

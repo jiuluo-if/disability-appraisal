@@ -19,6 +19,8 @@ constexpr char imagePrompt[] =
 const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
     return reviewBatch ? "集中复核reviewRequests中的候选，优先解决validation指出的未成立条件。"
                     "priorChecks是待核实的旧提议，须重新对照sourcePassages。"
+                    "semantic_grounding_missing表示程序未能独立核实医学对应。重复相同结论不能增加证明力。"
+                    "优先定位明确记载的医学概念、限定及损伤关系；没有新原文依据时保留unknown。"
                     "verifiedProofs为已核验的正反证，无需重复输出；保留与其明确冲突的原文。"
                     "逐一处理本批请求。可成立时必须给出未解决条件的原文定位，无法成立时保留未知或明确反证。"
                     "单个已核实事实可用factId定位，quote和passageId可留空由程序回查。"

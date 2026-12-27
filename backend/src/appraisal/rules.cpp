@@ -108,7 +108,9 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             const auto quote = normalize(check.value("quote", std::string{}));
             const auto passage = check.value("passageId", std::string{});
             const auto text = leaf->second->value("text", std::string{});
-            const auto siteQuote = reason == "site_unconfirmed"
+            // An unverified anatomical mapping may locate a pending task.
+            // It never establishes the condition itself.
+            const auto siteQuote = reason == "site_unconfirmed" || reason == "semantic_grounding_missing"
                 ? semanticSiteQuote({{"conditionText", text}}, check, quote, true) : quote;
             if (reason == "site_unconfirmed" && siteQuote == quote) continue;
             if (quote.empty() || !clauseEvidenceSiteCompatible(candidate.value("text", std::string{}), siteQuote) ||
@@ -1946,6 +1948,11 @@ const std::vector<Strings>& anatomicalGroups() {
     return sites;
 }
 
+const Strings& skullBaseSites() {
+    static const Strings sites = {"颅底", "颅骨底部", "颞骨岩部", "前颅窝", "中颅窝", "后颅窝"};
+    return sites;
+}
+
 bool semanticSite(const std::string& condition, const std::string& quote) {
     // A single condition needs a coherent statement. Site and injury type
     // from different coordinated injuries cannot establish it together.
@@ -2014,7 +2021,8 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
         !hasAny(quote, {"挫伤", "挫裂伤", "挫(裂)伤", "挫（裂）伤"}))
         return false;
     // A temporal bone fracture alone does not locate the fracture at the base.
-    if (contains(condition, "颅底") && !hasAny(quote, {"颅底", "颅骨底部", "颞骨岩部", "前颅窝", "中颅窝", "后颅窝"}))
+    if (contains(condition, "颅底") && std::none_of(skullBaseSites().begin(), skullBaseSites().end(),
+        [&](const auto& site) { return contains(quote, site); }))
         return false;
     if (contains(condition, "一侧") && !hasAny(quote, {"左", "右", "一侧", "单侧", "双侧", "两侧"}))
         return false;
@@ -2104,7 +2112,9 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
     const auto rationale = normalize(check.value("rationale", std::string{}));
     if (rationale.empty() && relation != "direct")
         return false;
-    const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
+    auto text = node.value("conditionText", node.value("sourceText", std::string{}));
+    const auto sourceText = node.value("sourceText", std::string{});
+    if (!sourceText.empty() && text == sourceText + "临床事实") text = sourceText;
     // A semantic equivalence must still locate the explicit boundary or both
     // sides of an occurrence relation in the cited text.
     if (const auto at = text.find("超过"); at != std::string::npos) {
@@ -2155,9 +2165,7 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
             return false;
         }
     }
-    if (relation == "synonym" || relation == "subtype")
-        return true; // Medical equivalence is the model's explicit judgment.
-    if (relation != "direct")
+    if (relation != "direct" && relation != "synonym" && relation != "subtype")
         return false;
     if (!semanticQualifierCompatible(node.value("conditionText", text), quote))
         return false;
@@ -2165,28 +2173,193 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
         (hasAny(quote, {"功能正常", "活动正常", "活动度正常", "功能无异常"}) ||
          !matches(quote, R"((?:未见|未发现|未提示|无明显|无)(?:关节)?(?:功能障碍|功能受损|活动受限|活动障碍))", 1).empty()))
         return true;
+    // A proportional requirement can be verified from the explicit finding
+    // and the independently calculated fraction.
+    if (const auto at = text.find("相当于"); at != std::string::npos && at > 0 &&
+        contains(quote, text.substr(0, at)) && hasQuantifiedRequirement(text) &&
+        quantifiedSupport(text, quote))
+        return true;
+    // A numeric requirement still needs its own finding, not merely a
+    // matching number elsewhere in the quotation.
+    const auto normalizedCondition = normalize(text);
+    if (hasQuantifiedRequirement(normalizedCondition) && quantifiedSupport(normalizedCondition, quote)) {
+        const auto required = quantities(normalizedCondition);
+        if (required.size() == 1 && quantities(quote).size() == 1) {
+            auto subject = slice16(normalizedCondition, 0, required.front().start);
+            // Separate the measured subject from the threshold expression.
+            for (const std::string suffix : {"面积", "减退至", "降低至", "下降至"})
+                if (subject.size() >= suffix.size() &&
+                    subject.compare(subject.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                    subject.erase(subject.size() - suffix.size());
+                    break;
+                }
+            for (const std::string marker : {"≥", "≤", ">", "<", "=", "(", "["}) {
+                const auto at = subject.find(marker);
+                if (at != std::string::npos) subject.erase(at);
+            }
+            if (length16(subject) >= 4 && contains(quote, subject)) return true;
+            for (const std::string scope : {"一手", "一足", "一眼", "一耳", "一侧"}) {
+                if (subject.rfind(scope, 0) != 0) continue;
+                const auto rest = subject.substr(scope.size());
+                const auto region = scope.substr(std::string("一").size());
+                for (const std::string side : {"左", "右"})
+                    if (length16(rest) >= 4 && (contains(quote, side + region + rest) ||
+                        contains(quote, side + rest))) return true;
+            }
+        }
+    }
     if (!text.empty() && contains(quote, normalize(text)))
         return true;
-    if (node.contains("factMatch"))
-        for (const char* key : {"values", "valueIncludes", "evidenceAliases"})
-            if (anyPhrase(node.at("factMatch"), key, quote))
-                return true;
-    // Direct clinical statements can reorder the same anatomy and injury
-    // terms. Require both explicit anchors and every stated qualifier.
-    auto matchingGroup = [&](const std::vector<Strings>& groups) {
-        return std::any_of(groups.begin(), groups.end(), [&](const Strings& group) {
-            auto has = [&](const std::string& value) {
-                return std::any_of(group.begin(), group.end(), [&](const auto& term) { return contains(value, term); });
-            };
-            return has(text) && has(quote);
-        });
-    };
-    // Direct evidence needs an observable match. A generic explanation such
-    // as "符合" cannot establish an unrelated clinical finding.
-    if (matchingGroup(anatomicalGroups()) && matchingGroup(injuryTypeGroups()))
-        return true;
-    // A rationale, including a generic equivalence statement, cannot
-    // replace an observable match between the finding and the condition.
+    // A single-side scope is satisfied by a specifically named side.
+    // The remaining finding must be quoted in full.
+    for (const std::string scope : {"一手", "一足", "一眼", "一耳", "一侧"}) {
+        if (text.rfind(scope, 0) != 0) continue;
+        const auto finding = text.substr(scope.size());
+        if (length16(finding) < 4) continue;
+        for (const std::string side : {"左", "右"}) {
+            const auto region = scope.substr(std::string("一").size());
+            if (contains(quote, side + finding) || contains(quote, side + region + finding) ||
+                contains(quote, side + "侧" + finding)) return true;
+        }
+    }
+    // The existing functional checks distinguish limitation from complete
+    // loss. An explicit limitation supports only the generic impairment.
+    if (contains(text, "功能障碍") && !hasQuantifiedRequirement(text) &&
+        !hasAny(text, {"无功能障碍", "无明显功能障碍", "完全", "重度", "中度", "轻度"})) {
+        for (const std::string& finding : {"活动受限", "屈曲受限", "功能下降", "功能减退"}) {
+            auto expected = text;
+            expected.replace(expected.find("功能障碍"), std::string("功能障碍").size(), finding);
+            if (contains(quote, expected)) return true;
+        }
+    }
+    // Reuse the existing tissue-injury verifier when the condition
+    // explicitly requires parenchymal injury.
+    if ((contains(text, "实质性损伤") || contains(text, "实质损伤")) &&
+        qualifierCompatible(text, quote, true)) return true;
+    // Severity may be written in parentheses or before the finding.
+    // Compare the remaining finding only after verifying the same severity.
+    const auto severity = matches(text, "极重度|中重度|轻中度|重度|中度|轻度");
+    if (severity.size() == 1 && severityCompatible(text, quote, true)) {
+        auto withoutSeverity = [&](std::string value) {
+            value = normalize(value);
+            const auto terms = matches(value, "极重度|中重度|轻中度|重度|中度|轻度");
+            for (const auto& term : terms) {
+                const auto at = value.find(term.group[0]);
+                if (at != std::string::npos) value.erase(at, term.group[0].size());
+            }
+            for (const std::string marker : {"()", "（", "）"}) {
+                const auto at = value.find(marker);
+                if (at != std::string::npos) value.erase(at, marker.size());
+            }
+            return value;
+        };
+        const auto finding = withoutSeverity(text);
+        for (const auto& local : injuryStatements(quote))
+            if (length16(finding) >= 4 && severityCompatible(text, local, true) &&
+                contains(withoutSeverity(local), finding)) return true;
+    }
+    // An explicit causal statement can spell out the traumatic qualifier.
+    for (const std::string prefix : {"外伤性", "创伤性"}) {
+        if (text.rfind(prefix, 0) != 0 || !traumaCausationSupported(quote, clinicalContext, text)) continue;
+        const auto finding = text.substr(prefix.size());
+        if (!finding.empty() && contains(quote, finding)) return true;
+    }
+    // Standards may use a universal location and parenthesized alternatives.
+    // Expand that notation before comparing the complete clinical finding.
+    auto literal = normalize(text);
+    const std::string universal = "身体各部位";
+    if (literal.rfind(universal, 0) == 0) literal.erase(0, universal.size());
+    for (auto at = literal.find("("); at != std::string::npos; at = literal.find("(", at + 1)) {
+        const auto end = literal.find(")", at + 1);
+        if (end == std::string::npos) break;
+        const auto alternative = literal.substr(at + 1, end - at - 1);
+        if (length16(alternative) != 1) continue;
+        auto primary = literal;
+        primary.erase(at, end - at + 1);
+        auto secondary = literal;
+        secondary.replace(at, end - at + 1, alternative);
+        auto omit = [](std::string value, const std::string& part) {
+            for (auto pos = value.find(part); pos != std::string::npos; pos = value.find(part))
+                value.erase(pos, part.size());
+            return value;
+        };
+        const auto local = omit(quote, "见");
+        if (contains(local, omit(primary, "的")) || contains(local, omit(secondary, "的"))) return true;
+    }
+    if (contains(text, "颅底")) {
+        for (const auto& site : skullBaseSites()) {
+            const auto at = quote.find(site);
+            if (at == std::string::npos) continue;
+            auto canonical = quote;
+            canonical.replace(at, site.size(), "颅底");
+            if (contains(canonical, normalize(text))) return true;
+        }
+    }
+    // Resolve a named anatomical subtype through the existing site groups.
+    // The rest of the condition must still be present verbatim.
+    for (const auto& group : anatomicalGroups()) {
+        if (group.empty() || !contains(text, group.front())) continue;
+        for (size_t i = 1; i < group.size(); ++i) {
+            const auto at = quote.find(group[i]);
+            if (at == std::string::npos) continue;
+            auto canonical = quote;
+            canonical.replace(at, group[i].size(), group.front());
+            if (contains(canonical, normalize(text))) return true;
+        }
+    }
+    // The existing qualifier verifier also recognizes an explicitly
+    // communicating open fracture. Require the same named bone and injury.
+    if (contains(text, "开放性") && semanticQualifierCompatible(text, quote)) {
+        const auto target = explicitInjurySite(text);
+        const auto actual = explicitInjurySite(quote);
+        if (target && actual && *target == *actual) {
+            auto remainder = text;
+            for (const auto& part : Strings{"开放性", target->first, target->second}) {
+                const auto at = remainder.find(part);
+                if (at != std::string::npos) remainder.erase(at, part.size());
+            }
+            if (remainder.empty()) return true;
+        }
+    }
+    // A source may add a subsite between an explicitly named injury and
+    // its type. Compare the same site/type and retain every condition
+    // qualifier within a single clinical statement.
+    if (const auto target = explicitInjurySite(text)) {
+        for (const auto& part : matches(quote, R"([^,，。；;\n]+)")) {
+            const auto& local = part.group[0];
+            const auto actual = explicitInjurySite(local);
+            if (!actual || *actual != *target || !semanticSite(text, local)) continue;
+            auto remainder = text;
+            const auto siteAt = remainder.find(target->first);
+            if (siteAt == std::string::npos) continue;
+            remainder.erase(siteAt, target->first.size());
+            bool removedType = false;
+            for (const auto& group : injuryTypeGroups()) {
+                if (group.empty() || group.front() != target->second) continue;
+                for (const auto& term : group) {
+                    const auto at = remainder.find(term);
+                    if (at == std::string::npos) continue;
+                    remainder.erase(at, term.size());
+                    removedType = true;
+                    break;
+                }
+            }
+            if (removedType && (remainder.empty() || contains(local, remainder))) return true;
+        }
+    }
+    // The catalog's matcher can independently establish an explicitly
+    // recognized finding, including its anatomical and clinical qualifiers.
+    if (node.contains("factMatch")) {
+        Fact finding{};
+        finding.field = "clinical_finding";
+        finding.value = quote;
+        finding.evidence = quote;
+        finding.certainty = "reported";
+        finding.eligible = true;
+        finding.origin = FactOrigin::Model;
+        if (matchWords(node.at("factMatch"), finding, text)) return true;
+    }
+    // Unrecognized relations remain unknown.
     return false;
 }
 
@@ -3193,6 +3366,81 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         }
     };
     collectLeaves(found->at("conditionLogic").at("logic"), nullptr);
+    // A sibling measurement can explicitly enumerate the members of a
+    // shared anatomical scope. Reuse that enumeration for a nonnumeric
+    // finding in the same branch without inferring new medical terms.
+    struct ScopedSites { std::string scope; Strings sites; };
+    std::map<const Json*, ScopedSites> scopedSites;
+    std::function<void(const Json&)> collectSites = [&](const Json& parent) {
+        if (!parent.contains("children")) return;
+        const auto& children = parent.at("children");
+        for (const auto& child : children) collectSites(child);
+        for (const auto& measurement : children) {
+            if (!measurement.contains("predicate") ||
+                !measurement.at("predicate").contains("evidenceGroups")) continue;
+            const auto& groups = measurement.at("predicate").at("evidenceGroups");
+            if (groups.empty() || !groups.front().is_array() || groups.front().size() < 2) continue;
+            Strings sites;
+            for (const auto& term : groups.front()) {
+                if (!term.is_string()) continue;
+                const auto site = term.get<std::string>();
+                bool known = false;
+                for (const auto& group : anatomicalGroups())
+                    known |= std::find(group.begin(), group.end(), site) != group.end();
+                if (known) sites.push_back(site);
+            }
+            if (sites.size() != groups.front().size()) continue;
+            const auto measuredText = measurement.value("conditionText", measurement.value("sourceText", std::string{}));
+            for (const auto& finding : children) {
+                if (&finding == &measurement || finding.contains("children") || finding.contains("predicate")) continue;
+                const auto text = finding.value("conditionText", finding.value("sourceText", std::string{}));
+                int common = 0;
+                while (common < length16(text) && common < length16(measuredText) &&
+                       slice16(text, common, common + 1) == slice16(measuredText, common, common + 1)) ++common;
+                const auto scope = slice16(text, 0, common);
+                if (length16(scope) >= 4 && contains(scope, "任一"))
+                    scopedSites[&finding] = {scope, sites};
+            }
+        }
+    };
+    collectSites(found->at("conditionLogic").at("logic"));
+    auto groundedRelation = [&](const Json& node, const Json& check, const std::string& quote,
+                                const std::string& context) {
+        if (semanticRelationSupported(node, check, quote, context)) return true;
+        // Resolve an explicit same-organ reference only when an earlier
+        // conjunct supplies its antecedent. The tree still binds the witnesses.
+        const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
+        const auto& root = found->at("conditionLogic").at("logic");
+        const auto references = matches(text, R"(该(眼|耳|手|足|膝|髋|肩|肘|腕|踝))", 1);
+        if (root.value("op", "") == "all" && !references.empty() &&
+            contains(found->at("text").get<std::string>(), references.front().group[0])) {
+            const auto current = std::find(leaves.begin(), leaves.end(), &node);
+            const auto region = references.front().group[1];
+            const bool antecedent = current != leaves.end() &&
+                std::any_of(leaves.begin(), current, [&](const Json* prior) {
+                    return contains(prior->value("conditionText", prior->value("sourceText", std::string{})), region);
+                });
+            const bool left = contains(quote, "左" + region), right = contains(quote, "右" + region);
+            if (antecedent && left != right) {
+                auto resolved = quote;
+                const auto side = (left ? std::string("左") : std::string("右")) + region;
+                resolved.replace(resolved.find(side), side.size(), references.front().group[0]);
+                if (semanticRelationSupported(node, check, resolved, context)) return true;
+            }
+        }
+        const auto scope = scopedSites.find(&node);
+        const auto relation = check.value("relation", std::string{});
+        if (scope == scopedSites.end() || (relation != "direct" && relation != "synonym" && relation != "subtype") ||
+            requiresInjuryLink(node)) return false;
+        for (const auto& site : scope->second.sites) {
+            const auto at = quote.find(site);
+            if (at == std::string::npos) continue;
+            auto canonical = quote;
+            canonical.replace(at, site.size(), scope->second.scope);
+            if (semanticRelationSupported(node, check, canonical, context)) return true;
+        }
+        return false;
+    };
     // Proof paths hold Fact pointers while semantic and measurement evidence
     // is recorded. Each alternative can append quote/measurement pairs.
     evidence.facts.reserve(evidence.facts.size() + 4 * (leaves.size() + checks.size()));
@@ -3638,7 +3886,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 // to another verified leaf. Retain the original witnesses.
                 if (evidenceDriven && verdict->second.value("relation", "") == "causal" &&
                     groundedQuote(verdict->second) &&
-                    semanticRelationSupported(node, verdict->second, normalize(quote), quote) &&
+                    groundedRelation(node, verdict->second, normalize(quote), quote) &&
                     semanticSite(node.value("conditionText", node.value("sourceText", std::string{})), quote)) {
                     const auto linked = recordSemanticQuote(evidence, material, quote, passageId);
                     const auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
@@ -3704,7 +3952,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 const bool quantitySupported = !hasQuantifiedRequirement(text) ||
                     (!hasAny(quote, {",", "，", "。", ";", "；", "\n"}) && quantifiedSupport(text, quote));
                 const auto siteQuote = evidenceDriven ? semanticSiteQuote(node, verdict->second, quote) : quote;
-                const bool grounded = !evidenceDriven || semanticRelationSupported(node, verdict->second, siteQuote, clinicalContext);
+                const bool grounded = !evidenceDriven || groundedRelation(node, verdict->second, siteQuote, clinicalContext);
                 if (traumaSupported && quantitySupported && grounded && semanticSite(text, siteQuote)) {
                     std::string quoteFailure;
                     const bool absence = evidenceDriven && hasAny(text, {"无功能障碍", "无明显功能障碍", "无活动受限"}) &&
@@ -3722,7 +3970,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                                     if (alias.is_string()) {
                                         const auto term = normalize(alias.get<std::string>());
                                         if (term.size() > narrow.size() && term.size() < quote.size() && contains(quote, term) &&
-                                            semanticSite(text, term) && semanticRelationSupported(node, verdict->second, term, clinicalContext) &&
+                                            semanticSite(text, term) && groundedRelation(node, verdict->second, term, clinicalContext) &&
                                             (!hasQuantifiedRequirement(text) || quantifiedSupport(text, term)) &&
                                             (!hasAny(text, {"外伤性", "创伤性"}) || traumaCausationSupported(term, clinicalContext, text)))
                                             narrow = term;

@@ -8,6 +8,40 @@ int main(int argc, char** argv) {
     if (argc == 1) {
         {
             const auto& standard = catalog("injury");
+            for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"头皮挫伤", true}, {"手背挫伤", false}}) {
+                for (const std::string relation : {"direct", "synonym", "subtype"}) {
+                    Material material(std::vector<Source>{{"description", normalize(quote)}}, "");
+                    Evidence evidence;
+                    Json checks = Json::array({{{"conditionId", "5.1.5.b:1"}, {"status", "satisfied"},
+                        {"relation", relation}, {"quote", quote}, {"passageId", material.passages.front().id()},
+                        {"factIds", Json::array()}, {"rationale", "核对挫伤部位"}}});
+                    const auto result = confirmModelClause(standard, material, evidence, "5.1.5.b", checks, true);
+                    if ((result.status == "preliminary") != expected) {
+                        std::cerr << "A finding must match the condition's anatomical site\n";
+                        return 1;
+                    }
+                }
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
+            for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                     {"右股骨骨折不愈合", true}, {"右股骨骨折愈合欠佳", false}}) {
+                Material material(std::vector<Source>{{"description", normalize(quote)}}, "");
+                Evidence evidence;
+                Json checks = Json::array({{{"conditionId", "5.9.2.l:0"}, {"status", "satisfied"},
+                    {"relation", "subtype"}, {"quote", quote}, {"passageId", material.passages.front().id()},
+                    {"factIds", Json::array()}, {"rationale", "核对骨折愈合情况"}}});
+                const auto result = confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true);
+                if ((result.status == "preliminary") != expected) {
+                    std::cerr << "Medical equivalence requires an independently recognized finding\n";
+                    return 1;
+                }
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
             Material material(std::vector<Source>{{"description", normalize("未见四肢长骨骨折不愈合。")}}, "");
             Fact negative{};
             negative.id = "F1"; negative.field = "clinical_finding"; negative.value = "四肢长骨骨折不愈合";
@@ -967,10 +1001,10 @@ int main(int argc, char** argv) {
     {
         const auto& standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize(
-            "左正中神经肘部以上损伤。右正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。左手遗留肌瘫（肌力2级）。")}};
+            "左正中神经肘部以上损伤。右正中神经肘部以上损伤。右手遗留肌瘫（肌力2级）。左手遗留肌瘫（肌力2级）。")}};
         Material material(sources, "");
         Evidence evidence;
-        const std::vector<std::string> quotes{"左正中神经肘部以上损伤", "右正中神经肘上段损伤", "右手遗留肌瘫(肌力2级)",
+        const std::vector<std::string> quotes{"左正中神经肘部以上损伤", "右正中神经肘部以上损伤", "右手遗留肌瘫(肌力2级)",
                                               "左手遗留肌瘫(肌力2级)"};
         for (size_t i = 0; i < quotes.size(); ++i) {
             Fact fact{};
@@ -2082,7 +2116,7 @@ int main(int argc, char** argv) {
                                    {"conditionId", "5.1.2.j:0"}, {"passageId", material.passages.front().id()},
                                    {"factIds", Json::array()}, {"rationale", "模型判定该描述支持条件"},
                                    {"relation", "synonym"}}});
-        const bool accepted = confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status == "preliminary";
+        const bool unverified = confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status != "preliminary";
         checks[0]["passageId"] = "description@999";
         const bool rejected = confirmModelClause(standard, material, evidence, "5.1.2.j", checks, true).status != "preliminary";
         std::vector<Source> ambiguousSources{{"description", normalize("本次外伤致颅内感染形成脓腔。")}};
@@ -2091,10 +2125,10 @@ int main(int argc, char** argv) {
         checks[0]["quote"] = "颅内感染形成脓腔";
         checks[0]["passageId"] = ambiguous.passages.front().id();
         const bool ambiguousRejected = confirmModelClause(standard, ambiguous, ambiguousEvidence, "5.1.2.j", checks, true).status != "preliminary";
-        return accepted && rejected && ambiguousRejected;
+        return unverified && rejected && ambiguousRejected;
     };
     if (!paraphrase()) {
-        std::cerr << "Source-grounded semantic paraphrase rejected\n";
+        std::cerr << "Unverified medical paraphrases must remain unknown\n";
         ++failures;
     }
     {
@@ -2121,8 +2155,9 @@ int main(int argc, char** argv) {
                 {"factIds", Json::array()}, {"rationale", "单耳听力阈值"}, {"relation", "synonym"}}});
             return confirmModelClause(standard, material, evidence, "5.3.4.c", checks, true).status == "preliminary";
         };
-        if (!hearingThreshold("左耳听力阈值45dBHL。") || hearingThreshold("左耳听力阈值35dBHL。") ||
-            hearingThreshold("左耳听力阈值约45dBHL。") || hearingThreshold("左耳听力阈值35～45dBHL。")) {
+        if (!hearingThreshold("左耳听力障碍(45dBHL)。") || hearingThreshold("左耳听力障碍(35dBHL)。") ||
+            hearingThreshold("左耳听力障碍(约45dBHL)。") || hearingThreshold("左耳听力障碍(35～45dBHL)。") ||
+            hearingThreshold("左耳听力阈值45dBHL。")) {
             std::cerr << "Textual numeric thresholds must be checked against source measurements\n";
             ++failures;
         }
