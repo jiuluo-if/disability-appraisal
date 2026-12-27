@@ -3301,22 +3301,27 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                 return p.source != "description" && material.inScope(p) && !p.text.empty();
             }))
             return fail("unverified_image_coverage");
-        // Without a positively identified injury, isolated normal findings
-        // cannot establish the scope of the whole case. Require an explicit
-        // current whole-body examination as well as the condition proofs.
+        // Without an identified injury, require a source-backed statement
+        // covering injuries across the case. The wording of an examination
+        // can vary, but a local normal finding cannot establish that scope.
         if (!positiveInjuryCovered) {
             bool wholeExamination = false;
             if (evidence) {
                 auto trial = *evidence;
-                const std::string scopePattern =
-                    R"(全身(?:查体|体格检查|检查)(?:未见|未发现|无明显|无)(?:明显)?(?:外伤|损伤))";
                 for (const auto& passage : material.passages) {
                     if (passage.source != "description" || !material.inScope(passage)) continue;
-                    for (const auto& match : matches(passage.text, scopePattern))
-                        if (!recordSemanticQuote(trial, material, match.group[0], passage.id(), nullptr, false, true).empty()) {
+                    for (const auto& match : matches(passage.text, R"([^,，。;；\n]+)")) {
+                        const auto& statement = match.group[0];
+                        const bool universal = hasAny(statement, {"全身", "周身", "遍身", "各部位", "所有部位", "任何部位", "任何外伤", "任何损伤"});
+                        const bool injuryScope = !matches(statement,
+                            R"((?:未见|未发现|未提示|无明显|没有|无)(?:明显|任何)?(?:外伤|损伤|创伤))", 1).empty();
+                        const bool exception = hasAny(statement, {"除外", "以外", "除外伤", "其他部位", "其余部位"});
+                        if (universal && injuryScope && !exception &&
+                            !recordSemanticQuote(trial, material, statement, passage.id(), nullptr, false, true).empty()) {
                             wholeExamination = true;
-                            appendUnique(quotes, match.group[0]);
+                            appendUnique(quotes, statement);
                         }
+                    }
                 }
             }
             if (!wholeExamination) return fail("whole_case_examination_unconfirmed");

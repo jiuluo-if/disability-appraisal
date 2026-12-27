@@ -1024,6 +1024,23 @@ int main(int argc, char** argv) {
         }
     }
     {
+        Json scope = Json::array({{{"clauseId", "A"}, {"text", "肋骨骨折"}, {"logic", {
+            {"op", "condition"}, {"conditionId", "A:0"}, {"text", "肋骨骨折"}, {"locked", false}}}}});
+        for (const auto& [statement, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"全身无明显外伤。", true}, {"各部位未见损伤。", true}, {"胸部检查未见外伤。", false}, {"", false}}) {
+            Material material(std::vector<Source>{{"description", normalize(statement + "未见肋骨骨折。")}}, "");
+            Evidence evidence;
+            const auto passage = material.passages.back().id();
+            Json checks = Json::array({{{"conditionId", "A:0"}, {"status", "contradicted"},
+                {"relation", "contradiction"}, {"quote", "未见肋骨骨折"}, {"passageId", passage},
+                {"rationale", "明确阴性"}}});
+            if (confirmExclusions(material, scope, checks, &evidence, true) != expected) {
+                std::cerr << "Whole-case exclusion requires an explicit scope beyond local findings\n";
+                ++failures;
+            }
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         for (const auto& [reading, expected] : std::vector<std::pair<std::string, bool>>{
                  {"0.8", false}, {"0.6", true}}) {
