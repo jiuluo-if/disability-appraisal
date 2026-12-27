@@ -309,6 +309,20 @@ Catalog::Catalog(const std::string& type)
         clauseIndices.emplace(clause.at("id").get<std::string>(), i);
         const auto& annotation = clause.at("conditionLogic");
         if (annotation.at("annotation") == "explicit") {
+            auto& paths = conditionLeafPaths[clause.at("id").get<std::string>()];
+            std::vector<size_t> path;
+            std::function<void(const Json&)> indexLeaves = [&](const Json& node) {
+                const auto op = node.at("op").get<std::string>();
+                if ((op == "all" || op == "any") && node.contains("children")) {
+                    const auto& children = node.at("children");
+                    for (size_t child = 0; child < children.size(); ++child) {
+                        path.push_back(child);
+                        indexLeaves(children.at(child));
+                        path.pop_back();
+                    }
+                } else paths.push_back(path);
+            };
+            indexLeaves(annotation.at("logic"));
             auto keys = logicFields(annotation.at("logic"));
             std::function<void(const Json&)> indexGroups = [&](const Json& node) {
                 for (const char* key : {"sourceText", "conditionText"})
@@ -373,6 +387,35 @@ Catalog::Catalog(const std::string& type)
 const Json* Catalog::findClause(const std::string& id) const {
     const auto found = clauseIndices.find(id);
     return found == clauseIndices.end() ? nullptr : &document.at("clauses").at(found->second);
+}
+
+std::vector<const Json*> Catalog::conditionLeaves(const std::string& id) const {
+    std::vector<const Json*> leaves;
+    const auto* clause = findClause(id);
+    const auto paths = conditionLeafPaths.find(id);
+    if (!clause || paths == conditionLeafPaths.end()) return leaves;
+    const auto& root = clause->at("conditionLogic").at("logic");
+    auto rebuild = [&]() {
+        leaves.clear();
+        std::function<void(const Json&)> visit = [&](const Json& node) {
+            const auto op = node.at("op").get<std::string>();
+            if ((op == "all" || op == "any") && node.contains("children"))
+                for (const auto& child : node.at("children")) visit(child);
+            else leaves.push_back(&node);
+        };
+        visit(root);
+        return leaves;
+    };
+    for (const auto& path : paths->second) {
+        const Json* node = &root;
+        for (const auto child : path) {
+            if (!node->contains("children") || child >= node->at("children").size()) return rebuild();
+            node = &node->at("children").at(child);
+        }
+        if (node->value("op", "") == "all" || node->value("op", "") == "any") return rebuild();
+        leaves.push_back(node);
+    }
+    return leaves;
 }
 
 std::vector<size_t> Catalog::structuredCandidates(const std::vector<Fact>& facts) const {

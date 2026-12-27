@@ -71,7 +71,10 @@ struct Catalog {
     std::set<std::string> literalFindings;
     std::map<std::string, std::set<size_t>> measurementAnchors;
     std::map<std::string, size_t> clauseIndices;
+    // Paths into the loaded condition tree, in the same order as condition IDs.
+    std::map<std::string, std::vector<std::vector<size_t>>> conditionLeafPaths;
     const Json* findClause(const std::string& id) const;
+    std::vector<const Json*> conditionLeaves(const std::string& id) const;
     std::vector<size_t> search(const std::string& text, size_t limit, const std::vector<Fact>& facts = {},
                                bool includeRuleMatches = true) const;
     std::vector<size_t> searchEvidence(const std::string& text, size_t limit, const std::vector<Fact>& facts) const;

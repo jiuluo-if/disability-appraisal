@@ -3492,19 +3492,8 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
     if (!source || !target || !checks.is_array() || sourceId == targetId) return result;
     if (source->at("conditionLogic").at("annotation") != "explicit" ||
         target->at("conditionLogic").at("annotation") != "explicit") return result;
-    auto leaves = [](const Json& root) {
-        std::vector<const Json*> nodes;
-        std::function<void(const Json&)> visit = [&](const Json& node) {
-            const auto op = node.at("op").get<std::string>();
-            if ((op == "all" || op == "any") && node.contains("children"))
-                for (const auto& child : node.at("children")) visit(child);
-            else nodes.push_back(&node);
-        };
-        visit(root);
-        return nodes;
-    };
-    const auto from = leaves(source->at("conditionLogic").at("logic"));
-    const auto to = leaves(target->at("conditionLogic").at("logic"));
+    const auto from = standard.conditionLeaves(sourceId);
+    const auto to = standard.conditionLeaves(targetId);
     for (const auto& check : checks) {
         if (!check.is_object()) continue;
         const bool positive = check.value("status", "") == "satisfied" &&
