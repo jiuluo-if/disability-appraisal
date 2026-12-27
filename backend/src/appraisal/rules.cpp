@@ -3067,6 +3067,41 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
     return result;
 }
 
+bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, const Json& reference) {
+    auto key = [](const Fact& f) {
+        return Json::array({f.source, f.event, f.injuryEntity, f.evidence, f.field, f.value,
+                            f.side, f.unit, f.measurementAt, f.attributes.value("anatomy", Json(nullptr))}).dump();
+    };
+    std::set<std::string> ids;
+    for (const auto& conflict : current.conflicts)
+        for (const auto& id : conflict.value("factIds", Json::array()))
+            if (id.is_string()) ids.insert(id.get<std::string>());
+    for (size_t previous = 0; previous != ids.size();) {
+        previous = ids.size();
+        for (const auto& fact : current.facts)
+            if (std::any_of(fact.parents.begin(), fact.parents.end(),
+                            [&](const std::string& id) { return ids.count(id); }))
+                ids.insert(fact.id);
+    }
+    std::set<std::string> disputed;
+    for (const auto& fact : current.facts)
+        if (ids.count(fact.id) && !fact.source.empty() && !fact.event.empty() &&
+            fact.event.front() != 'U' && !fact.injuryEntity.empty())
+            disputed.insert(key(fact));
+    auto pathDisputed = [&](const Json& path) {
+        for (const auto& condition : path)
+            for (const auto& id : condition.at("factIds"))
+                for (const auto& fact : saved.facts)
+                    if (id == fact.id && disputed.count(key(fact))) return true;
+        return false;
+    };
+    if (!reference.contains("conditions") || !pathDisputed(reference.at("conditions"))) return false;
+    if (reference.contains("proofAlternatives"))
+        for (const auto& path : reference.at("proofAlternatives"))
+            if (!pathDisputed(path)) return false;
+    return true;
+}
+
 Json reusableConditionChecks(const Catalog& standard, const std::string& sourceId,
                              const std::string& targetId, const Json& checks) {
     Json result = Json::array();

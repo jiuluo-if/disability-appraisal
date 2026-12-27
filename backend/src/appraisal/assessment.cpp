@@ -2054,43 +2054,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             rebuildComparison = false;
             // Only a verified conflict on the same source witness can
             // invalidate a saved proof. Missing later answers do not.
-            std::set<std::string> disputedIds;
-            for (const auto& conflict : evidence.conflicts)
-                for (const auto& fid : conflict.value("factIds", Json::array()))
-                    if (fid.is_string()) disputedIds.insert(fid.get<std::string>());
-            for (size_t previous = 0; previous != disputedIds.size();) {
-                previous = disputedIds.size();
-                for (const auto& fact : evidence.facts)
-                    if (std::any_of(fact.parents.begin(), fact.parents.end(),
-                                    [&](const std::string& id) { return disputedIds.count(id); }))
-                        disputedIds.insert(fact.id);
-            }
-            std::set<std::string> disputedKeys;
-            for (const auto& fact : evidence.facts)
-                if (disputedIds.count(fact.id) && !fact.source.empty() && !fact.event.empty() &&
-                    fact.event.front() != 'U' && !fact.injuryEntity.empty())
-                    disputedKeys.insert(comparisonFactKey(fact).dump());
-            if (!disputedKeys.empty()) {
-                for (auto it = proposals.begin(); it != proposals.end();) {
-                    const auto& ref = it->decision.refs.front();
-                    auto disputedPath = [&](const Json& path) {
-                        for (const auto& condition : path)
-                            for (const auto& fid : condition.at("factIds"))
-                                for (const auto& fact : it->evidence->facts)
-                                    if (fid == fact.id && disputedKeys.count(comparisonFactKey(fact).dump()))
-                                        return true;
-                        return false;
-                    };
-                    bool disputed = disputedPath(ref.at("conditions"));
-                    if (disputed && ref.contains("proofAlternatives"))
-                        for (const auto& path : ref.at("proofAlternatives"))
-                            if (!disputedPath(path)) { disputed = false; break; }
-                    if (!disputed) { ++it; continue; }
-                    const auto id = ref.at("id").get<std::string>();
-                    revokedProposals.push_back({{"clauseId", id}, {"reason", "disputed_source_witness"}});
-                    markPotential(id, it->decision.grade.get<std::string>(), false);
-                    it = proposals.erase(it);
-                }
+            for (auto it = proposals.begin(); it != proposals.end();) {
+                const auto& ref = it->decision.refs.front();
+                if (!allProofPathsDisputed(evidence, *it->evidence, ref)) { ++it; continue; }
+                const auto id = ref.at("id").get<std::string>();
+                revokedProposals.push_back({{"clauseId", id}, {"reason", "disputed_source_witness"}});
+                markPotential(id, it->decision.grade.get<std::string>(), false);
+                it = proposals.erase(it);
             }
             comparison = nullptr;
             if (proposals.empty() && !revokedProposals.empty()) {

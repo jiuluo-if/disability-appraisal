@@ -1585,6 +1585,35 @@ int main(int argc, char** argv) {
         }
     }
     {
+        Evidence current, saved;
+        Fact fact{};
+        fact.id = "F1"; fact.source = "description"; fact.event = "E1";
+        fact.injuryEntity = "I1"; fact.evidence = "右股骨骨折"; fact.field = "diagnosis";
+        current.facts.push_back(fact);
+        current.conflicts = Json::array({{{"factIds", Json::array({"F1"})}}});
+        saved.facts.push_back(fact);
+        Fact other = fact;
+        other.id = "F2"; other.injuryEntity = "I2";
+        saved.facts.push_back(other);
+        Json first = Json::array({{{"factIds", Json::array({"F1"})}}});
+        Json second = Json::array({{{"factIds", Json::array({"F2"})}}});
+        Json reference = {{"conditions", first}, {"proofAlternatives", Json::array({second})}};
+        if (allProofPathsDisputed(current, saved, reference)) {
+            std::cerr << "An independent alternative must survive a scoped conflict\n";
+            ++failures;
+        }
+        reference["proofAlternatives"] = Json::array();
+        if (!allProofPathsDisputed(current, saved, reference)) {
+            std::cerr << "A disputed sole witness must be revoked\n";
+            ++failures;
+        }
+        reference["conditions"] = second;
+        if (allProofPathsDisputed(current, saved, reference)) {
+            std::cerr << "A different injury must not be revoked\n";
+            ++failures;
+        }
+    }
+    {
         const Strings order{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"};
         if (gradeSelectionConsistent(order, "重伤一级", {"轻伤二级"}) ||
             gradeSelectionConsistent(order, "轻微伤", {"轻伤二级", "轻微伤"}) ||
