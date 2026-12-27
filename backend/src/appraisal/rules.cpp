@@ -3067,6 +3067,46 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
     return result;
 }
 
+Json reusableConditionChecks(const Catalog& standard, const std::string& sourceId,
+                             const std::string& targetId, const Json& checks) {
+    Json result = Json::array();
+    const auto* source = standard.findClause(sourceId);
+    const auto* target = standard.findClause(targetId);
+    if (!source || !target || !checks.is_array() || sourceId == targetId) return result;
+    auto leaves = [](const Json& root) {
+        std::vector<const Json*> nodes;
+        std::function<void(const Json&)> visit = [&](const Json& node) {
+            const auto op = node.at("op").get<std::string>();
+            if ((op == "all" || op == "any") && node.contains("children"))
+                for (const auto& child : node.at("children")) visit(child);
+            else nodes.push_back(&node);
+        };
+        visit(root);
+        return nodes;
+    };
+    const auto from = leaves(source->at("conditionLogic").at("logic"));
+    const auto to = leaves(target->at("conditionLogic").at("logic"));
+    for (const auto& check : checks) {
+        if (!check.is_object() || check.value("status", "") != "satisfied" ||
+            check.value("quote", std::string{}).empty() || check.value("passageId", std::string{}).empty())
+            continue;
+        for (size_t i = 0; i < from.size(); ++i) {
+            if (check.value("conditionId", std::string{}) != sourceId + ":" + std::to_string(i) ||
+                from[i]->at("op") != "condition") continue;
+            for (size_t j = 0; j < to.size(); ++j) {
+                // Equal complete nodes preserve predicates and qualifiers.
+                // The target clause will validate the witness again.
+                if (*from[i] != *to[j]) continue;
+                Json rebound = check;
+                rebound["conditionId"] = targetId + ":" + std::to_string(j);
+                rebound["factIds"] = Json::array();
+                result.push_back(std::move(rebound));
+            }
+        }
+    }
+    return result;
+}
+
 Decision confirmModelClause(const Catalog& standard, const Material& material, Evidence& evidence,
                             const std::string& id, const Json& checks, bool evidenceDriven) {
     Decision decision;

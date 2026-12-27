@@ -1555,6 +1555,30 @@ int main(int argc, char** argv) {
         }
     }
     {
+        auto standard = catalog("injury");
+        Json leaf = {{"op", "condition"}, {"sourceText", "右股骨骨折"}, {"conditionText", "右股骨骨折"},
+                     {"factMatch", {{"field", "diagnosis"}, {"values", Json::array({"右股骨骨折"})}}}};
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.9.2.l" || clause.at("id") == "5.9.3.e")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", leaf}};
+        Json checks = Json::array({{{"conditionId", "5.9.2.l:0"}, {"status", "satisfied"},
+            {"relation", "direct"}, {"quote", "右股骨骨折"}, {"passageId", "description@0"},
+            {"factIds", Json::array({"F1"})}}});
+        auto reused = reusableConditionChecks(standard, "5.9.2.l", "5.9.3.e", checks);
+        if (reused.size() != 1 || reused[0].at("conditionId") != "5.9.3.e:0" ||
+            !reused[0].at("factIds").empty()) {
+            std::cerr << "Identical conditions must retain source witnesses for revalidation\n";
+            ++failures;
+        }
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.9.3.e")
+                clause["conditionLogic"]["logic"]["conditionText"] = "左股骨骨折";
+        if (!reusableConditionChecks(standard, "5.9.2.l", "5.9.3.e", checks).empty()) {
+            std::cerr << "Different conditions cannot inherit a proof\n";
+            ++failures;
+        }
+    }
+    {
         const Strings order{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"};
         if (gradeSelectionConsistent(order, "轻微伤", {"轻伤二级", "轻微伤"}) ||
             !gradeSelectionConsistent(order, "轻伤二级", {"轻伤二级", "轻微伤"}) ||

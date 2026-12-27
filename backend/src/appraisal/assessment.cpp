@@ -706,7 +706,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         auto restoreChecks = [&](const std::string& id, Json checks) {
             const auto saved = candidateStates.find(id);
-            if (saved == candidateStates.end()) return checks;
             auto restore = [&](const Json& check) {
                 const auto cid = check.at("conditionId").get<std::string>();
                 const auto same = [&](const Json& item) { return sameProof(item, check); };
@@ -728,7 +727,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     else checks.push_back(check);
                 }
             };
-            for (const auto& check : saved->second.proofs) restore(check);
+            if (saved != candidateStates.end())
+                for (const auto& check : saved->second.proofs) restore(check);
+            for (const auto& [otherId, state] : candidateStates) {
+                if (otherId == id || state.proofs.empty()) continue;
+                for (const auto& check : reusableConditionChecks(standard, otherId, id, state.proofs))
+                    restore(check);
+            }
             return checks;
         };
         auto hasPotential = [&](const std::string& id) {
