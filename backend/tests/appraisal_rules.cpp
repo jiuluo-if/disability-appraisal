@@ -2893,6 +2893,29 @@ int main(int argc, char** argv) {
     }
     {
         auto standard = catalog("injury");
+        const Json leaf = {{"op", "condition"}, {"sourceText", "额骨粉碎性骨折"},
+            {"conditionText", "额骨粉碎性骨折"}, {"factMatch", {
+                {"field", "clinical_finding"}, {"values", Json::array({"额骨粉碎性骨折"})}}}};
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.1.2.c")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "all"}, {"sourceText", "额骨粉碎性骨折"}, {"conditionText", "额骨粉碎性骨折"},
+                    {"children", Json::array({leaf, leaf})}}}};
+        Material material(std::vector<Source>{{"description", normalize("检查见额骨粉碎性骨折。")}}, "");
+        for (const int answered : {0, 1}) {
+            Evidence evidence;
+            Json checks = Json::array({{{"conditionId", "5.1.2.c:" + std::to_string(answered)},
+                {"status", "satisfied"}, {"relation", "direct"}, {"quote", "额骨粉碎性骨折"},
+                {"passageId", material.passages.front().id()}, {"factIds", Json::array()}, {"rationale", "原文记载"}}});
+            const auto result = confirmModelClause(standard, material, evidence, "5.1.2.c", checks, true);
+            if (result.status != "preliminary") {
+                std::cerr << "A verified fact must be reusable independently of leaf order\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        auto standard = catalog("injury");
         for (auto& clause : standard.document["clauses"])
             if (clause.at("id") == "5.1.2.c")
                 clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {

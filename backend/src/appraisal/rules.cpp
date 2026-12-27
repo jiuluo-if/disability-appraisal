@@ -1048,6 +1048,9 @@ bool explicitNegation(const Json& spec, const std::string& quote) {
 }
 
 Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
+    // Opaque conditions have no objective matcher. Newly discovered facts
+    // cannot establish them through the structured leaf evaluator.
+    if (!node.contains("predicate") && !node.contains("factMatch")) return {};
     Check yes, no;
     const std::string field = node.contains("predicate") ? node["predicate"]["field"].get<std::string>() : "";
     if (node.contains("predicate") && node.at("predicate").contains("distinctMinimum")) {
@@ -3805,7 +3808,20 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         trace.push_back(std::move(validation));
         return combined;
     };
+    // Validation may discover a source-backed fact while visiting a later
+    // leaf. Evaluate the condition tree against the resulting evidence set
+    // so an earlier compatible leaf can use the same fact as well.
+    const auto initialFactCount = evidence.facts.size();
+    const auto initialDiagnostics = decision.diagnostics;
     auto met = evaluateModel(root);
+    if (evidenceDriven && evidence.facts.size() != initialFactCount) {
+        met = {};
+        index = 0;
+        conditions = Json::array();
+        trace = Json::array();
+        decision.diagnostics = initialDiagnostics;
+        met = evaluateModel(root);
+    }
     if (evidenceDriven)
         decision.diagnostics["conditionValidation"] = std::move(trace);
     if (!indexed.empty() && indexed.rbegin()->first >= index)
