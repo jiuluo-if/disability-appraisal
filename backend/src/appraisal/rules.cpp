@@ -3506,8 +3506,12 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
     const auto from = leaves(source->at("conditionLogic").at("logic"));
     const auto to = leaves(target->at("conditionLogic").at("logic"));
     for (const auto& check : checks) {
-        if (!check.is_object() || check.value("status", "") != "satisfied" ||
-            !hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"}) ||
+        if (!check.is_object()) continue;
+        const bool positive = check.value("status", "") == "satisfied" &&
+            hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"});
+        const bool negative = check.value("status", "") == "contradicted" &&
+            check.value("relation", "") == "contradiction";
+        if ((!positive && !negative) ||
             check.value("quote", std::string{}).empty() || check.value("passageId", std::string{}).empty())
             continue;
         const auto quote = normalize(check.value("quote", std::string{}));
@@ -3532,6 +3536,7 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
                         equivalent = left == right && requiresInjuryLink(*from[i]) == requiresInjuryLink(*to[j]);
                     }
                     if (!equivalent) {
+                        if (negative) continue;
                         // A complete literal target can use a more specific
                         // source witness. Its own validator must still prove
                         // polarity, scope and injury binding.
@@ -4025,8 +4030,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             if (evidenceDriven) {
                 // Preserve the exact witness that passed validation. A condition
                 // can have several proposals with different source citations.
-                if ((reason == "semantic_supported" || reason == "measurement_verified") &&
-                    verdict != indexed.end() && result.met == true)
+                if (((reason == "semantic_supported" || reason == "measurement_verified") && result.met == true ||
+                     reason == "semantic_contradicted" && result.met == false) && verdict != indexed.end())
                     decision.diagnostics["validatedConditionChecks"].push_back(verdict->second);
                 const auto proofState = conflicted || reason == "conflicting_condition_evidence" ? "conflict" :
                     !result.met.has_value() ? "unknown" : *result.met ? "satisfied" : "contradicted";
@@ -4046,7 +4051,33 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
             return result;
         };
-        if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
+        if (evidenceDriven && verdict != indexed.end() && verdict->second.value("status", "") == "contradicted" &&
+            node.at("op") == "condition" && known.met != true) {
+            const auto& check = verdict->second;
+            const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
+            Json leaf = {{"op", "condition"}, {"conditionId", id + ":" + std::to_string(at)},
+                         {"text", text}, {"state", "unknown"}, {"locked", false}, {"factIds", Json::array()}};
+            Json clause = {{"clauseId", id}, {"text", text}, {"logic", leaf}};
+            if (confirmExclusions(material, Json::array({clause}), Json::array({check}), &evidence)) {
+                const auto quote = check.value("quote", std::string{});
+                const auto passage = check.value("passageId", std::string{});
+                const auto existing = std::find_if(evidence.facts.begin(), evidence.facts.end(), [&](const Fact& f) {
+                    return f.certainty == "excluded" && f.evidence == normalize(quote) &&
+                        std::any_of(f.refs.begin(), f.refs.end(), [&](const Json& ref) {
+                            return ref.value("passageId", std::string{}) == passage;
+                        });
+                });
+                const auto factId = existing != evidence.facts.end() ? existing->id :
+                    recordSemanticQuote(evidence, material, quote, passage, nullptr, false, true);
+                const auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                    [&](const Fact& f) { return f.id == factId; });
+                if (fact != evidence.facts.end()) {
+                    resolved.met = false;
+                    resolved.proof.push_back(&*fact);
+                    reason = "semantic_contradicted";
+                } else reason = "negative_quote_or_context_unconfirmed";
+            } else reason = "contradiction_unconfirmed";
+        } else if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
             const auto& check = verdict->second;
             const auto quote = check.value("quote", std::string{});
             const auto passageId = check.value("passageId", std::string{});

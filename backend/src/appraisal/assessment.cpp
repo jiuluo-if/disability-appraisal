@@ -806,34 +806,21 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         bool globalNegativeProposed = false;
         Strings exclusionQuotes;
         auto rememberExclusions = [&](const Json& checks) {
+            std::map<std::string, Json> byClause;
             for (const auto& check : checks) {
                 const auto condition = check.value("conditionId", std::string{});
                 const auto separator = condition.rfind(':');
                 if (separator == std::string::npos) continue;
                 const auto id = condition.substr(0, separator);
-                const Json* candidate = nullptr;
-                for (const auto& batch : batches)
-                    for (const auto& item : batch.candidates)
-                        if (item.at("clauseId").get_ref<const std::string&>() == id) candidate = &item;
-                if (!candidate) continue;
-                std::function<const Json*(const Json&)> locate = [&](const Json& node) -> const Json* {
-                    if (node.contains("children")) {
-                        for (const auto& child : node.at("children"))
-                            if (const auto* found = locate(child)) return found;
-                        return nullptr;
-                    }
-                    return node.value("conditionId", std::string{}) == condition ? &node : nullptr;
-                };
-                const auto* leaf = locate(candidate->at("logic"));
-                if (!leaf || (leaf->value("locked", false) && leaf->value("state", "") == "contradicted")) continue;
-                // A partial exclusion is reusable only after the same source
-                // and polarity checks as a complete exclusion.
-                Json scoped = {{"clauseId", id}, {"text", candidate->at("text")}, {"logic", *leaf}};
-                if (!confirmExclusions(material, Json::array({scoped}), Json::array({check}), &evidence)) continue;
-                auto exclusion = check;
-                exclusion["status"] = "contradicted";
-                exclusion["relation"] = "contradiction";
-                saveProof(id, std::move(exclusion));
+                if (check.value("status", std::string{}) != "contradicted") continue;
+                auto& group = byClause[id];
+                if (group.is_null()) group = Json::array();
+                group.push_back(check);
+            }
+            for (const auto& [id, group] : byClause) {
+                auto trial = evidence;
+                const auto verified = confirmModelClause(standard, material, trial, id, group, true);
+                rememberChecks(id, verified);
             }
         };
         Json inputBatches = Json::array();

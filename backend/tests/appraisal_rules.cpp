@@ -1005,6 +1005,25 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        auto standard = catalog("injury");
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.1.2.c")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "condition"}, {"sourceText", "肋骨骨折"}, {"conditionText", "肋骨骨折"},
+                    {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({"肋骨骨折"})}}}}}};
+        Material material(std::vector<Source>{{"description", normalize("检查未见肋骨骨折。")}}, "");
+        Evidence evidence;
+        Json check = {{"conditionId", "5.1.2.c:0"}, {"status", "contradicted"}, {"relation", "contradiction"},
+                      {"quote", "未见肋骨骨折"}, {"passageId", material.passages.front().id()},
+                      {"factIds", Json::array()}, {"rationale", "原文明确排除该骨折"}};
+        const auto result = confirmModelClause(standard, material, evidence, "5.1.2.c", Json::array({check}), true);
+        const auto verified = result.diagnostics.value("validatedConditionChecks", Json::array());
+        if (result.status == "preliminary" || verified.size() != 1 || verified.front().at("status") != "contradicted") {
+            std::cerr << "A verified negative witness must be retained without establishing a grade\n";
+            ++failures;
+        }
+    }
+    {
         const auto& standard = catalog("injury");
         for (const auto& [reading, expected] : std::vector<std::pair<std::string, bool>>{
                  {"0.8", false}, {"0.6", true}}) {
