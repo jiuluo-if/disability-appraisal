@@ -705,8 +705,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             size_t reviewOrigin = 0;
         };
         std::map<std::string, CandidateState> candidateStates;
-        std::map<std::string, std::set<std::string>> proofSourcesByText, proofSourcesByQuote;
-        std::set<std::string> unindexedProofSources;
         auto sameProof = [](const Json& a, const Json& b) {
             for (const char* key : {"conditionId", "status", "relation", "quote", "passageId"})
                 if (a.value(key, std::string{}) != b.value(key, std::string{})) return false;
@@ -715,17 +713,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         auto saveProof = [&](const std::string& id, const Json& proof) {
             const auto& check = proof.at("check");
-            const auto leaves = standard.conditionLeaves(id);
-            bool indexed = false;
-            for (size_t i = 0; i < leaves.size(); ++i)
-                if (check.value("conditionId", std::string{}) == id + ":" + std::to_string(i)) {
-                    proofSourcesByText[leaves[i]->value("conditionText", std::string{})].insert(id);
-                    indexed = true;
-                    break;
-                }
-            if (!indexed) unindexedProofSources.insert(id);
-            const auto quote = normalize(check.value("quote", std::string{}));
-            if (!quote.empty()) proofSourcesByQuote[quote].insert(id);
             std::set<std::string> scopeParts;
             for (const auto& fact : proof.at("facts")) {
                 const auto injury = fact.value("injuryId", std::string{});
@@ -777,23 +764,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             };
             if (saved != candidateStates.end())
                 for (const auto& check : saved->second.proofs.checks()) restore(check);
-            // Reuse requires an equal condition text or a target text contained
-            // in the source quote. The validator still checks the full leaves.
-            auto sources = unindexedProofSources;
-            for (const auto* leaf : standard.conditionLeaves(id)) {
-                const auto text = leaf->value("conditionText", std::string{});
-                const auto equal = proofSourcesByText.find(text);
-                if (equal != proofSourcesByText.end()) sources.insert(equal->second.begin(), equal->second.end());
-                if (length16(text) < 4) continue;
-                const auto normalized = normalize(text);
-                for (const auto& [quote, ids] : proofSourcesByQuote)
-                    if (contains(quote, normalized)) sources.insert(ids.begin(), ids.end());
-            }
-            sources.erase(id);
-            for (const auto& otherId : sources) {
-                const auto found = candidateStates.find(otherId);
-                if (found == candidateStates.end() || found->second.proofs.empty()) continue;
-                for (const auto& check : reusableConditionChecks(standard, otherId, id, found->second.proofs.checks()))
+            for (const auto& [otherId, state] : candidateStates) {
+                if (otherId == id || state.proofs.empty()) continue;
+                for (const auto& check : reusableConditionChecks(standard, otherId, id, state.proofs.checks()))
                     restore(check);
             }
             return checks;
