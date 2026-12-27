@@ -22,7 +22,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
                  joint_comparison=False, direct_batch=False, single_scope=False, global_split=False, compact_proof=False,
-                 unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False, allow_unverified=False):
+                 unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False, allow_unverified=False, negative_split=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -51,7 +51,13 @@ class GlobalAssessmentTest(unittest.TestCase):
                     # Simulate a full global packet exceeding the model budget.
                     global_full = (padding and '"proofAlternatives"' in content and '"clauses"' in content and
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
+                    if negative_split and content.startswith("{"):
+                        packet = json.loads(content)
+                        if "exclusionCandidates" in packet:
+                            global_full = len(packet["exclusionCandidates"]) > 1
                     count = len(content) // (8 if padding else 2)
+                    if negative_split and '"exclusionCandidates"' in content:
+                        count = 1000
                     if direct_batch:
                         count = min(count, 1000)
                     if passage_split and content.startswith("{"):
@@ -169,7 +175,22 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if nonunion in ("empty_review", "silent_review"):
+                    if negative_split and "exclusionCandidates" in context:
+                        steps.append("negative_packet")
+                        checks = []
+                        for candidate in context["exclusionCandidates"]:
+                            for leaf in leaves(candidate["logic"]):
+                                text = leaf.get("text", "")
+                                negative = "未见" + text
+                                passage = next((p for p in context["sourcePassages"] if negative in p["text"]), None)
+                                if passage and "conditionId" in leaf:
+                                    checks.append({"conditionId": leaf["conditionId"], "quote": negative,
+                                        "passageId": passage["passageId"], "factIds": [],
+                                        "relation": "contradiction", "rationale": "原文明确阴性"})
+                        output.update(status="not_minor", clauseId=None, checks=checks)
+                    elif negative_split:
+                        output.update(status="insufficient", clauseId=None, checks=[])
+                    elif nonunion in ("empty_review", "silent_review"):
                         if "5.9.2.c" in clauses:
                             requests = [r for r in context.get("reviewRequests", []) if r["clauseId"] == "5.9.2.c"]
                             if requests:
@@ -532,7 +553,9 @@ class GlobalAssessmentTest(unittest.TestCase):
                         self.fail("鉴定服务启动失败")
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
-            if direct_batch:
+            if negative_split:
+                description = "未见鼓室积血。未见舌骨骨折。" + "资料归档完成。" * 600
+            elif direct_batch:
                 description = "左眶内壁骨折。\n三、鉴定结论：轻伤二级"
             elif unanswered_higher:
                 description = "右股骨粉碎性骨折。左正中神经肘部以上损伤。"
@@ -594,6 +617,8 @@ class GlobalAssessmentTest(unittest.TestCase):
             self.assertLessEqual(set(diagnostics.get("modelInputClauseIds") or []),
                                  set(diagnostics.get("candidateClauseIds") or []),
                                  "送达模型的条例必须出现在检索阶段记录中")
+            if negative_split:
+                return result
             if image_only:
                 self.assertIn("transcribed", steps)
                 self.assertEqual(result["status"], "needs_review")
@@ -775,6 +800,12 @@ class GlobalAssessmentTest(unittest.TestCase):
     def test_request_reuses_token_counts(self):
         result = self.run_case(True, padding=True, count_comparison_tokens="all")
         self.assertEqual(result["status"], "preliminary")
+
+    def test_source_exclusions_are_reviewed_in_bounded_packets(self):
+        result = self.run_case("negative_split", negative_split=True)
+        comparison = result["retrievalDiagnostics"]["exclusionComparison"]
+        self.assertGreater(len(comparison["packetReviews"]), 1)
+        self.assertEqual(result["status"], "not_minor")
 
     def test_clause_exclusion_survives_an_inconclusive_batch(self):
         result = self.run_case("negative_review")

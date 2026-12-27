@@ -2813,16 +2813,20 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             const bool reviewExclusion = !haveAccepted && revokedProposals.empty() && input.type == "injury";
             if (reviewExclusion) {
                 Json allCandidates = Json::array();
-                for (const auto& batch : batches)
-                    for (const auto& candidate : batch.candidates)
+                std::set<std::string> exclusionCandidateIds;
+                auto retainCandidate = [&](const Json& candidate) {
+                    if (exclusionCandidateIds.insert(candidate.at("clauseId").get<std::string>()).second)
                         allCandidates.push_back(candidate);
-                // Deferred retrieval is a scheduling decision. Its supported
-                // clauses still participate in the global negative proof.
-                for (const auto& candidate : deferredCandidates)
-                    allCandidates.push_back(candidate);
+                };
+                for (const auto& batch : batches)
+                    for (const auto& candidate : batch.candidates) retainCandidate(candidate);
+                for (const auto& candidate : deferredCandidates) retainCandidate(candidate);
                 // Exact source exclusions can identify clauses omitted by
                 // ranked retrieval. Include them in the same global scope.
-                for (auto& candidate : sourceExclusionCandidates(standard, material, evidence)) {
+                auto sourceCandidates = sourceExclusionCandidates(standard, material, evidence);
+                decision.diagnostics["sourceExclusionCandidateIds"] = Json::array();
+                for (auto& candidate : sourceCandidates) {
+                    decision.diagnostics["sourceExclusionCandidateIds"].push_back(candidate.at("clauseId"));
                     auto existing = std::find_if(allCandidates.begin(), allCandidates.end(), [&](const Json& item) {
                         return item.at("clauseId") == candidate.at("clauseId");
                     });
@@ -2873,7 +2877,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // source. Let the model inspect the original passages for the
                 // medically relevant scope even without a prior negative proposal.
                 // The result still requires independent global proof validation.
-                if (!globallyExcluded && !ids.empty() && !passages.empty() && withinBudget(context.dump(), 11500)) {
+                decision.diagnostics["exclusionScopeClauseIds"] = ids;
+                const bool exclusionFits = !globallyExcluded && !ids.empty() && !passages.empty() &&
+                    withinBudget(context.dump(), 11500);
+                if (exclusionFits) {
                     try {
                         for (const auto& id : ids)
                             appendUnique(globalModelIds, id);
@@ -2914,6 +2921,88 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         globallyExcluded = completeScope &&
                             confirmExclusions(material, scope, checks, &evidence, true, &exclusionValidation, &exclusionQuotes);
                     }
+                } else if (!globallyExcluded && ids.size() > 1 && !passages.empty()) {
+                    // Preserve the complete source and all other clause descriptions
+                    // in each packet. Only the detailed proof trees are partitioned.
+                    Json combined = exclusionChecks;
+                    Json rounds = Json::array();
+                    std::function<bool(size_t, size_t)> resolve = [&](size_t begin, size_t end) {
+                        OrderedJson packet = context;
+                        packet["exclusionCandidates"] = OrderedJson::array();
+                        packet["otherCandidates"] = otherCandidates;
+                        packet["priorChecks"] = OrderedJson::array();
+                        Strings allowed, packetGrades;
+                        Json subset = Json::array(), checks = Json::array();
+                        for (size_t i = 0; i < globalScope.size(); ++i) {
+                            const auto& candidate = globalScope.at(i);
+                            const auto id = candidate.at("clauseId").get<std::string>();
+                            if (i < begin || i >= end) {
+                                packet["otherCandidates"].push_back({{"clauseId", id},
+                                    {"grade", candidate.at("grade")}, {"text", candidate.at("text")}});
+                                continue;
+                            }
+                            allowed.push_back(id);
+                            appendUnique(packetGrades, candidate.at("grade").get<std::string>());
+                            subset.push_back(candidate);
+                            packet["exclusionCandidates"].push_back(OrderedJson(compactClause(candidate)));
+                        }
+                        for (const auto& check : exclusionChecks) {
+                            const auto cid = check.value("conditionId", std::string{});
+                            if (std::any_of(allowed.begin(), allowed.end(), [&](const auto& id) {
+                                    return cid.rfind(id + ":", 0) == 0;
+                                })) {
+                                checks.push_back(check);
+                                packet["priorChecks"].push_back(OrderedJson(check));
+                            }
+                        }
+                        auto split = [&]() {
+                            if (end - begin <= 1) return false;
+                            const auto middle = begin + (end - begin) / 2;
+                            return resolve(begin, middle) && resolve(middle, end);
+                        };
+                        if (!withinBudget(packet.dump(), 11500)) return split();
+                        Json answer;
+                        try {
+                            for (const auto& id : allowed) appendUnique(globalModelIds, id);
+                            answer = model.complete(Stage::Reference,
+                                "仅核对本批exclusionCandidates的必要条件反证。otherCandidates由其他批次处理。"
+                                "全部本批条例均有明确反证时填not_minor，clauseId填null，checks逐字引用。"
+                                "缺记录或存在冲突填unknown及review。程序将对所有批次和完整原文统一核验。",
+                                packet.dump(), allowed, packetGrades, true);
+                        } catch (const Error& error) {
+                            if (error.code == "OUTPUT_TRUNCATED" || error.code == "CONTEXT_TOO_LONG" ||
+                                error.code == "MODEL_CONTEXT_EXCEEDED") return split();
+                            throw;
+                        }
+                        rounds.push_back(answer);
+                        if (!answer.is_object() || answer.value("status", std::string{}) != "not_minor") return false;
+                        for (const auto& check : answer.at("checks")) {
+                            const auto cid = check.value("conditionId", std::string{});
+                            if (std::none_of(allowed.begin(), allowed.end(), [&](const auto& id) {
+                                    return cid.rfind(id + ":", 0) == 0;
+                                })) return false;
+                            if (std::none_of(checks.begin(), checks.end(), [&](const Json& prior) { return sameProof(prior, check); }))
+                                checks.push_back(check);
+                        }
+                        if (!confirmExclusions(material, subset, checks, &evidence)) return false;
+                        for (const auto& check : checks)
+                            if (std::none_of(combined.begin(), combined.end(), [&](const Json& prior) { return sameProof(prior, check); }))
+                                combined.push_back(check);
+                        return true;
+                    };
+                    const bool resolved = resolve(0, ids.size());
+                    exclusionComparison = {{"packetReviews", std::move(rounds)}};
+                    if (resolved) {
+                        const auto scope = exclusionScope(allCandidates, combined, &evidence, &material);
+                        const bool sameScope = scope.size() == globalScope.size() &&
+                            std::all_of(scope.begin(), scope.end(), [&](const Json& candidate) {
+                                return scopedIds.count(candidate.at("clauseId").get<std::string>()) != 0;
+                            });
+                        globallyExcluded = sameScope &&
+                            confirmExclusions(material, scope, combined, &evidence, true, &exclusionValidation, &exclusionQuotes);
+                        if (!globallyExcluded)
+                            exclusionValidation.push_back({{"reason", "exclusion_scope_unconfirmed"}});
+                    } else exclusionValidation.push_back({{"reason", "exclusion_packet_unresolved"}});
                 }
             }
             if (globallyExcluded) {

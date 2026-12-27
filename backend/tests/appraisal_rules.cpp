@@ -2464,13 +2464,19 @@ int main(int argc, char** argv) {
             Fact negative = injury;
             negative.eligible = false;
             negative.certainty = "excluded";
-            negative.evidence = "未见相关损伤";
+            negative.evidence = "未见肋骨骨折";
             Evidence negativeEvidence;
             negativeEvidence.facts = {negative};
             Json grounded = Json::array({{{"clauseId", "B"}, {"logic", {
-                {"conditionId", "B:0"}, {"locked", true}, {"state", "contradicted"},
+                {"conditionId", "B:0"}, {"text", "肋骨骨折"}, {"locked", true}, {"state", "contradicted"},
                 {"factIds", Json::array({"F2"})}
             }}}});
+            negativeEvidence.facts[0].evidence = "未见相关损伤";
+            if (!exclusionScope(grounded, Json::array(), &negativeEvidence).empty()) {
+                std::cerr << "An unrelated generic negative cannot identify a clause\n";
+                ++failures;
+            }
+            negativeEvidence.facts[0].evidence = negative.evidence;
             if (exclusionScope(grounded, Json::array(), &negativeEvidence).size() != 1) {
                 std::cerr << "Grounded negative conditions must be available for initial exclusion review\n";
                 ++failures;

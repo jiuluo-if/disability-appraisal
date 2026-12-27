@@ -12,7 +12,8 @@ std::string semanticSiteQuote(const Json& node, const Json& check, const std::st
 bool requiresInjuryLink(const Json& node);
 }
 static bool medicalFact(const Fact& fact) {
-    return fact.eligible && fact.field.rfind("age_at_", 0) != 0 && fact.field != "injury_date" &&
+    return fact.eligible && fact.certainty != "excluded" && fact.certainty != "uncertain" &&
+           fact.certainty != "conflicted" && fact.field.rfind("age_at_", 0) != 0 && fact.field != "injury_date" &&
            fact.field != "assessment_date" && fact.field != "prior_injury" && fact.field != "other";
 }
 static int explicitSide(const std::string& text) {
@@ -2838,8 +2839,27 @@ bool negativeMatches(const Json& node, const std::string& quote) {
                            [&](const Json& child) { return negativeMatches(child, quote); });
     const auto text = node.value("conditionText", node.value("sourceText", node.value("text", std::string{})));
     if (text.empty() || !semanticSite(text, quote)) return false;
-    if (node.contains("factMatch") && explicitNegation(node.at("factMatch"), quote)) return true;
-    if (explicitNegation(Json{{"values", Json::array({text})}}, quote)) return true;
+    if (length16(text) >= 3 && explicitNegation(Json{{"values", Json::array({text})}}, quote)) return true;
+    const auto sourceText = node.value("sourceText", text);
+    if (length16(sourceText) >= 4 && contains(text, sourceText) &&
+        explicitNegation(Json{{"values", Json::array({sourceText})}}, quote)) return true;
+    const bool siteAnchored = std::any_of(anatomicalGroups().begin(), anatomicalGroups().end(), [&](const Strings& group) {
+        const auto mentions = [&](const std::string& value) {
+            return std::any_of(group.begin(), group.end(), [&](const auto& site) { return contains(value, site); });
+        };
+        return mentions(text) && mentions(quote);
+    });
+    if (!siteAnchored) return false;
+    if (node.contains("factMatch")) {
+        const auto& spec = node.at("factMatch");
+        for (const char* key : {"values", "valueIncludes", "evidenceAliases"}) {
+            if (!spec.contains(key)) continue;
+            for (const auto& term : spec.at(key))
+                if (term.is_string() && length16(term.get<std::string>()) >= 4 &&
+                    contains(text, term.get<std::string>()) &&
+                    explicitNegation(Json{{"values", Json::array({term})}}, quote)) return true;
+        }
+    }
     const auto key = node.contains("predicate") ? "predicate" : "measurementPredicate";
     if (!node.contains(key)) return false;
     const auto& predicate = node.at(key);
@@ -2847,7 +2867,7 @@ bool negativeMatches(const Json& node, const std::string& quote) {
         !predicate.at("value").is_number() || predicate.at("value").get<double>() <= 0 ||
         !hasAny(predicate.value("operator", std::string{}), {"gte", "gt"})) return false;
     const auto& groups = predicate.at("evidenceGroups");
-    return !groups.empty() && std::all_of(groups.begin(), groups.end(), [&](const Json& group) {
+    return groups.size() >= 2 && std::all_of(groups.begin(), groups.end(), [&](const Json& group) {
         return group.is_array() && std::any_of(group.begin(), group.end(), [&](const Json& term) {
             return term.is_string() && contains(quote, normalize(term.get<std::string>()));
         });
@@ -2918,11 +2938,18 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
             return std::any_of(evidence->facts.begin(), evidence->facts.end(), [&](const Fact& fact) {
                 const bool negativeMedical = state == "contradicted" && fact.certainty == "excluded" &&
                     !fact.evidence.empty() && fact.field != "other" && fact.field != "prior_injury" &&
-                    fact.field != "injury_date" && fact.field != "assessment_date" && fact.field.rfind("age_at_", 0) != 0;
-                return fact.id == id && (medicalFact(fact) || negativeMedical);
+                    fact.field != "injury_date" && fact.field != "assessment_date" && fact.field.rfind("age_at_", 0) != 0 &&
+                    negativeMatches(node, fact.evidence);
+                const bool positiveMedical = medicalFact(fact) &&
+                    (state == "satisfied" || (state == "contradicted" && fact.number && !fact.injuryEntity.empty()));
+                return fact.id == id && (positiveMedical || negativeMedical);
             });
         });
     };
+    const bool hasPositiveMedical = !material || !evidence ||
+        std::any_of(evidence->facts.begin(), evidence->facts.end(), [](const Fact& fact) {
+            return medicalFact(fact) && !fact.evidence.empty();
+        });
     for (size_t i = 0; i < candidates.size(); ++i) {
         const auto& logic = candidates[i].at("logic");
         // Age and event dates can satisfy many unrelated clauses. They do not
@@ -2931,7 +2958,7 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
             return scoped;
         // A partially supported alternative remains relevant even if the model
         // omitted it from its proposed exclusions.
-        if (supported(logic))
+        if (hasPositiveMedical && supported(logic))
             selected.insert(i);
         std::function<void(const Json&)> index = [&](const Json& node) {
             if (node.contains("children"))
@@ -2953,7 +2980,7 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
     // Without a positive injury entity, explicit negative findings can
     // initiate review of anatomically relevant clauses. This is retrieval
     // only. confirmExclusions still requires a complete scoped proof.
-    if (selected.empty() && checks.empty() && evidence)
+    if (!material && selected.empty() && checks.empty() && evidence)
         for (size_t i = 0; i < candidates.size(); ++i)
             for (const auto& fact : evidence->facts)
                 if (fact.certainty == "excluded" && fact.source == "description" &&
@@ -2962,13 +2989,23 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
                     selected.insert(i);
                     break;
                 }
-    // Source-only findings initiate review without becoming exclusion proofs.
+    // Compact model trees omit the catalog's clinical matchers. Use the
+    // catalog-derived scope marker for them; raw trees can be checked directly.
     if (material && evidence) {
         for (size_t i = 0; i < candidates.size(); ++i)
             if (candidates[i].value("sourceExclusionCandidate", false)) selected.insert(i);
-        for (const auto& quote : sourceExclusions(*material, *evidence))
-            for (size_t i = 0; i < candidates.size(); ++i)
-                if (negativeMatches(candidates[i].at("logic"), quote)) selected.insert(i);
+        const auto negatives = sourceExclusions(*material, *evidence);
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            std::function<bool(const Json&)> hasMatcher = [&](const Json& node) {
+                if (node.contains("factMatch") || node.contains("predicate")) return true;
+                return node.contains("children") && std::any_of(node.at("children").begin(),
+                                                               node.at("children").end(), hasMatcher);
+            };
+            const auto& logic = candidates[i].at("logic");
+            if (hasMatcher(logic) && std::any_of(negatives.begin(), negatives.end(), [&](const auto& quote) {
+                    return negativeMatches(logic, quote);
+                })) selected.insert(i);
+        }
     }
     for (auto i : selected)
         scoped.push_back(candidates[i]);
