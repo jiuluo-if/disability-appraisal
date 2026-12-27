@@ -182,9 +182,22 @@ def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recal
 
 def proposal_metrics(diagnostics, grades, expected_grade):
     """Aggregate actual proposals across batches and reviews."""
-    if "inputBatches" not in diagnostics:
+    if not any(key in diagnostics for key in ("inputBatches", "globalComparison", "comparisonRounds",
+                                               "targetedReviewResults")):
         return None
     proposed, grade_proposed = set(), set()
+    def add_proposal(proposal):
+        if not isinstance(proposal, dict):
+            return
+        if proposal.get("status") in ("grade", "review") and proposal.get("clauseId"):
+            proposed.add(proposal["clauseId"])
+            if proposal.get("status") == "grade":
+                grade_proposed.add(proposal["clauseId"])
+        additional = {s["clauseId"] for s in proposal.get("additionalSelections") or []
+                      if isinstance(s, dict) and s.get("clauseId")}
+        proposed.update(additional)
+        grade_proposed.update(additional)
+
     for batch in diagnostics.get("inputBatches") or []:
         if not isinstance(batch.get("initialProposal"), dict) and batch.get("status") in ("grade", "review"):
             if batch.get("modelClauseId"):
@@ -192,16 +205,13 @@ def proposal_metrics(diagnostics, grades, expected_grade):
                 if batch.get("status") == "grade":
                     grade_proposed.add(batch["modelClauseId"])
         for proposal in (batch.get("initialProposal"), batch.get("reviewProposal")):
-            if not isinstance(proposal, dict):
-                continue
-            if proposal.get("status") in ("grade", "review") and proposal.get("clauseId"):
-                proposed.add(proposal["clauseId"])
-                if proposal.get("status") == "grade":
-                    grade_proposed.add(proposal["clauseId"])
-            additional = {s["clauseId"] for s in proposal.get("additionalSelections") or []
-                          if isinstance(s, dict) and s.get("clauseId")}
-            proposed.update(additional)
-            grade_proposed.update(additional)
+            add_proposal(proposal)
+    add_proposal(diagnostics.get("globalComparison"))
+    for proposal in diagnostics.get("comparisonRounds") or []:
+        add_proposal(proposal)
+    for review in diagnostics.get("targetedReviewResults") or []:
+        if isinstance(review, dict):
+            add_proposal(review.get("result"))
     validated = None
     if "validatedProposals" in diagnostics:
         validated = {ref["id"] for proposal in diagnostics.get("validatedProposals") or []
@@ -231,7 +241,7 @@ def failure_stage(allowed, expected_grade, actual_grade, actual_status, diagnost
         if any(b.get("status") == "not_minor" for b in diagnostics.get("inputBatches") or []):
             return "negative_global_not_confirmed"
         return "negative_not_proposed"
-    if not allowed or not expected_grade or actual_grade == expected_grade:
+    if not allowed or not expected_grade or (actual_status == "preliminary" and actual_grade == expected_grade):
         return None
     if actual_status == "not_minor":
         return "false_not_minor"
