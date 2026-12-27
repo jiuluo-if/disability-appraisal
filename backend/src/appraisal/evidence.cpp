@@ -567,7 +567,8 @@ void Observation::ribs() const {
         "胫骨|腓骨|肱骨|尺骨|桡骨|腕骨|掌骨|指骨|跗骨|距骨|跟骨|舟骨|跖骨|趾骨|颧骨|颌骨";
     const auto ordinals = "第\\s*" + number + "(?:(?:\\s*[根条])?\\s*(?:、|和|及|与|至|到|[-–—~])\\s*(?:第\\s*)?" +
                           number + ")*\\s*[根条]?$";
-    const auto ribs = "肋骨|肋(?=\\s*[及和与、,]\\s*(?:(?:左|右|两侧|双侧)侧?\\s*)?第\\s*" + number + "\\s*肋)";
+    const auto ribs = "肋骨|肋(?=\\s*[及和与、,]\\s*(?:(?:左|右|两侧|双侧)侧?\\s*)?第\\s*" + number +
+                      "\\s*肋)|肋(?=\\s*(?:" + number + ")[根条处])|肋(?=\\s*(?:骨折|共|累计))";
     for (const auto& part : matches(p.text, "[^,]+")) {
         const auto& text = part.group[0];
         const auto fractures = matches(text, "骨折");
@@ -576,8 +577,8 @@ void Observation::ribs() const {
         bool ribFracture = false;
         for (const auto& fracture : fractures) {
             const auto before = firstChars(text, fracture.start + 1);
-            const auto sites = matches(before, std::string(otherBone) + "|肋骨");
-            if (!sites.empty() && sites.back().group[0] == "肋骨") {
+            const auto sites = matches(before, std::string(otherBone) + "|" + ribs);
+            if (!sites.empty() && (sites.back().group[0] == "肋骨" || sites.back().group[0] == "肋")) {
                 ribFracture = true;
                 break;
             }

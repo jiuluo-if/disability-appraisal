@@ -2748,10 +2748,64 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                               ref.at("id")) == comparison["blockingClauses"].end())
                                     comparison["blockingClauses"].push_back(ref.at("id"));
                             }
-                        bestDecision = baseDecision;
-                        bestDecision.status = "needs_review";
-                        appendUnique(bestDecision.warnings, "全局选择与已核验的较重条例不一致，需复核适用关系。");
-                        comparison["validationReason"] = "higher_validated_grade";
+                        bool resolvedConflict = false;
+                        if (!comparison.at("blockingClauses").empty()) {
+                            // Only the strongest complete proof can change the
+                            // grade after this pair is resolved.
+                            auto higher = proposals.end();
+                            for (auto it = proposals.begin(); it != proposals.end(); ++it)
+                                if (gradeRank(it->decision.grade.get<std::string>()) < selectedRank &&
+                                    (higher == proposals.end() || gradeRank(it->decision.grade.get<std::string>()) <
+                                     gradeRank(higher->decision.grade.get<std::string>()))) higher = it;
+                            const auto higherId = higher->decision.refs.front().at("id").get<std::string>();
+                            OrderedJson packetChoices = OrderedJson::array(), packetEvidence = OrderedJson::array();
+                            std::set<std::string> needed, passages;
+                            for (const auto& choice : choices) {
+                                const auto id = choice.at("clauseId").get<std::string>();
+                                if (id != selectedId && id != higherId) continue;
+                                packetChoices.push_back(choice);
+                                for (const auto& path : choice.at("proofAlternatives"))
+                                    for (const auto& condition : path)
+                                        for (const auto& evidenceId : condition.at("evidenceIds")) needed.insert(evidenceId.get<std::string>());
+                            }
+                            for (const auto& item : comparisonEvidence) {
+                                if (!needed.count(item.at("id").get<std::string>())) continue;
+                                packetEvidence.push_back(item);
+                                if (item.contains("passageIds"))
+                                    for (const auto& p : item.at("passageIds")) passages.insert(p.get<std::string>());
+                                if (item.contains("scopeReferences"))
+                                    for (const auto& p : item.at("scopeReferences")) passages.insert(p.at("passageId").get<std::string>());
+                            }
+                            OrderedJson packet = {{"assessmentType", input.type}, {"choices", packetChoices},
+                                {"evidence", packetEvidence}, {"selectionConflict", {{"selected", selectedId}, {"higher", higherId}}}};
+                            packet["sourcePassages"] = OrderedJson::array();
+                            for (const auto& p : proofPassages)
+                                if (passages.count(p.at("passageId").get<std::string>())) packet["sourcePassages"].push_back(p);
+                            if (higher != proposals.end() && packetChoices.size() == 2 && withinBudget(packet.dump(), 11500)) {
+                                try {
+                                    auto recheck = model.complete(Stage::Reference,
+                                        "全局选择与另一已核验的较重条例冲突。只比较这两项的完整证明、损伤归属和适用范围。"
+                                        "核对数值、时间及同一损伤关系，选择实际适用的主条例。无法消除冲突时clauseId填null。",
+                                        packet.dump(), Strings{selectedId, higherId},
+                                        Strings{found->decision.grade.get<std::string>(), higher->decision.grade.get<std::string>()});
+                                    comparison["selectionRecheck"] = recheck;
+                                    if (recheck.value("clauseId", Json(nullptr)) == higherId) {
+                                        chosen = size_t(higher - proposals.begin());
+                                        comparison["programSelectedClauseId"] = higherId;
+                                        comparisonValid = resolvedConflict = true;
+                                    }
+                                } catch (const Error& error) {
+                                    if (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
+                                        error.code != "MODEL_CONTEXT_EXCEEDED") throw;
+                                }
+                            }
+                        }
+                        if (!resolvedConflict) {
+                            bestDecision = baseDecision;
+                            bestDecision.status = "needs_review";
+                            appendUnique(bestDecision.warnings, "全局选择与已核验的较重条例不一致，需复核适用关系。");
+                            comparison["validationReason"] = "higher_validated_grade";
+                        }
                     }
                 }
             }

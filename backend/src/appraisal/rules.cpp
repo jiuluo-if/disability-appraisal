@@ -513,6 +513,13 @@ bool matchWords(const Json& spec, const Fact& fact, const std::string& finding) 
     // checks severity and permits model-supported semantic equivalents.
     if (!qualifierCompatible(finding, fact.evidence, true))
         return false;
+    // The source parser already resolved numbered rib shorthand to the
+    // canonical injury type. Match the standard's unqualified finding using
+    // that typed result, while leaving side and other qualifiers to the tree.
+    if (fact.origin == FactOrigin::Parser && fact.field == "injury_type" && fact.value == "rib_fracture" &&
+        finding == "肋骨骨折" && spec.at("field") == "injury_type" && spec.contains("values") &&
+        std::find(spec.at("values").begin(), spec.at("values").end(), fact.value) != spec.at("values").end())
+        return true;
     // Exact aliases can omit the anatomical site. Apply the same scope
     // checks to extracted facts as to model-proposed semantic evidence.
     const auto coordinated = coordinatedFractureFindings(fact.evidence);

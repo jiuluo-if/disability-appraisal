@@ -738,7 +738,7 @@ class GlobalAssessmentTest(unittest.TestCase):
             if ribs:
                 self.assertIn("rib_minimum", steps)
             if global_conflict:
-                self.assertNotIn("reconsidered", steps)
+                self.assertLessEqual(steps.count("reconsidered"), 1)
             return result
         finally:
             process.terminate()
@@ -869,11 +869,11 @@ class GlobalAssessmentTest(unittest.TestCase):
         batches = result["retrievalDiagnostics"]["inputBatches"]
         self.assertGreater(max(len(batch["clauseIds"]) for batch in batches), 20)
 
-    def test_global_conflict_does_not_repeat_the_same_comparison(self):
+    def test_global_conflict_is_resolved_by_scoped_model_choice(self):
         result = self.run_case(True, global_conflict=True)
-        self.assertEqual(result["status"], "needs_review")
-        self.assertIsNone(result["grade"])
-        self.assertNotIn("selectionRecheck", result["retrievalDiagnostics"]["globalComparison"])
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+        self.assertEqual(result["retrievalDiagnostics"]["globalComparison"]["selectionRecheck"]["clauseId"], "5.9.2.l")
         self.assertIn("5.9.2.l", result["retrievalDiagnostics"]["globalComparison"]["blockingClauses"])
 
     def test_unresolved_global_conflict_remains_for_review(self):

@@ -156,6 +156,16 @@ int main(int argc, char** argv) {
         }
         {
             const auto& standard = catalog("injury");
+            std::vector<Source> sources{{"description", normalize("检查左侧第3-6肋四根共四处骨折。")}};
+            Material material(sources, "");
+            const auto evidence = verify(material, sources, Json::array(), true, &standard);
+            if (checkClause(standard, "5.6.4.b", material, evidence) != true) {
+                std::cerr << "Numbered rib shorthand must retain its explicit fracture count\n";
+                return 1;
+            }
+        }
+        {
+            const auto& standard = catalog("injury");
             std::vector<Source> sources{{"description", normalize("检查左第1、2肋骨骨折。")}};
             Material material(sources, "");
             auto evidence = verify(material, sources, Json::array(), true, &standard);
