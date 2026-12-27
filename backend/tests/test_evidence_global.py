@@ -820,6 +820,7 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["status"], "needs_review")
         self.assertIsNone(result["grade"])
         self.assertNotIn("selectionRecheck", result["retrievalDiagnostics"]["globalComparison"])
+        self.assertIn("5.9.2.l", result["retrievalDiagnostics"]["globalComparison"]["blockingClauses"])
 
     def test_unresolved_global_conflict_remains_for_review(self):
         result = self.run_case(True, global_conflict=True, unresolved_recheck=True)

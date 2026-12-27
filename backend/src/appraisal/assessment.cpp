@@ -2581,8 +2581,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         chosen = size_t(found - proposals.begin());
                         comparisonValid = true;
                     } else {
-                        // A lower selection conflicts with another verified
-                        // injury. The overall medical applicability needs review.
+                        // Preserve the actual clauses responsible for the
+                        // ordering conflict. Injury identity alone does not
+                        // establish their medical applicability.
+                        comparison["blockingClauses"] = Json::array();
+                        const auto selectedRank = gradeRank(found->decision.grade.get<std::string>());
+                        for (const auto& proposal : proposals)
+                            if (gradeRank(proposal.decision.grade.get<std::string>()) < selectedRank) {
+                                const auto& ref = proposal.decision.refs.front();
+                                if (std::find(comparison["blockingClauses"].begin(), comparison["blockingClauses"].end(),
+                                              ref.at("id")) == comparison["blockingClauses"].end())
+                                    comparison["blockingClauses"].push_back(ref.at("id"));
+                            }
                         bestDecision = baseDecision;
                         bestDecision.status = "needs_review";
                         appendUnique(bestDecision.warnings, "全局选择与已核验的较重条例不一致，需复核适用关系。");
