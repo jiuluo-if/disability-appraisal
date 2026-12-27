@@ -1381,6 +1381,15 @@ bool Material::inScope(const Passage& p) const {
     return p.current && (selectedEvent.empty() || p.event.empty() || p.event == selectedEvent);
 }
 
+static std::string recordedFactId(const Fact& fact) {
+    // Trial evidence copies can append facts in different orders. Source
+    // identity keeps a newly recorded witness stable across those copies.
+    const auto key = Json::array({fact.field, fact.value, fact.evidence, fact.source, fact.event,
+                                  fact.certainty, fact.side, fact.unit, fact.measurementAt, fact.injuryEntity,
+                                  fact.aggregateRegion}).dump();
+    return "W" + sha256(key).substr(0, 22);
+}
+
 std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& rawQuote,
                                 const std::string& passageId, std::string* failureReason, bool functionalAbsence,
                                 bool verifiedExclusion) {
@@ -1527,6 +1536,7 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         }
         if (containedEntities.size() != 1 && maximal.size() != 1)
             parents.clear();
+        const auto before = evidence.facts.size();
         auto& fact = add(evidence, p, explicitAbsence ? "functional_absence" : "clinical_finding", quote, quote,
                          verifiedExclusion ? "excluded" : "reported",
                          length16(p.text.substr(0, pos)), {}, {}, {}, -1, FactOrigin::Model);
@@ -1535,6 +1545,7 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         // that link only within one statement and when the entity is unique.
         if (containedEntities.size() == 1 && !hasAny(quote, {"。", "；", ";", "另见", "另有", "分别"}))
             fact.injuryEntity = *containedEntities.begin();
+        if (evidence.facts.size() != before) fact.id = recordedFactId(fact);
         if (!fact.eligible && !verifiedExclusion)
             return fail("quote_not_grade_eligible");
         return fact.id;
@@ -1553,6 +1564,7 @@ std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage
             entity = fact.injuryEntity;
             break;
         }
+    const auto before = evidence.facts.size();
     auto& fact = add(evidence, passage, predicate.at("field").get<std::string>(), value, quote, "derived",
                      length16(passage.text.substr(0, pos)), value, predicate.at("unit").get<std::string>(),
                      {}, -1, FactOrigin::Model);
@@ -1562,6 +1574,7 @@ std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage
         fact.injuryEntity = entity;
     if (fact.id != parent)
         appendUnique(fact.parents, parent);
+    if (evidence.facts.size() != before) fact.id = recordedFactId(fact);
     return fact.eligible ? fact.id : std::string{};
 }
 

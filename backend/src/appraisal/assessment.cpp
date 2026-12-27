@@ -2648,6 +2648,49 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 Strings validatedGrades;
                 for (const auto& proposal : proposals)
                     appendUnique(validatedGrades, proposal.decision.grade.get<std::string>());
+                auto proofScope = [](const ValidatedProposal& proposal) {
+                    std::set<std::pair<std::string, std::string>> injuries;
+                    bool unbound = false;
+                    std::map<std::string, const Fact*> facts;
+                    for (const auto& fact : proposal.evidence->facts) facts.emplace(fact.id, &fact);
+                    auto collect = [&](const Json& path) {
+                        for (const auto& condition : path)
+                            for (const auto& id : condition.at("factIds")) {
+                                const auto found = facts.find(id.get<std::string>());
+                                if (found == facts.end()) { unbound = true; continue; }
+                                const auto& fact = *found->second;
+                                if (fact.field.rfind("age_at_", 0) == 0 || fact.field == "injury_date" ||
+                                    fact.field == "assessment_date") continue;
+                                if (fact.injuryEntity.empty() || fact.event.empty() || fact.event.front() == 'U') unbound = true;
+                                else injuries.emplace(fact.injuryEntity, fact.event);
+                            }
+                    };
+                    const auto& ref = proposal.decision.refs.front();
+                    collect(ref.at("conditions"));
+                    if (ref.contains("proofAlternatives"))
+                        for (const auto& path : ref.at("proofAlternatives")) collect(path);
+                    return std::make_pair(injuries, unbound || injuries.empty());
+                };
+                auto selectionConsistent = [&](const ValidatedProposal& selected) {
+                    if (gradeSelectionConsistent(gradeOrder, selected.decision.grade.get<std::string>(), validatedGrades)) return true;
+                    const auto selectedScope = proofScope(selected);
+                    bool consistent = true;
+                    for (const auto& other : proposals) {
+                        if (gradeRank(other.decision.grade.get<std::string>()) >= gradeRank(selected.decision.grade.get<std::string>())) continue;
+                        const auto otherScope = proofScope(other);
+                        bool overlap = false;
+                        for (const auto& injury : selectedScope.first) overlap |= otherScope.first.count(injury) != 0;
+                        const bool unknown = selectedScope.second || otherScope.second;
+                        const auto id = other.decision.refs.front().at("id");
+                        const bool separatelyProposed = std::any_of(selected.independent.begin(), selected.independent.end(),
+                            [&](const Json& item) { return item.value("clauseId", Json(nullptr)) == id; });
+                        comparison["conflictScopes"].push_back({{"clauseId", id},
+                            {"relation", overlap ? "same_injury" : unknown ? "unresolved" : "independent_injury"},
+                            {"separatelyProposed", separatelyProposed}});
+                        if (overlap || unknown || !separatelyProposed) consistent = false;
+                    }
+                    return consistent;
+                };
                 // The global comparison already considered these proofs.
                 // Repeating the same model call cannot independently
                 // resolve a conflict with a verified higher proposal.
@@ -2659,7 +2702,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     // A conflicting higher proposal requires review. Entity
                     // identity alone cannot decide which medical condition
                     // applies, so never replace the model's global choice.
-                    if (gradeSelectionConsistent(gradeOrder, found->decision.grade.get<std::string>(), validatedGrades)) {
+                    if (selectionConsistent(*found)) {
                         comparison["programSelectedClauseId"] = found->decision.refs.front().at("id");
                         chosen = size_t(found - proposals.begin());
                         comparisonValid = true;

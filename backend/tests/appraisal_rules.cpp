@@ -1005,6 +1005,17 @@ int main(int argc, char** argv) {
     }
     int failures = 0;
     {
+        Material material(std::vector<Source>{{"description", normalize("右股骨骨折。左肋骨骨折。")}}, "");
+        Evidence first, second;
+        recordSemanticQuote(first, material, "右股骨骨折", material.passages.front().id());
+        const auto a = recordSemanticQuote(first, material, "左肋骨骨折", material.passages.back().id());
+        const auto b = recordSemanticQuote(second, material, "左肋骨骨折", material.passages.back().id());
+        if (a.empty() || a != b) {
+            std::cerr << "Recorded witnesses must retain identity across independent trials\n";
+            ++failures;
+        }
+    }
+    {
         auto standard = catalog("injury");
         for (auto& clause : standard.document["clauses"])
             if (clause.at("id") == "5.1.2.c")
