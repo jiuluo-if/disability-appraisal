@@ -398,6 +398,8 @@ def replay_snapshot(cases, args):
                     cid = item.get("conditionId")
                     inputs = [check for check in checks if check.get("conditionId") == cid]
                     details.append({"conditionId": cid, "reason": item.get("reason"),
+                                    "proofState": item.get("proofState"),
+                                    "executionState": item.get("executionState"),
                                     "relations": sorted({check.get("relation", "unknown") for check in inputs}),
                                     "hasQuote": any(bool(check.get("quote")) for check in inputs)})
                 return details
