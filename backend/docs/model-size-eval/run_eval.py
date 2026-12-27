@@ -109,7 +109,7 @@ def predicted_status(result):
 
 def strict_match(expected_status, expected_grade, actual_status, actual_grade, grade_only=False):
     if grade_only:
-        return actual_grade == expected_grade
+        return actual_grade == expected_grade and (expected_status is None or actual_status == expected_status)
     return actual_status == expected_status and actual_grade == expected_grade
 
 
@@ -183,7 +183,7 @@ def error_signals(case, actual_status, actual_grade, diagnostics, evidence_recal
 def proposal_metrics(diagnostics, grades, expected_grade):
     """Aggregate actual proposals across batches and reviews."""
     if not any(key in diagnostics for key in ("inputBatches", "globalComparison", "comparisonRounds",
-                                               "targetedReviewResults")):
+                                               "targetedReviewResults", "exclusionComparison")):
         return None
     proposed, grade_proposed = set(), set()
     def add_proposal(proposal):
@@ -212,6 +212,12 @@ def proposal_metrics(diagnostics, grades, expected_grade):
     for review in diagnostics.get("targetedReviewResults") or []:
         if isinstance(review, dict):
             add_proposal(review.get("result"))
+    exclusion = diagnostics.get("exclusionComparison")
+    add_proposal(exclusion)
+    if isinstance(exclusion, dict):
+        add_proposal(exclusion.get("caseDecision"))
+        for proposal in exclusion.get("packetReviews") or []:
+            add_proposal(proposal)
     validated = None
     if "validatedProposals" in diagnostics:
         validated = {ref["id"] for proposal in diagnostics.get("validatedProposals") or []
@@ -691,9 +697,9 @@ def main():
                     "actualStatus": actual_status,
                     "actualGrade": actual_grade,
                     "exactMatch": int(exact_match),
-                    "scoringVersion": "strict-status-v2",
+                    "scoringVersion": "strict-status-v3",
                     "errorSignals": error_signals(case, actual_status, actual_grade, diagnostics, evidence_recall),
-                    "statusMatch": None if grade_only else int(actual_status == expected["status"]),
+                    "statusMatch": int(actual_status == expected["status"]) if expected.get("status") is not None else None,
                     "gradeMatch": int(actual_grade == expected["grade"]) if expected["grade"] else None,
                     "clauseHit": int(bool(allowed.intersection(actual_clauses))) if allowed else None,
                     "httpStatus": http_status,

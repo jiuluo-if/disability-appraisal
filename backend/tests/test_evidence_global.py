@@ -54,8 +54,10 @@ class GlobalAssessmentTest(unittest.TestCase):
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
                     if negative_split and content.startswith("{"):
                         packet = json.loads(content)
-                        if "exclusionCandidates" in packet and not packet.get("caseDecision"):
-                            global_full = len(packet["exclusionCandidates"]) > 1
+                        if packet.get("decisionScope") == "case":
+                            global_full = not packet.get("sourcePassagesScoped")
+                        else:
+                            global_full = sum(bool(c.get("sourceExclusionCandidate")) for c in packet.get("clauses", [])) > 1
                     count = len(content) // (8 if padding else 2)
                     if negative_split and '"exclusionCandidates"' in content:
                         count = 1000
@@ -176,19 +178,20 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if negative_split and "exclusionCandidates" in context:
-                        steps.append("negative_case_decision" if context.get("caseDecision") else "negative_packet")
+                    if negative_split and (context.get("decisionScope") == "case" or
+                                           any(c.get("sourceExclusionCandidate") for c in context.get("clauses", []))):
+                        steps.append("negative_case_decision" if context.get("decisionScope") == "case" else "negative_packet")
                         checks = []
-                        for candidate in context["exclusionCandidates"]:
+                        for candidate in context["clauses"]:
                             for leaf in leaves(candidate["logic"]):
-                                text = leaf.get("text", "")
+                                text = leaf.get("text", candidate["text"].rstrip("。"))
                                 negative = "未见" + text
                                 passage = next((p for p in context["sourcePassages"] if negative in p["text"]), None)
                                 if passage and "conditionId" in leaf:
                                     checks.append({"conditionId": leaf["conditionId"], "quote": negative,
                                         "passageId": passage["passageId"], "factIds": [],
                                         "relation": "contradiction", "rationale": "原文明确阴性"})
-                        output.update(status="insufficient" if context.get("caseDecision") and negative_final_rejected else "not_minor",
+                        output.update(status="insufficient" if not checks or (context.get("decisionScope") == "case" and negative_final_rejected) else "not_minor",
                                       clauseId=None, checks=checks)
                     elif negative_split:
                         output.update(status="insufficient", clauseId=None, checks=[])
@@ -369,7 +372,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 "passageId": passage["passageId"], "factIds": [], "relation": "contradiction",
                                 "rationale": "原文明确排除该条件"}])
                     elif nonunion == "negative_review":
-                        if "exclusionCandidates" in context:
+                        if context.get("decisionScope") == "case":
                             steps.append("global_negative")
                         elif "5.9.2.l" in clauses:
                             checks = []
@@ -714,10 +717,11 @@ class GlobalAssessmentTest(unittest.TestCase):
             if nonunion is False:
                 self.assertNotIn("global", steps)
                 return result
-            self.assertIn("global", steps, (result["status"], result.get("warnings"), steps,
-                                          [(b.get("modelClauseId"), b.get("status"), "5.9.3.e" in b.get("clauseIds", []))
-                                           for b in diagnostics.get("inputBatches", [])],
-                                          len(diagnostics.get("validatedProposals", []))))
+            if not single_scope:
+                self.assertIn("global", steps, (result["status"], result.get("warnings"), steps,
+                                              [(b.get("modelClauseId"), b.get("status"), "5.9.3.e" in b.get("clauseIds", []))
+                                               for b in diagnostics.get("inputBatches", [])],
+                                              len(diagnostics.get("validatedProposals", []))))
             if padding and cross_checks != "review" and not passage_split and not single_scope:
                 self.assertIn("scoped", steps)
             if passage_split:
@@ -816,8 +820,8 @@ class GlobalAssessmentTest(unittest.TestCase):
     def test_source_exclusions_are_reviewed_in_bounded_packets(self):
         result = self.run_case("negative_split", negative_split=True)
         comparison = result["retrievalDiagnostics"]["exclusionComparison"]
-        self.assertGreater(len(comparison["packetReviews"]), 1)
-        self.assertEqual(comparison["caseDecision"]["status"], "not_minor")
+        self.assertGreater(len(result["retrievalDiagnostics"]["inputBatches"]), 1)
+        self.assertEqual(comparison["status"], "not_minor")
         self.assertEqual(result["status"], "not_minor")
         rejected = self.run_case("negative_split", negative_split=True, negative_final_rejected=True)
         self.assertNotEqual(rejected["status"], "not_minor")
@@ -866,8 +870,10 @@ class GlobalAssessmentTest(unittest.TestCase):
 
     def test_full_packet_controls_batch_size(self):
         result = self.run_case(False, budget_probe=True)
-        batches = result["retrievalDiagnostics"]["inputBatches"]
-        self.assertGreater(max(len(batch["clauseIds"]) for batch in batches), 20)
+        diagnostics = result["retrievalDiagnostics"]
+        batches = diagnostics["inputBatches"]
+        self.assertGreaterEqual(max(len(batch["clauseIds"]) for batch in batches),
+                                (len(diagnostics["retainedClauseIds"]) + 1) // 2)
 
     def test_global_conflict_is_resolved_by_scoped_model_choice(self):
         result = self.run_case(True, global_conflict=True)
