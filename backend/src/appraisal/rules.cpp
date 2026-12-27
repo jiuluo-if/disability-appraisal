@@ -4025,8 +4025,27 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 // Preserve the exact witness that passed validation. A condition
                 // can have several proposals with different source citations.
                 if (((reason == "semantic_supported" || reason == "measurement_verified") && result.met == true ||
-                     reason == "semantic_contradicted" && result.met == false) && verdict != indexed.end())
-                    decision.diagnostics["validatedConditionChecks"].push_back(verdict->second);
+                     reason == "semantic_contradicted" && result.met == false) && verdict != indexed.end()) {
+                    const auto& check = verdict->second;
+                    const auto quote = normalize(check.value("quote", std::string{}));
+                    const auto passage = check.value("passageId", std::string{});
+                    std::set<std::string> used;
+                    for (const auto* fact : result.proof) used.insert(fact->id);
+                    for (const auto& path : result.paths)
+                        for (const auto* fact : path.facts) used.insert(fact->id);
+                    Json witnesses = Json::array();
+                    for (const auto& fact : evidence.facts)
+                        if (used.count(fact.id) && (result.met == true ? fact.eligible : fact.certainty == "excluded") && !quote.empty() &&
+                            (fact.evidence == quote || contains(fact.evidence, quote)) &&
+                            std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
+                                return ref.value("passageId", std::string{}) == passage;
+                            }))
+                            witnesses.push_back({{"factId", fact.id}, {"injuryId", fact.injuryEntity},
+                                {"eventId", fact.event}, {"sourceId", fact.source}, {"side", fact.side}, {"field", fact.field},
+                                {"time", fact.attributes.value("temporal", std::string{})}});
+                    decision.diagnostics["validatedConditionProofs"].push_back({{"check", check}, {"facts", witnesses},
+                        {"state", result.met == true ? "satisfied" : "contradicted"}});
+                }
                 const auto proofState = conflicted || reason == "conflicting_condition_evidence" ? "conflict" :
                     !result.met.has_value() ? "unknown" : *result.met ? "satisfied" : "contradicted";
                 const bool answered = std::any_of(checks.begin(), checks.end(), [&](const Json& check) {

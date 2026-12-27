@@ -1017,8 +1017,9 @@ int main(int argc, char** argv) {
                       {"quote", "未见肋骨骨折"}, {"passageId", material.passages.front().id()},
                       {"factIds", Json::array()}, {"rationale", "原文明确排除该骨折"}};
         const auto result = confirmModelClause(standard, material, evidence, "5.1.2.c", Json::array({check}), true);
-        const auto verified = result.diagnostics.value("validatedConditionChecks", Json::array());
-        if (result.status == "preliminary" || verified.size() != 1 || verified.front().at("status") != "contradicted") {
+        const auto verified = result.diagnostics.value("validatedConditionProofs", Json::array());
+        if (result.status == "preliminary" || verified.size() != 1 || verified.front().at("state") != "contradicted" ||
+            verified.front().at("check").at("status") != "contradicted") {
             std::cerr << "A verified negative witness must be retained without establishing a grade\n";
             ++failures;
         }
@@ -3290,9 +3291,9 @@ int main(int argc, char** argv) {
         competing.push_back(invalidWitness);
         Evidence competingEvidence;
         const auto checked = confirmModelClause(standard, material, competingEvidence, "5.1.2.c", competing, true);
-        const auto witnesses = checked.diagnostics.value("validatedConditionChecks", Json::array());
+        const auto witnesses = checked.diagnostics.value("validatedConditionProofs", Json::array());
         if (witnesses.empty() || std::any_of(witnesses.begin(), witnesses.end(), [](const Json& witness) {
-                return witness.value("factIds", Json::array()) == Json::array({"missing-fact"});
+                return witness.at("check").value("factIds", Json::array()) == Json::array({"missing-fact"});
             })) {
             std::cerr << "Only individually verified witnesses may be retained\n";
             ++failures;

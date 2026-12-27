@@ -638,12 +638,34 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
         };
         expandRelevant(0);
+        struct ConditionProofStore {
+            // Condition and source scope identify a proof bucket. Witnesses
+            // retain their own citations and can be revalidated in another clause.
+            std::map<std::pair<std::string, std::string>, Json> scopes;
+            bool empty() const { return scopes.empty(); }
+            bool resolved(const std::string& condition) const {
+                bool found = false;
+                for (const auto& [key, scope] : scopes) {
+                    if (key.first != condition) continue;
+                    const auto state = scope.at("state").get<std::string>();
+                    if (state == "conflict") return false;
+                    found |= state == "satisfied" || state == "contradicted";
+                }
+                return found;
+            }
+            Json checks() const {
+                Json result = Json::array();
+                for (const auto& [key, scope] : scopes)
+                    for (const auto& witness : scope.at("witnesses")) result.push_back(witness.at("check"));
+                return result;
+            }
+        };
         struct CandidateState {
             std::string grade;
             bool reviewOnly = false;
             bool pending = false;
             bool excluded = false;
-            Json proofs = Json::array();
+            ConditionProofStore proofs;
             Json reviewRequest = nullptr;
             bool reviewQueued = false;
             bool bindingPending = false;
@@ -656,16 +678,33 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return a.value("factIds", Json::array()) == b.value("factIds", Json::array()) &&
                    a.value("siteMapping", Json(nullptr)) == b.value("siteMapping", Json(nullptr));
         };
-        auto saveProof = [&](const std::string& id, Json check) {
-            auto& proofs = candidateStates[id].proofs;
-            if (std::none_of(proofs.begin(), proofs.end(), [&](const Json& prior) { return sameProof(prior, check); }))
-                proofs.push_back(std::move(check));
+        auto saveProof = [&](const std::string& id, const Json& proof) {
+            const auto& check = proof.at("check");
+            std::set<std::string> scopeParts;
+            for (const auto& fact : proof.at("facts")) {
+                const auto injury = fact.value("injuryId", std::string{});
+                const auto event = fact.value("eventId", std::string{});
+                Json part = {{"injury", injury}, {"event", event}, {"side", fact.at("side")},
+                             {"field", fact.at("field")}, {"time", fact.at("time")}};
+                if (injury.empty() || event.empty() || event.front() == 'U') part["passage"] = check.at("passageId");
+                scopeParts.insert(part.dump());
+            }
+            if (scopeParts.empty()) scopeParts.insert(check.value("passageId", std::string{}));
+            const auto key = std::make_pair(check.at("conditionId").get<std::string>(), join(Strings(scopeParts.begin(), scopeParts.end()), "|"));
+            auto& scope = candidateStates[id].proofs.scopes[key];
+            if (scope.is_null()) scope = {{"state", "unknown"}, {"witnesses", Json::array()}};
+            auto& witnesses = scope["witnesses"];
+            if (std::none_of(witnesses.begin(), witnesses.end(), [&](const Json& prior) { return sameProof(prior.at("check"), check); }))
+                witnesses.push_back(proof);
+            const auto state = proof.at("state").get<std::string>();
+            const auto prior = scope.at("state").get<std::string>();
+            scope["state"] = prior == "unknown" ? state : prior == state ? prior : "conflict";
         };
         // Store only individual witnesses emitted by the validator. Recheck
         // them against the target condition when restoring or reusing them.
         auto rememberChecks = [&](const std::string& id, const Decision& result) {
-            for (const auto& check : result.diagnostics.value("validatedConditionChecks", Json::array()))
-                saveProof(id, check);
+            for (const auto& proof : result.diagnostics.value("validatedConditionProofs", Json::array()))
+                saveProof(id, proof);
         };
         auto restoreChecks = [&](const std::string& id, Json checks) {
             const auto saved = candidateStates.find(id);
@@ -691,10 +730,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             };
             if (saved != candidateStates.end())
-                for (const auto& check : saved->second.proofs) restore(check);
+                for (const auto& check : saved->second.proofs.checks()) restore(check);
             for (const auto& [otherId, state] : candidateStates) {
                 if (otherId == id || state.proofs.empty()) continue;
-                for (const auto& check : reusableConditionChecks(standard, otherId, id, state.proofs))
+                for (const auto& check : reusableConditionChecks(standard, otherId, id, state.proofs.checks()))
                     restore(check);
             }
             return checks;
@@ -742,7 +781,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             visit(candidate.at("logic"));
             const auto state = candidateStates.find(candidate.at("clauseId").get<std::string>());
             if (state != candidateStates.end())
-                for (const auto& proof : state->second.proofs) {
+                for (const auto& proof : state->second.proofs.checks()) {
                     if (proof.contains("factIds")) collectIds(proof.at("factIds"));
                     const auto quote = normalize(proof.value("quote", std::string{}));
                     const auto passage = proof.value("passageId", std::string{});
@@ -800,7 +839,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto reviewPacket = [&](const std::string& id) {
             Json packet = *reviewRequest(id);
             const auto& state = candidateStates.at(id);
-            if (!state.proofs.empty()) packet["verifiedProofs"] = state.proofs;
+            if (!state.proofs.empty()) packet["verifiedProofs"] = state.proofs.checks();
             return packet;
         };
         bool globalNegativeProposed = false;
@@ -1461,11 +1500,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (!state.reviewRequest.is_null()) {
                     for (const auto& item : state.reviewRequest.at("validation")) {
                         const auto cid = item.value("conditionId", std::string{});
-                        const bool resolved = std::any_of(state.proofs.begin(), state.proofs.end(), [&](const Json& proof) {
-                            const auto status = proof.value("status", std::string{});
-                            return proof.value("conditionId", std::string{}) == cid &&
-                                   (status == "satisfied" || status == "contradicted");
-                        });
+                        const bool resolved = state.proofs.resolved(cid);
                         if (!cid.empty() && !traced.count(cid) && !optionalAlternatives.count(cid) && !resolved &&
                             failed.insert(cid).second)
                             pendingValidation.push_back(item);
@@ -1687,7 +1722,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     for (const auto& candidate : candidates) {
                         const auto state = candidateStates.find(candidate.at("clauseId").get<std::string>());
                         if (state == candidateStates.end()) continue;
-                        for (const auto& check : state->second.proofs)
+                        for (const auto& check : state->second.proofs.checks())
                             if (check.value("status", "") == "contradicted" &&
                                 std::none_of(scopedChecks.begin(), scopedChecks.end(),
                                              [&](const Json& prior) { return sameProof(prior, check); }))
@@ -1721,7 +1756,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         const auto saved = candidateStates.find(id);
                         std::set<std::string> positiveConditions;
                         if (saved != candidateStates.end())
-                            for (const auto& item : saved->second.proofs)
+                            for (const auto& item : saved->second.proofs.checks())
                                 if (item.value("status", "") == "satisfied")
                                     positiveConditions.insert(item.at("conditionId").get<std::string>());
                         for (const auto& check : bound)
@@ -2833,7 +2868,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json exclusionValidation = Json::array();
             Json exclusionChecks = Json::array();
             for (const auto& [id, state] : candidateStates)
-                for (const auto& check : state.proofs)
+                for (const auto& check : state.proofs.checks())
                     if (check.value("status", "") == "contradicted") exclusionChecks.push_back(check);
             // A plausible unresolved injury clause prevents a global negative
             // conclusion even when a different batch supplied exclusions.
@@ -3055,7 +3090,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics["exclusionValidation"] = std::move(exclusionValidation);
             Json proofCounts = {{"satisfied", 0}, {"contradicted", 0}};
             for (const auto& [id, state] : candidateStates)
-                for (const auto& proof : state.proofs) {
+                for (const auto& proof : state.proofs.checks()) {
                     const auto status = proof.value("status", std::string{});
                     if (proofCounts.contains(status)) proofCounts[status] = proofCounts.at(status).get<int>() + 1;
                 }
