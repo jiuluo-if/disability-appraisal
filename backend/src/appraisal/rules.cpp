@@ -3314,7 +3314,7 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
     std::set<std::string> alternativeSources;
     std::function<void(const Json&)> collect = [&](const Json& node) {
         if (node.contains("children")) {
-            if (node.value("op", std::string{}) == "any") {
+            if (node.value("op", std::string{}) == "any" || node.value("op", std::string{}) == "all") {
                 bool pending = false;
                 for (const auto& child : node.at("children"))
                     if (!child.contains("children") && child.contains("conditionId") &&
@@ -3500,14 +3500,14 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     if (!found || found->at("conditionLogic").at("annotation") != "explicit" || !checks.is_array())
         return reject("invalid_clause_or_checks");
     std::vector<const Json*> leaves;
-    std::vector<const Json*> alternativeGroups;
+    std::vector<const Json*> parentGroups;
     std::function<void(const Json&, const Json*)> collectLeaves = [&](const Json& node, const Json* group) {
         const auto op = node.at("op").get<std::string>();
         if ((op == "all" || op == "any") && node.contains("children"))
-            for (const auto& child : node.at("children")) collectLeaves(child, op == "any" ? &node : nullptr);
+            for (const auto& child : node.at("children")) collectLeaves(child, &node);
         else {
             leaves.push_back(&node);
-            alternativeGroups.push_back(group);
+            parentGroups.push_back(group);
         }
     };
     collectLeaves(found->at("conditionLogic").at("logic"), nullptr);
@@ -3746,8 +3746,10 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                             if (target) { target.reset(); break; }
                             target = i;
                         }
-                    if (target && *target != index && alternativeGroups[index] &&
-                        alternativeGroups[index] == alternativeGroups[*target]) {
+                    // Only siblings in the same logical scope can exchange
+                    // a uniquely matched, fully qualified source quotation.
+                    if (target && *target != index && parentGroups[index] &&
+                        parentGroups[index] == parentGroups[*target]) {
                         decision.diagnostics["conditionRebindings"].push_back({{"from", key},
                             {"to", id + ":" + std::to_string(*target)}, {"reason", "unique_exact_quote_match"}});
                         index = *target;

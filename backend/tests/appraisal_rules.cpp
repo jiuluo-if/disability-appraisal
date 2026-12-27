@@ -3151,6 +3151,17 @@ int main(int argc, char** argv) {
             std::cerr << "Complete condition text must remain a unique match when aliases exist\n";
             ++failures;
         }
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.1.2.c")
+                clause["conditionLogic"]["logic"]["op"] = "all";
+        Evidence conjunctive;
+        const auto required = confirmModelClause(standard, material, conjunctive, "5.1.2.c", checks, true);
+        const auto repaired = required.diagnostics.value("conditionRebindings", Json::array());
+        if (required.status == "preliminary" || repaired.size() != 1 ||
+            repaired.front().value("to", "") != "5.1.2.c:0") {
+            std::cerr << "A unique sibling correction must preserve other required conditions\n";
+            ++failures;
+        }
     }
     {
         auto standard = catalog("injury");
