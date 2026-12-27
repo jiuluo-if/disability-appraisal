@@ -4129,7 +4129,8 @@ int main(int argc, char** argv) {
     {
         const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
-                 {"本次外伤导致脑脓肿", true}, {"并非外伤导致脑脓肿", false}}) {
+                 {"本次外伤导致脑脓肿", true}, {"并非外伤导致脑脓肿", false},
+                 {"本次外伤导致脑出血", false}}) {
             std::vector<Source> sources{{"description", normalize(quote)}};
             Material material(sources, "");
             Evidence evidence;

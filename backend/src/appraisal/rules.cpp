@@ -2139,8 +2139,18 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
         // relationship of the quoted finding to the injury.
         if (!localCausalSupport(quote, clinicalContext, requiresInjuryLink(node)))
             return false;
-        if (relation == "causal")
-            return true;
+        if (relation == "causal") {
+            auto finding = normalize(text);
+            for (const std::string qualifier : {"外伤性", "创伤性"})
+                if (finding.rfind(qualifier, 0) == 0 &&
+                    traumaCausationSupported(quote, clinicalContext, text))
+                    finding.erase(0, qualifier.size());
+            if (!finding.empty() && contains(quote, finding)) return true;
+            if (node.contains("factMatch"))
+                for (const char* key : {"values", "valueIncludes", "evidenceAliases"})
+                    if (anyPhrase(node.at("factMatch"), key, quote)) return true;
+            return false;
+        }
     }
     if (relation == "synonym" || relation == "subtype")
         return true; // Medical equivalence is the model's explicit judgment.
