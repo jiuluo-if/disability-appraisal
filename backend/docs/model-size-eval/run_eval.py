@@ -275,6 +275,7 @@ def replay_snapshot(cases, args):
     retrieval = Counter()
     proof_states, execution_states = Counter(), Counter()
     comparison_states = Counter()
+    semantic_relations = Counter()
     case_details = []
     with args.replay_snapshot.open(encoding="utf-8") as source:
         for line in source:
@@ -402,8 +403,13 @@ def replay_snapshot(cases, args):
                 retrieval["unreachable"] += not bool(targets & (initial | deferred))
                 retrieval["initialCandidates"] += len(initial)
                 retrieval["deferredCandidates"] += len(deferred)
-            for proposal in result["replay"]:
+            for index, proposal in enumerate(result["replay"]):
+                checks = proposals[index]["checks"]
                 for item in proposal["validation"].get("conditionValidation", []):
+                    if item.get("reason") == "semantic_supported":
+                        relations = {check.get("relation", "unknown") for check in checks
+                                     if check.get("conditionId") == item.get("conditionId")}
+                        semantic_relations["+".join(sorted(relations)) if relations else "no_check"] += 1
                     if item.get("proofState"):
                         proof_states[item["proofState"]] += 1
                     if item.get("executionState"):
@@ -483,6 +489,7 @@ def replay_snapshot(cases, args):
     summary = {"mode": "offline-proposal-recheck", "counts": totals, "retrieval": retrieval, "reasons": reasons,
                "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}
     summary["historicalGlobalComparison"] = comparison_states
+    summary["supportedSemanticRelations"] = semantic_relations
     summary["proofStates"] = proof_states
     summary["executionStates"] = execution_states
     if args.replay_case_details:
