@@ -2587,7 +2587,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // The global comparison already considered these proofs.
                 // Repeating the same model call cannot independently
                 // resolve a conflict with a verified higher proposal.
-                if (found == proposals.end()) {
+                if (found == proposals.end() && uniqueProposals.size() == 1 &&
+                    !pendingMayChangeGrade && !additionalNeedsComparison) {
+                    // A null selection supplies no counterevidence to the sole
+                    // verified proof. Keep it unless a relevant candidate or
+                    // a separately verified conflict remains outstanding.
+                    chosen = 0;
+                    comparison["programSelectedClauseId"] = proposals.front().decision.refs.front().at("id");
+                    comparison["validationReason"] = "retained_verified_proof";
+                    comparisonValid = true;
+                } else if (found == proposals.end()) {
                     bestDecision = baseDecision;
                     bestDecision.status = "needs_review";
                     appendUnique(bestDecision.warnings, "多个已核验条例的整体适用关系需要复核。");

@@ -21,7 +21,7 @@ class GlobalAssessmentTest(unittest.TestCase):
     def run_case(self, nonunion, padding=False, ribs=False, global_conflict=False, unresolved_recheck=False,
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
-                 joint_comparison=False, direct_batch=False, single_scope=False, global_split=False, compact_proof=False,
+                 joint_comparison=False, direct_batch=False, silent_global=False, single_scope=False, global_split=False, compact_proof=False,
                  unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False, allow_unverified=False, negative_split=False):
         steps = []
         comparison_tokenizations = []
@@ -254,12 +254,13 @@ class GlobalAssessmentTest(unittest.TestCase):
                                     "passageId": passage["passageId"], "factIds": [], "relation": "direct", "rationale": "明确粉碎性骨折"}]
                     elif direct_batch and "choices" in context:
                         steps.append("global")
-                        output = {"clauseId": "5.2.5.d", "reason": "核对已成立条例"}
+                        output = {"clauseId": None if silent_global else "5.2.5.d", "reason": "核对已成立条例"}
                         if "status" in properties:
                             output.update(status="grade", checks=[], additionalSelections=[])
                     elif direct_batch and "5.2.5.d" in clauses:
                         steps.append("direct_batch")
-                        output.update(status="grade", clauseId="5.2.5.d", checks=[])
+                        output.update(status="insufficient" if silent_global else "grade",
+                                      clauseId=None if silent_global else "5.2.5.d", checks=[])
                     elif joint_comparison and "choices" in context:
                         choice = next(c for c in context["choices"] if c["clauseId"] == "5.7.6.4")
                         evidence_by_id = {e["id"]: e for e in context["evidence"]}
@@ -631,7 +632,10 @@ class GlobalAssessmentTest(unittest.TestCase):
             if direct_batch:
                 self.assertIn("clean_input", steps)
                 self.assertIn("direct_batch", steps, (result["status"], steps))
-                self.assertNotIn("global", steps, (result["status"], steps))
+                if silent_global:
+                    self.assertIn("global", steps, (result["status"], steps))
+                else:
+                    self.assertNotIn("global", steps, (result["status"], steps))
                 return result
             if unanswered_higher:
                 self.assertIn("unanswered_review", steps, (result["status"], steps[-20:]))
@@ -747,6 +751,12 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(sum(result["executionMetrics"]["calls"]), 2)
         proposals = result["retrievalDiagnostics"]["validatedProposals"]
         self.assertEqual(sum(ref["id"] == "5.2.5.d" for p in proposals for ref in p["references"]), 1)
+
+    def test_null_global_selection_retains_sole_verified_proof(self):
+        result = self.run_case(False, direct_batch=True, silent_global=True)
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["retrievalDiagnostics"]["globalComparison"].get("validationReason"),
+                         "retained_verified_proof")
 
     def test_image_only_skips_unverifiable_grading(self):
         self.run_case(False, image_only=True)

@@ -969,6 +969,17 @@ int main(int argc, char** argv) {
         }
         auto ids = request.at("clauses").get<Strings>();
         auto checks = checkClauses(standard, ids, material, evidence);
+        // Diagnostic reference clauses are supplied by the caller only.
+        // Validate each against an independent copy of the same evidence.
+        Json objectiveProofAudit = Json::object();
+        if (request.value("objectiveProofAudit", false))
+            for (const auto& id : ids) {
+                auto trial = evidence;
+                const auto proof = confirmModelClause(standard, material, trial, id, Json::array(), true);
+                objectiveProofAudit[id] = {{"status", proof.status},
+                    {"validation", proof.diagnostics.value("conditionValidation", Json::array())},
+                    {"references", proof.refs}};
+            }
         Strings candidates;
         auto options = modelCandidates(standard, material, evidence, request.at("description").get<std::string>(), candidates);
         auto candidateChecks = checkClauses(standard, candidates, material, evidence);
@@ -982,7 +993,8 @@ int main(int argc, char** argv) {
         for (const auto& fact : evidence.facts)
             facts.push_back(fact.json());
         std::cout << Json{{"legacyRemappedChecks", legacyRemapped}, {"legacyUnmappedChecks", legacyUnmapped},
-                          {"checks", checks}, {"facts", facts}, {"replay", replay}, {"exclusionReplay", exclusionReplay},
+                          {"checks", checks}, {"objectiveProofAudit", objectiveProofAudit}, {"facts", facts},
+                          {"replay", replay}, {"exclusionReplay", exclusionReplay},
                           {"candidateCount", candidates.size()},
                           {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks},
                           {"evidenceCandidateIds", evidenceIds}, {"evidenceCandidateBytes", evidenceOptions.dump().size()},
