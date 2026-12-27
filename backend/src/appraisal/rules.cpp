@@ -3514,9 +3514,21 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
             if (check.value("conditionId", std::string{}) != sourceId + ":" + std::to_string(i) ||
                 from[i]->at("op") != "condition") continue;
             for (size_t j = 0; j < to.size(); ++j) {
-                // Equal complete nodes preserve predicates and qualifiers.
-                // The target clause will validate the witness again.
-                if (*from[i] != *to[j]) continue;
+                // Source fragments may differ while the complete condition
+                // and all its predicates are identical. Both fragments must
+                // be contained in that complete condition.
+                if (*from[i] != *to[j]) {
+                    auto left = *from[i], right = *to[j];
+                    const auto text = left.value("conditionText", std::string{});
+                    const auto a = left.value("sourceText", std::string{});
+                    const auto b = right.value("sourceText", std::string{});
+                    if (text.empty() || text != right.value("conditionText", std::string{}) ||
+                        a.empty() || b.empty() || !contains(text, a) || !contains(text, b)) continue;
+                    left.erase("sourceText");
+                    right.erase("sourceText");
+                    if (left != right || requiresInjuryLink(*from[i]) != requiresInjuryLink(*to[j])) continue;
+                }
+                // The target clause validates the source witness again.
                 Json rebound = check;
                 rebound["conditionId"] = targetId + ":" + std::to_string(j);
                 rebound["factIds"] = Json::array();
