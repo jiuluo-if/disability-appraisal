@@ -349,6 +349,23 @@ def replay_snapshot(cases, args):
             # Only source text and recorded evidence enter the rule engine.
             request = {"description": case["description"], "clauses": [], "proposals": proposals,
                        "snapshotFacts": snapshot.get("facts") or [], "conflicts": snapshot.get("conflicts") or []}
+            exclusion_checks = []
+            def collect_exclusions(value):
+                if isinstance(value, dict):
+                    if (isinstance(value.get("conditionId"), str) and
+                            value.get("relation") == "contradiction" and value.get("quote") and value.get("passageId")):
+                        check = dict(value, status="contradicted", factIds=[])
+                        if check not in exclusion_checks:
+                            exclusion_checks.append(check)
+                    for child in value.values():
+                        collect_exclusions(child)
+                elif isinstance(value, list):
+                    for child in value:
+                        collect_exclusions(child)
+            for stage in ("inputBatches", "globalComparison", "targetedReviewResults", "exclusionComparison"):
+                collect_exclusions(diag.get(stage))
+            if exclusion_checks:
+                request["exclusionChecks"] = exclusion_checks
             process = subprocess.run([str(args.replay_executable.resolve()), "--inspect", case["assessmentType"]],
                                      input=json.dumps(request, ensure_ascii=False), capture_output=True,
                                      encoding="utf-8", timeout=args.timeout, check=False)
@@ -357,6 +374,9 @@ def replay_snapshot(cases, args):
             result = json.loads(process.stdout)
             seen_cases.add(case["caseId"])
             totals["runs"] += 1
+            exclusion = result.get("exclusionReplay")
+            if isinstance(exclusion, dict):
+                totals["exclusionAccepted" if exclusion.get("accepted") else "exclusionUnconfirmed"] += 1
             # Labels are used only here, after the rule process has returned.
             # Deferred clauses are reachable in principle, not necessarily sent.
             targets = set((case.get("referenceClauses") or {}).get("allowed") or [])
@@ -384,6 +404,7 @@ def replay_snapshot(cases, args):
             if args.replay_case_details:
                 case_details.append({
                     "caseId": case["caseId"], "historicalFailureStage": row.get("failureStage"),
+                    "exclusionReplay": exclusion,
                     "proposals": [
                         {"clauseId": proposals[i]["clauseId"], "status": proposal["status"],
                          "unresolvedCause": proposal.get("unresolvedCause"),
