@@ -284,6 +284,26 @@ def failure_stage(allowed, expected_grade, actual_grade, actual_status, diagnost
     return "model_not_proposed"
 
 
+def grade_order(assessment_type):
+    return (["重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"] if assessment_type == "injury" else
+            ["一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残", "六级伤残", "七级伤残", "八级伤残", "九级伤残", "十级伤残"])
+
+
+def recheck_recorded_selection(assessment_type, comparison, replays):
+    """Compare a recorded selection with current proofs without making a new medical choice."""
+    if not isinstance(comparison, dict) or not comparison.get("clauseId"):
+        return None
+    selected = comparison["clauseId"]
+    order = grade_order(assessment_type)
+    grades = {p["clauseId"]: p["grade"] for p in replays
+              if p.get("status") == "preliminary" and p.get("grade") in order}
+    if selected not in grades:
+        return {"state": "selected_not_revalidated", "selectedClause": selected, "higherClauses": []}
+    higher = sorted(cid for cid, grade in grades.items() if order.index(grade) < order.index(grades[selected]))
+    return {"state": "higher_proof_requires_scope_review" if higher else "selected_revalidated",
+            "selectedClause": selected, "higherClauses": higher}
+
+
 def replay_snapshot(cases, args):
     """Recheck stored proposals locally without calling an inference service."""
     by_id = {case["caseId"]: case for case in cases}
@@ -291,6 +311,7 @@ def replay_snapshot(cases, args):
     retrieval = Counter()
     proof_states, execution_states = Counter(), Counter()
     comparison_states = Counter()
+    revalidated_comparisons = Counter()
     semantic_relations = Counter()
     case_details = []
     with args.replay_snapshot.open(encoding="utf-8") as source:
@@ -400,6 +421,9 @@ def replay_snapshot(cases, args):
             if process.returncode:
                 raise RuntimeError("离线规则回放失败，请检查可执行文件及数据格式")
             result = json.loads(process.stdout)
+            selection_audit = recheck_recorded_selection(case["assessmentType"], comparison, result["replay"])
+            if selection_audit:
+                revalidated_comparisons[selection_audit["state"]] += 1
             seen_cases.add(case["caseId"])
             totals["runs"] += 1
             exclusion = result.get("exclusionReplay")
@@ -434,9 +458,7 @@ def replay_snapshot(cases, args):
             # the rank guard's inputs, without inferring medical applicability.
             historical_blockers = []
             if isinstance(comparison, dict) and comparison.get("validationReason") == "higher_validated_grade":
-                order = (["重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"]
-                         if case["assessmentType"] == "injury" else
-                         [f"一级", "二级", "三级", "四级", "五级", "六级", "七级", "八级", "九级", "十级"])
+                order = grade_order(case["assessmentType"])
                 grades = {ref["id"]: proposal.get("grade") for proposal in diag.get("validatedProposals", [])
                           for ref in proposal.get("references", []) if "id" in ref}
                 selected_grade = grades.get(comparison.get("clauseId"))
@@ -458,6 +480,7 @@ def replay_snapshot(cases, args):
             if args.replay_case_details:
                 case_details.append({
                     "caseId": case["caseId"], "historicalFailureStage": row.get("failureStage"),
+                    "revalidatedSelection": selection_audit,
                     "exclusionReplay": exclusion,
                     "historicalComparison": {
                         "selectedClause": comparison.get("clauseId"),
@@ -505,6 +528,7 @@ def replay_snapshot(cases, args):
     summary = {"mode": "offline-proposal-recheck", "counts": totals, "retrieval": retrieval, "reasons": reasons,
                "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}
     summary["historicalGlobalComparison"] = comparison_states
+    summary["revalidatedGlobalSelections"] = revalidated_comparisons
     summary["supportedSemanticRelations"] = semantic_relations
     summary["proofStates"] = proof_states
     summary["executionStates"] = execution_states
