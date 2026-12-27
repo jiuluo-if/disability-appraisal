@@ -366,10 +366,15 @@ class GlobalAssessmentTest(unittest.TestCase):
                             steps.append("reconsidered")
                             output = {"clauseId": None if unresolved_recheck else "5.9.2.l", "reason": "核实不愈合条件"}
                         elif global_conflict:
-                            lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
-                            output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
+                            if unresolved_recheck:
+                                output = {"clauseId": None, "reason": "适用关系不明"}
+                            elif independent_extra:
+                                output = {"clauseId": "5.9.2.l", "reason": "比较独立损伤"}
+                            else:
+                                lower = next(c for c in context["choices"] if c["grade"] == "轻微伤")
+                                output = {"clauseId": lower["clauseId"], "reason": "模拟冲突选择"}
                         else:
-                            output = {"clauseId": "5.9.2.l" if nonselected_proof or cross_checks or duplicate_proof or single_scope or independent_extra else "5.9.3.e", "reason": "比较已核验条例"}
+                            output = {"clauseId": "5.9.2.l" if nonunion == "bare_with_evidence" or nonselected_proof or cross_checks or duplicate_proof or single_scope or independent_extra else "5.9.3.e", "reason": "比较已核验条例"}
                     elif "choices" in context and "clauses" in context:
                         steps.append("global")
                         if context.get("sourcePassagesScoped"):
@@ -696,7 +701,7 @@ class GlobalAssessmentTest(unittest.TestCase):
             if ribs:
                 self.assertIn("rib_minimum", steps)
             if global_conflict:
-                self.assertIn("reconsidered", steps)
+                self.assertNotIn("reconsidered", steps)
             return result
         finally:
             process.terminate()
@@ -810,11 +815,11 @@ class GlobalAssessmentTest(unittest.TestCase):
         batches = result["retrievalDiagnostics"]["inputBatches"]
         self.assertGreater(max(len(batch["clauseIds"]) for batch in batches), 20)
 
-    def test_global_conflict_requires_model_reconsideration(self):
+    def test_global_conflict_does_not_repeat_the_same_comparison(self):
         result = self.run_case(True, global_conflict=True)
-        self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["grade"], "重伤二级")
-        self.assertEqual(result["retrievalDiagnostics"]["globalComparison"]["selectionRecheck"]["clauseId"], "5.9.2.l")
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertNotIn("selectionRecheck", result["retrievalDiagnostics"]["globalComparison"])
 
     def test_unresolved_global_conflict_remains_for_review(self):
         result = self.run_case(True, global_conflict=True, unresolved_recheck=True)
