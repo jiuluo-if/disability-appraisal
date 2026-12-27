@@ -469,29 +469,14 @@ int main(int argc, char** argv) {
                         {"factMatch", {{"field", "clinical_finding"},
                                        {"values", Json::array({"神经系统症状和体征"})}}}}}};
             Material material(std::vector<Source>{{"description", normalize("巴宾斯基征阳性。")}}, "");
-            for (const char* relation : {"direct", "synonym"}) {
+            for (const char* rationale : {"巴宾斯基征阳性属于神经系统体征", "符合条件", "医学对应"}) {
                 Evidence evidence;
                 Json checks = Json::array({{{"conditionId", "5.3.4.b:0"}, {"quote", "巴宾斯基征阳性"},
                     {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
-                    {"relation", relation}, {"status", "satisfied"}, {"rationale", "巴宾斯基征阳性属于神经系统体征"}}});
-                if (confirmModelClause(standard, material, evidence, "5.3.4.b", checks, true).status != "preliminary") {
-                    std::cerr << "Equivalent clinical support must not depend on direct versus synonym wording\n";
+                    {"relation", "direct"}, {"status", "satisfied"}, {"rationale", rationale}}});
+                if (confirmModelClause(standard, material, evidence, "5.3.4.b", checks, true).status == "preliminary") {
+                    std::cerr << "A rationale cannot establish a direct clinical match\n";
                     return 1;
-                }
-                checks[0]["rationale"] = "巴宾斯基征阳性；神经系统症状和体征";
-                Evidence rephrased;
-                if (confirmModelClause(standard, material, rephrased, "5.3.4.b", checks, true).status != "preliminary") {
-                    std::cerr << "An explicit clinical correspondence must not require a relation word\n";
-                    return 1;
-                }
-                for (const char* rationale : {"不能据此提示神经系统体征", "无法确认该患者存在神经系统体征",
-                                               "不符合该患者存在神经系统体征的条件"}) {
-                    checks[0]["rationale"] = rationale;
-                    Evidence denied;
-                    if (confirmModelClause(standard, material, denied, "5.3.4.b", checks, true).status == "preliminary") {
-                        std::cerr << "A negative rationale cannot establish a positive clinical condition\n";
-                        return 1;
-                    }
                 }
             }
             Material unrelated(std::vector<Source>{{"description", normalize("右肋骨骨折。")}}, "");

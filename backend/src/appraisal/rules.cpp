@@ -2172,9 +2172,9 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
     // as "符合" cannot establish an unrelated clinical finding.
     if (matchingGroup(anatomicalGroups()) && matchingGroup(injuryTypeGroups()))
         return true;
-    const bool explains = (contains(rationale, normalize(quote)) && contains(rationale, normalize(text))) ||
-        hasAny(rationale, {"属于", "符合", "对应", "等同", "表现为", "提示", "相当于"});
-    return explains && semanticSite(text, quote);
+    // A rationale, including a generic equivalence statement, cannot
+    // replace an observable match between the finding and the condition.
+    return false;
 }
 
 // A model can locate an omitted measurement. Only an exact, single reading
