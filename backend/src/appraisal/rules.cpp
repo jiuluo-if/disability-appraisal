@@ -3501,7 +3501,9 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     proofState != std::string("unknown") ? "verified" :
                     reason == "condition_or_injury_binding_unresolved" ? "binding_unresolved" :
                     reason == "quote_conflicted" ? "source_conflict" :
-                    reason == "quote_not_found" || reason == "invalid_citation" ? "citation_error" :
+                    reason == "quote_not_found" || reason == "invalid_citation" ||
+                    reason == "quote_not_in_passage" || reason == "invalid_fact_id" ||
+                    reason == "fact_not_linked_to_passage" || reason == "citation_outside_input" ? "citation_error" :
                     !answered ? "not_answered_or_delivered" : "semantic_unverified";
                 trace.push_back({{"conditionId", id + ":" + std::to_string(at)}, {"reason", reason},
                                  {"proofState", proofState}, {"executionState", execution}});
