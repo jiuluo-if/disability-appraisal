@@ -146,6 +146,7 @@ Json compactClause(const Json& candidate, bool pruneProven = false) {
         result["reviewOnly"] = true;
     if (candidate.contains("retrievalInjuryId"))
         result["retrievalInjuryId"] = candidate.at("retrievalInjuryId");
+    if (candidate.value("sourceExclusionCandidate", false)) result["sourceExclusionCandidate"] = true;
     return result;
 }
 
@@ -422,6 +423,24 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto allCandidates = evidenceDriven ? evidenceCandidates(standard, material, evidence, allAllowed, &stages,
                                                                  &deferredCandidates)
                                            : modelCandidates(standard, material, evidence, sourceText, allAllowed);
+        // Explicit source counterevidence participates in the same candidate
+        // workflow as positive findings. It must be visible before the model
+        // makes its case-level choice.
+        Json sourceCandidates = evidenceDriven && input.type == "injury"
+            ? sourceExclusionCandidates(standard, material, evidence) : Json::array();
+        for (const auto& source : sourceCandidates) {
+            const auto id = source.at("clauseId").get<std::string>();
+            auto mark = [&](Json& candidates) {
+                auto found = std::find_if(candidates.begin(), candidates.end(),
+                    [&](const Json& item) { return item.at("clauseId") == id; });
+                if (found == candidates.end()) return false;
+                (*found)["sourceExclusionCandidate"] = true;
+                return true;
+            };
+            if (mark(allCandidates) || mark(deferredCandidates)) continue;
+            allCandidates.push_back(source);
+            appendUnique(allAllowed, id);
+        }
         std::map<std::string, size_t> tokenCounts;
         auto tokenCount = [&](const std::string& text) {
             const auto key = sha256(text);
@@ -843,6 +862,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return packet;
         };
         bool globalNegativeProposed = false;
+        std::string completeBatchOutcome;
         Strings exclusionQuotes;
         auto rememberExclusions = [&](const Json& checks) {
             std::map<std::string, Json> byClause;
@@ -1303,6 +1323,15 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& f : context["facts"])
                     factIds.insert(f.at("id").get<std::string>());
             }
+            if (evidenceDriven && input.type == "injury" && !reviewBatch &&
+                (answer.value("status", std::string{}) == "insufficient" || answer.value("status", std::string{}) == "not_minor") &&
+                batches.size() == 1 && batches[batchIndex].passages.empty() && deferredCandidates.empty() &&
+                std::all_of(allAllowed.begin(), allAllowed.end(), [&](const std::string& id) {
+                    return std::find(allowed.begin(), allowed.end(), id) != allowed.end();
+                }) && std::all_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                    return !material.inScope(p) || passageIds.count(p.id()) != 0;
+                }))
+                completeBatchOutcome = answer.at("status").get<std::string>();
             auto citationValid = [&](const Json& check) {
                 if (!evidenceDriven || check.at("status") == "unknown")
                     return true;
@@ -2915,12 +2944,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (check.value("status", "") == "contradicted") exclusionChecks.push_back(check);
             // A plausible unresolved injury clause prevents a global negative
             // conclusion even when a different batch supplied exclusions.
-            bool globallyExcluded = !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
+            bool globallyExcluded = globalNegativeProposed && !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
                                     && std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
                                         return entry.second.pending;
                                     });
             // Inspect source examinations even when extraction found no negative fact.
-            const bool reviewExclusion = !haveAccepted && revokedProposals.empty() && input.type == "injury";
+            const bool reviewExclusion = !haveAccepted && revokedProposals.empty() && input.type == "injury" &&
+                !(completeBatchOutcome == "insufficient" && batches.size() == 1);
             if (reviewExclusion) {
                 Json allCandidates = Json::array();
                 std::set<std::string> exclusionCandidateIds;
@@ -2933,7 +2963,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& candidate : deferredCandidates) retainCandidate(candidate);
                 // Exact source exclusions can identify clauses omitted by
                 // ranked retrieval. Include them in the same global scope.
-                auto sourceCandidates = sourceExclusionCandidates(standard, material, evidence);
                 decision.diagnostics["sourceExclusionCandidateIds"] = Json::array();
                 for (auto& candidate : sourceCandidates) {
                     decision.diagnostics["sourceExclusionCandidateIds"].push_back(candidate.at("clauseId"));
@@ -2988,7 +3017,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // medically relevant scope even without a prior negative proposal.
                 // The result still requires independent global proof validation.
                 decision.diagnostics["exclusionScopeClauseIds"] = ids;
-                const bool exclusionFits = !globallyExcluded && !ids.empty() && !passages.empty() &&
+                const bool completeNegativeDecision = completeBatchOutcome == "not_minor" && batches.size() == 1;
+                const bool exclusionFits = !globallyExcluded && !completeNegativeDecision && !ids.empty() && !passages.empty() &&
                     withinBudget(context.dump(), 11500);
                 if (exclusionFits) {
                     try {
@@ -3031,7 +3061,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         globallyExcluded = completeScope &&
                             confirmExclusions(material, scope, checks, &evidence, true, &exclusionValidation, &exclusionQuotes);
                     }
-                } else if (!globallyExcluded && ids.size() > 1 && !passages.empty()) {
+                } else if (!globallyExcluded && !completeNegativeDecision && ids.size() > 1 && !passages.empty()) {
                     // Preserve the complete source and all other clause descriptions
                     // in each packet. Only the detailed proof trees are partitioned.
                     Json combined = exclusionChecks;
@@ -3113,6 +3143,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (!globallyExcluded)
                             exclusionValidation.push_back({{"reason", "exclusion_scope_unconfirmed"}});
                     } else exclusionValidation.push_back({{"reason", "exclusion_packet_unresolved"}});
+                }
+                if (completeNegativeDecision && !globallyExcluded) {
+                    decision.status = "needs_review";
+                    appendUnique(decision.warnings, "模型提出全案否定，现有条件或检查范围证明仍需复核。");
+                    exclusionValidation.push_back({{"reason", "whole_case_negative_unconfirmed"}});
                 }
             }
             if (globallyExcluded) {
