@@ -3073,6 +3073,8 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
     const auto* source = standard.findClause(sourceId);
     const auto* target = standard.findClause(targetId);
     if (!source || !target || !checks.is_array() || sourceId == targetId) return result;
+    if (source->at("conditionLogic").at("annotation") != "explicit" ||
+        target->at("conditionLogic").at("annotation") != "explicit") return result;
     auto leaves = [](const Json& root) {
         std::vector<const Json*> nodes;
         std::function<void(const Json&)> visit = [&](const Json& node) {
