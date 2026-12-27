@@ -1705,8 +1705,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (check.value("conditionId", std::string{}).rfind(id + ":", 0) == 0)
                             scopedChecks.push_back(check);
                     const bool citations = !scopedChecks.empty() && exclusionCitationsValid(scopedChecks);
-                    if (citations) rememberExclusions(scopedChecks);
-                    const bool excluded = citations && confirmExclusions(material, Json::array({candidate}), scopedChecks, &evidence);
+                    const auto restored = citations ? restoreChecks(id, scopedChecks) : scopedChecks;
+                    if (citations) rememberExclusions(restored);
+                    const bool excluded = citations && confirmExclusions(material, Json::array({candidate}), restored, &evidence);
                     reviewValidation.push_back({{"clauseId", id}, {"reason", scopedChecks.empty() ? "no_checks" :
                         !citations ? "citation_outside_input" : excluded ? "excluded" : "exclusion_unconfirmed"}});
                     if (excluded) {
@@ -2467,8 +2468,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             };
                             if (passages.empty()) continue;
                             reviewPassages(passages);
-                            if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence)) {
-                                rememberExclusions(checks);
+                            const auto restored = restoreChecks(id, checks);
+                            if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), restored, &evidence)) {
+                                rememberExclusions(restored);
                                 markExcluded(id);
                                 rebuildComparison = true;
                             } else {
@@ -2547,13 +2549,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             const auto checks = locatedChecks(otherId);
                             if (checks.empty()) continue;
                             rememberExclusions(checks);
+                            const auto restored = restoreChecks(otherId, checks);
                             Json validation = Json::array();
-                            const bool excluded = confirmExclusions(material, Json::array({alternative}), checks,
+                            const bool excluded = confirmExclusions(material, Json::array({alternative}), restored,
                                                                     &evidence, false, &validation);
                             comparison["pendingExclusions"].push_back({{"clauseId", otherId}, {"excluded", excluded},
                                                                       {"validation", validation}});
                             if (excluded) {
-                                rememberExclusions(checks);
                                 markExcluded(otherId);
                             }
                             else {
