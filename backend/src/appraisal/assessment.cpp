@@ -706,6 +706,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             size_t reviewOrigin = 0;
         };
         std::map<std::string, CandidateState> candidateStates;
+        Evidence proofEvidence = evidence;
+        auto retainFact = [&](const Evidence& source, const std::string& id, const auto& self) -> void {
+            if (std::any_of(proofEvidence.facts.begin(), proofEvidence.facts.end(),
+                            [&](const Fact& fact) { return fact.id == id; })) return;
+            const auto found = std::find_if(source.facts.begin(), source.facts.end(),
+                                           [&](const Fact& fact) { return fact.id == id; });
+            if (found == source.facts.end()) return;
+            const auto fact = *found;
+            proofEvidence.facts.push_back(fact);
+            for (const auto& parent : fact.parents) self(source, parent, self);
+        };
+        auto restoreWitnesses = [&](Evidence& trial) {
+            std::set<std::string> ids;
+            for (const auto& fact : trial.facts) ids.insert(fact.id);
+            for (const auto& fact : proofEvidence.facts)
+                if (ids.insert(fact.id).second) trial.facts.push_back(fact);
+        };
         auto sameProof = [](const Json& a, const Json& b) {
             for (const char* key : {"conditionId", "status", "relation", "quote", "passageId"})
                 if (a.value(key, std::string{}) != b.value(key, std::string{})) return false;
@@ -736,9 +753,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         // Store only individual witnesses emitted by the validator. Recheck
         // them against the target condition when restoring or reusing them.
-        auto rememberChecks = [&](const std::string& id, const Decision& result) {
-            for (const auto& proof : result.diagnostics.value("validatedConditionProofs", Json::array()))
+        auto rememberChecks = [&](const std::string& id, const Decision& result, const Evidence& trial) {
+            for (const auto& proof : result.diagnostics.value("validatedConditionProofs", Json::array())) {
+                for (const auto& fact : proof.at("facts")) retainFact(trial, fact.at("factId").get<std::string>(), retainFact);
                 saveProof(id, proof);
+            }
         };
         auto restoreChecks = [&](const std::string& id, Json checks) {
             const auto saved = candidateStates.find(id);
@@ -773,9 +792,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return checks;
         };
         auto verifyChecks = [&](const std::string& id, const Json& checks, Evidence& trial) {
+            restoreWitnesses(trial);
             auto restored = restoreChecks(id, checks);
             auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-            rememberChecks(id, verified);
+            rememberChecks(id, verified, trial);
             return verified;
         };
         auto hasPotential = [&](const std::string& id) {
@@ -1628,9 +1648,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             primaryAlreadyStored = true;
                         }
                     }
+                    restoreWitnesses(trialEvidence);
                     if (!primaryAlreadyStored)
                         confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), restored, evidenceDriven);
-                    rememberChecks(selected.get<std::string>(), confirmed);
+                    rememberChecks(selected.get<std::string>(), confirmed, trialEvidence);
                 }
                 if (evidenceDriven) {
                     conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
@@ -1708,7 +1729,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     const bool citations = !scopedChecks.empty() && exclusionCitationsValid(scopedChecks);
                     const auto restored = citations ? restoreChecks(id, scopedChecks) : scopedChecks;
                     if (citations) rememberExclusions(restored);
-                    const bool excluded = citations && confirmExclusions(material, Json::array({candidate}), restored, &evidence);
+                    const bool excluded = citations && confirmExclusions(material, Json::array({candidate}), restored, &proofEvidence);
                     reviewValidation.push_back({{"clauseId", id}, {"reason", scopedChecks.empty() ? "no_checks" :
                         !citations ? "citation_outside_input" : excluded ? "excluded" : "exclusion_unconfirmed"}});
                     if (excluded) {
@@ -1773,8 +1794,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     (selected.is_null() || (selected.is_string() &&
                      std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end())) &&
                     !scopedExclusions.empty();
-                const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks, &evidence);
-                if (excluded) rememberExclusions(scopedChecks);
+                if (exclusionProposed) rememberExclusions(scopedChecks);
+                const bool excluded = exclusionProposed && confirmExclusions(material, scopedExclusions, scopedChecks, &proofEvidence);
                 if (excluded && selected.is_null() && !reviewBatch && batches.size() == 1 &&
                     deferredCandidates.empty() && batches[batchIndex].passages.empty() &&
                     std::all_of(allAllowed.begin(), allAllowed.end(), [&](const std::string& id) {
@@ -2470,8 +2491,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (passages.empty()) continue;
                             reviewPassages(passages);
                             const auto restored = restoreChecks(id, checks);
-                            if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), restored, &evidence)) {
-                                rememberExclusions(restored);
+                            if (!proposedGrade) rememberExclusions(restored);
+                            if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), restored, &proofEvidence)) {
                                 markExcluded(id);
                                 rebuildComparison = true;
                             } else {
@@ -2553,7 +2574,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             const auto restored = restoreChecks(otherId, checks);
                             Json validation = Json::array();
                             const bool excluded = confirmExclusions(material, Json::array({alternative}), restored,
-                                                                    &evidence, false, &validation);
+                                                                    &proofEvidence, false, &validation);
                             comparison["pendingExclusions"].push_back({{"clauseId", otherId}, {"excluded", excluded},
                                                                       {"validation", validation}});
                             if (excluded) {
@@ -3003,7 +3024,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     decision.diagnostics["sourceExclusionCandidateIds"].push_back(candidate.at("clauseId"));
                 // Rebuild the scope globally, including partially supported
                 // alternatives from batches that did not propose exclusion.
-                auto globalScope = exclusionScope(allCandidates, exclusionChecks, &evidence, &material);
+                auto globalScope = exclusionScope(allCandidates, exclusionChecks, &proofEvidence, &material);
                 if (globalScope.empty())
                     globallyExcluded = false;
                 Strings ids, grades;
@@ -3017,7 +3038,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // The same coverage proof serves both the initial decision and
                 // a possible final review packet.
                 const bool completeProof = !globalScope.empty() &&
-                    confirmExclusions(material, globalScope, exclusionChecks, &evidence, true,
+                    confirmExclusions(material, globalScope, exclusionChecks, &proofEvidence, true,
                                       globallyExcluded ? &exclusionValidation : nullptr, &coverageQuotes);
                 globallyExcluded = globallyExcluded && completeProof;
                 if (globallyExcluded) exclusionQuotes = coverageQuotes;
@@ -3072,13 +3093,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 if (std::none_of(checks.begin(), checks.end(), [&](const Json& prior) { return sameProof(prior, check); }))
                                     checks.push_back(check);
                             }
-                            const auto scope = exclusionScope(allCandidates, checks, &evidence, &material);
+                            const auto scope = exclusionScope(allCandidates, checks, &proofEvidence, &material);
                             const std::set<std::string> permitted(ids.begin(), ids.end());
                             valid &= !scope.empty() && scope.size() == globalScope.size() &&
                                 std::all_of(scope.begin(), scope.end(), [&](const Json& c) {
                                     return permitted.count(c.at("clauseId").get<std::string>()) != 0;
                                 });
-                            globallyExcluded = valid && confirmExclusions(material, scope, checks, &evidence, true,
+                            globallyExcluded = valid && confirmExclusions(material, scope, checks, &proofEvidence, true,
                                                                           &exclusionValidation, &exclusionQuotes);
                         } else if (exclusionComparison.is_object() && exclusionComparison.value("status", std::string{}) == "grade" &&
                                    exclusionComparison.at("clauseId").is_string()) {
@@ -3174,6 +3195,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics["independentConclusions"] = std::move(separateConclusions);
             decision.diagnostics["extractionCoverage"] = extractionCoverage;
             decision.diagnostics["workflow"] = "EVIDENCE";
+            // Final references must remain resolvable after trial evidence is released.
+            restoreWitnesses(evidence);
         }
     }
     // Publish a grade only with a supporting reference for that same grade.

@@ -620,6 +620,12 @@ class GlobalAssessmentTest(unittest.TestCase):
             except urllib.error.HTTPError as error:
                 self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps[-20:]}")
             diagnostics = result.get("retrievalDiagnostics") or {}
+            fact_ids = {fact["id"] for fact in result.get("facts", [])}
+            for ref in result.get("references", []):
+                for path in [ref.get("conditions", []), *ref.get("proofAlternatives", [])]:
+                    for condition in path:
+                        self.assertLessEqual(set(condition.get("factIds", [])), fact_ids,
+                                             "最终证明引用的事实必须保留在输出中")
             self.assertLessEqual(set(diagnostics.get("modelInputClauseIds") or []),
                                  set(diagnostics.get("candidateClauseIds") or []),
                                  "送达模型的条例必须出现在检索阶段记录中")
