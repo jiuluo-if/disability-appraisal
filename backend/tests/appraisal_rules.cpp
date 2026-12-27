@@ -4730,5 +4730,24 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    {
+        Material material(std::vector<Source>{{"description", normalize("右股骨未见骨折。")}}, "");
+        const Json leaf = {{"op", "condition"}, {"conditionId", "test:0"}, {"text", "右股骨骨折"},
+                           {"state", "unknown"}, {"locked", true}, {"factIds", Json::array()}};
+        const Json candidate = {{"clauseId", "test"}, {"text", "右股骨骨折"}, {"logic", leaf}};
+        const Json check = {{"conditionId", "test:0"}, {"status", "contradicted"},
+                            {"relation", "contradiction"}, {"quote", "右股骨未见骨折"},
+                            {"passageId", material.passages.front().id()}, {"rationale", "原文明确排除右股骨骨折"}};
+        if (!confirmExclusions(material, Json::array({candidate}), Json::array({check}), nullptr)) {
+            std::cerr << "An explicit source contradiction must be checked when a locked condition is unknown\n";
+            return 1;
+        }
+        auto satisfied = candidate;
+        satisfied["logic"]["state"] = "satisfied";
+        if (confirmExclusions(material, Json::array({satisfied}), Json::array({check}), nullptr)) {
+            std::cerr << "A verified positive condition must not be silently excluded\n";
+            return 1;
+        }
+    }
     return failures ? 1 : 0;
 }

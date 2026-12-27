@@ -3156,7 +3156,11 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                                     check.value("relation", "") != "contradiction")) ||
                 check.value("rationale", std::string{}).empty())
                 return failLeaf(node, "contradiction_not_confirmed");
-            if (node.value("locked", false) && node.value("state", "") != "contradicted")
+            // An unknown numeric predicate can still be excluded by an
+            // explicit source-backed absence of its prerequisite finding.
+            // A verified positive or conflicting predicate remains protected.
+            const auto state = node.value("state", std::string{});
+            if (node.value("locked", false) && state != "contradicted" && state != "unknown")
                 return failLeaf(node, "objective_condition_not_contradicted");
             const auto passage = check.value("passageId", std::string{});
             const bool grounded = !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
