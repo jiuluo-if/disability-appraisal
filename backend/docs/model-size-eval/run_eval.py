@@ -274,6 +274,7 @@ def replay_snapshot(cases, args):
     totals, reasons, combined_reasons, semantic_inputs, seen_cases = Counter(), Counter(), Counter(), Counter(), set()
     retrieval = Counter()
     proof_states, execution_states = Counter(), Counter()
+    comparison_states = Counter()
     case_details = []
     with args.replay_snapshot.open(encoding="utf-8") as source:
         for line in source:
@@ -290,6 +291,15 @@ def replay_snapshot(cases, args):
             if args.case_id and case["caseId"] not in args.case_id:
                 continue
             diag = row.get("retrievalDiagnostics") or {}
+            comparison = diag.get("globalComparison") or {}
+            if isinstance(comparison, dict):
+                reason = comparison.get("validationReason")
+                if reason:
+                    comparison_states[reason] += 1
+                elif not comparison.get("clauseId") and comparison:
+                    comparison_states["no_selection"] += 1
+                elif comparison.get("clauseId"):
+                    comparison_states["selected"] += 1
             proposals, seen = [], set()
             by_clause = defaultdict(list)
             def add_checks(checks):
@@ -453,6 +463,7 @@ def replay_snapshot(cases, args):
     totals["cases"] = len(seen_cases)
     summary = {"mode": "offline-proposal-recheck", "counts": totals, "retrieval": retrieval, "reasons": reasons,
                "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}
+    summary["historicalGlobalComparison"] = comparison_states
     summary["proofStates"] = proof_states
     summary["executionStates"] = execution_states
     if args.replay_case_details:
