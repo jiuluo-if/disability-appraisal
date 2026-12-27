@@ -273,6 +273,7 @@ def replay_snapshot(cases, args):
     by_id = {case["caseId"]: case for case in cases}
     totals, reasons, combined_reasons, semantic_inputs, seen_cases = Counter(), Counter(), Counter(), Counter(), set()
     retrieval = Counter()
+    proof_states, execution_states = Counter(), Counter()
     case_details = []
     with args.replay_snapshot.open(encoding="utf-8") as source:
         for line in source:
@@ -391,6 +392,12 @@ def replay_snapshot(cases, args):
                 retrieval["unreachable"] += not bool(targets & (initial | deferred))
                 retrieval["initialCandidates"] += len(initial)
                 retrieval["deferredCandidates"] += len(deferred)
+            for proposal in result["replay"]:
+                for item in proposal["validation"].get("conditionValidation", []):
+                    if item.get("proofState"):
+                        proof_states[item["proofState"]] += 1
+                    if item.get("executionState"):
+                        execution_states[item["executionState"]] += 1
             def condition_details(index, proposal):
                 checks = proposals[index]["checks"]
                 details = []
@@ -446,6 +453,8 @@ def replay_snapshot(cases, args):
     totals["cases"] = len(seen_cases)
     summary = {"mode": "offline-proposal-recheck", "counts": totals, "retrieval": retrieval, "reasons": reasons,
                "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}
+    summary["proofStates"] = proof_states
+    summary["executionStates"] = execution_states
     if args.replay_case_details:
         summary["cases"] = case_details
     print(json.dumps(summary, ensure_ascii=False))
