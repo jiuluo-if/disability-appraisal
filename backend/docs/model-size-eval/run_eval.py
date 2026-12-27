@@ -289,13 +289,22 @@ def grade_order(assessment_type):
             ["一级伤残", "二级伤残", "三级伤残", "四级伤残", "五级伤残", "六级伤残", "七级伤残", "八级伤残", "九级伤残", "十级伤残"])
 
 
-def recheck_recorded_selection(assessment_type, comparison, replays):
+def recheck_recorded_selection(assessment_type, comparison, replays, individual_count=None):
     """Compare a recorded selection with current proofs without making a new medical choice."""
     if not isinstance(comparison, dict) or not comparison.get("clauseId"):
         return None
     selected = comparison["clauseId"]
     order = grade_order(assessment_type)
-    grades = {p["clauseId"]: p["grade"] for p in replays
+    # A combined replay can expose conflicting witnesses hidden by individual
+    # checks. Its result supersedes individual results for the same clause.
+    effective = {}
+    for index, proposal in enumerate(replays):
+        cid = proposal["clauseId"]
+        if individual_count is not None and index >= individual_count:
+            effective[cid] = proposal
+        elif cid not in effective or proposal.get("status") == "preliminary":
+            effective[cid] = proposal
+    grades = {cid: p["grade"] for cid, p in effective.items()
               if p.get("status") == "preliminary" and p.get("grade") in order}
     if selected not in grades:
         return {"state": "selected_not_revalidated", "selectedClause": selected, "higherClauses": []}
@@ -421,7 +430,7 @@ def replay_snapshot(cases, args):
             if process.returncode:
                 raise RuntimeError("离线规则回放失败，请检查可执行文件及数据格式")
             result = json.loads(process.stdout)
-            selection_audit = recheck_recorded_selection(case["assessmentType"], comparison, result["replay"])
+            selection_audit = recheck_recorded_selection(case["assessmentType"], comparison, result["replay"], individual_count)
             if selection_audit:
                 revalidated_comparisons[selection_audit["state"]] += 1
             seen_cases.add(case["caseId"])
