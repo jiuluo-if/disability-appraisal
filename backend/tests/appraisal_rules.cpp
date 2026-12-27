@@ -913,8 +913,8 @@ int main(int argc, char** argv) {
             }
             checks[0]["siteMappingVerified"] = true;
             const auto result = confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true);
-            if ((result.status == "preliminary") != expected) {
-                std::cerr << "Site mapping must retain the quoted finding and reject explicit other sites\n";
+            if (result.status == "preliminary") {
+                std::cerr << "Repeated model mappings cannot establish an anatomical proof\n";
                 ++failures;
             }
         }

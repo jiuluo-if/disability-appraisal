@@ -795,22 +795,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             if (!state.proofs.empty()) packet["verifiedProofs"] = state.proofs;
             return packet;
         };
-        auto confirmSiteMappings = [&](const std::string& id, Json checks) {
-            const auto* request = reviewRequest(id);
-            if (!request) return checks;
-            for (auto& check : checks) {
-                if (!check.contains("siteMapping")) continue;
-                for (const auto& prior : request->at("priorChecks"))
-                    if (prior.value("conditionId", std::string{}) == check.value("conditionId", std::string{}) &&
-                        prior.value("passageId", std::string{}) == check.value("passageId", std::string{}) &&
-                        prior.value("quote", std::string{}) == check.value("quote", std::string{}) &&
-                        prior.contains("siteMapping") && prior.at("siteMapping") == check.at("siteMapping")) {
-                        check["siteMappingVerified"] = true;
-                        break;
-                    }
-            }
-            return checks;
-        };
         bool globalNegativeProposed = false;
         Strings exclusionQuotes;
         auto rememberExclusions = [&](const Json& checks) {
@@ -1373,7 +1357,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             };
             auto unresolvedChecks = [&](const std::string& id, const Json& checks) {
                 auto bound = bindCitations(checks);
-                if (reviewBatch) bound = confirmSiteMappings(id, std::move(bound));
                 return evidenceDriven ? selectUnresolvedChecks(candidates, id, bound, material, evidence) : bound;
             };
             // An opaque clause cannot be proved by the local tree. A model's
@@ -2366,7 +2349,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             };
                             if (passages.empty()) continue;
                             reviewPassages(passages);
-                            checks = confirmSiteMappings(id, std::move(checks));
                             if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence)) {
                                 rememberExclusions(checks);
                                 markExcluded(id);
@@ -2464,7 +2446,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 // choice instead of leaving it as an unresolved blocker.
                                 auto trial = evidence;
                                 auto restored = restoreChecks(otherId, selectUnresolvedChecks(
-                                    Json::array({alternative}), otherId, confirmSiteMappings(otherId, checks), material, trial));
+                                    Json::array({alternative}), otherId, checks, material, trial));
                                 auto verified = confirmModelClause(standard, material, trial, otherId, restored, true);
                                 rememberChecks(otherId, restored, verified);
                                 if (verified.status == "preliminary") {
@@ -2482,7 +2464,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (candidate != pending.end()) {
                                 auto trial = evidence;
                                 auto checks = selectUnresolvedChecks(pending, id,
-                                    confirmSiteMappings(id, locatedChecks(id)), material, trial);
+                                    locatedChecks(id), material, trial);
                                 const auto restored = restoreChecks(id, checks);
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
                                 rememberChecks(id, restored, verified);

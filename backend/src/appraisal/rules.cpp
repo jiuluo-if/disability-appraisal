@@ -8,7 +8,7 @@ namespace appraisal {
 namespace {
 bool semanticSite(const std::string& condition, const std::string& quote);
 const std::vector<Strings>& anatomicalGroups();
-std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote);
+std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote, bool retrievalOnly = false);
 bool requiresInjuryLink(const Json& node);
 }
 static bool medicalFact(const Fact& fact) {
@@ -108,10 +108,8 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
             const auto quote = normalize(check.value("quote", std::string{}));
             const auto passage = check.value("passageId", std::string{});
             const auto text = leaf->second->value("text", std::string{});
-            auto tentative = check;
-            tentative["siteMappingVerified"] = true; // Retrieval support only; never a grade proof.
             const auto siteQuote = reason == "site_unconfirmed"
-                ? semanticSiteQuote({{"conditionText", text}}, tentative, quote) : quote;
+                ? semanticSiteQuote({{"conditionText", text}}, check, quote, true) : quote;
             if (reason == "site_unconfirmed" && siteQuote == quote) continue;
             if (quote.empty() || !clauseEvidenceSiteCompatible(candidate.value("text", std::string{}), siteQuote) ||
                 (!text.empty() && !clauseEvidenceSiteCompatible(text, siteQuote))) continue;
@@ -2069,8 +2067,10 @@ bool semanticSite(const std::string& condition, const std::string& quote) {
     return true;
 }
 
-std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote) {
-    if (!check.value("siteMappingVerified", false) || !check.contains("siteMapping") || !check.at("siteMapping").is_object() ||
+std::string semanticSiteQuote(const Json& node, const Json& check, const std::string& quote, bool retrievalOnly) {
+    // A proposed mapping may retain a retrieval candidate. Repeating it
+    // cannot establish an anatomical fact for a grade proof.
+    if (!retrievalOnly || !check.contains("siteMapping") || !check.at("siteMapping").is_object() ||
         !hasAny(check.value("relation", std::string{}), {"synonym", "subtype"})) return quote;
     const auto& mapping = check.at("siteMapping");
     const auto source = normalize(mapping.value("source", std::string{}));

@@ -800,12 +800,10 @@ class GlobalAssessmentTest(unittest.TestCase):
         self.assertEqual(result["grade"], "轻伤一级")
         self.assertIn("truncated", {r["status"] for r in result["retrievalDiagnostics"]["extractionCoverage"]})
 
-    def test_explicit_site_mapping_preserves_original_quote(self):
+    def test_repeated_site_mapping_cannot_prove_grade(self):
         result = self.run_case("site_mapping")
-        self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["grade"], "重伤二级")
-        self.assertTrue(any("右大腿骨骨折不愈合" in c.get("evidence", "")
-                            for ref in result["references"] for c in ref.get("conditions", [])))
+        self.assertEqual(result["status"], "needs_review")
+        self.assertNotEqual(result.get("grade"), "重伤二级")
 
     def test_full_packet_controls_batch_size(self):
         result = self.run_case(False, budget_probe=True)
