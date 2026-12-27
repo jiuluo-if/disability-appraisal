@@ -3090,6 +3090,7 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
     const auto to = leaves(target->at("conditionLogic").at("logic"));
     for (const auto& check : checks) {
         if (!check.is_object() || check.value("status", "") != "satisfied" ||
+            !hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"}) ||
             check.value("quote", std::string{}).empty() || check.value("passageId", std::string{}).empty())
             continue;
         for (size_t i = 0; i < from.size(); ++i) {
