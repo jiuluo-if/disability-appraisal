@@ -2938,8 +2938,12 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                 return p.source != "description" && material.inScope(p) && !p.text.empty();
             }))
             return fail("unverified_image_coverage");
-        if (!evidence || coveredEntities.empty())
-            return fail("no_covered_injury");
+        // A validated negative examination can cover a condition even
+        // when no positive injury entity exists. The checks above have
+        // already verified the source, finding, site and polarity for every
+        // excluded candidate. Uncovered positive injuries still block below.
+        if (!evidence || quotes.empty())
+            return fail("no_verified_exclusion");
         for (const auto& fact : evidence->facts) {
             if (!fact.eligible || eventFact(&fact) || fact.field == "assessment_date" ||
                 (!material.selectedEvent.empty() && !fact.event.empty() &&

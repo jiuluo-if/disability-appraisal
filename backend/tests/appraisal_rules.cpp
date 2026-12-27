@@ -2380,7 +2380,7 @@ int main(int argc, char** argv) {
         }
         Evidence evidence;
         Fact negative{};
-        negative.id = "F1"; negative.certainty = "excluded"; negative.injuryEntity = "I1";
+        negative.id = "F1"; negative.certainty = "excluded"; negative.injuryEntity = "I1"; negative.evidence = "右膝活动正常";
         Evidence covered;
         covered.facts = {negative};
         Material withImage(std::vector<Source>{{"description", normalize("本次右膝活动正常。")},
@@ -3380,6 +3380,25 @@ int main(int argc, char** argv) {
         if (found == evidence.facts.end() || found->evidence != "右膝骨折" || found->injuryEntity != "I1" ||
             std::find(found->parents.begin(), found->parents.end(), "F1") == found->parents.end()) {
             std::cerr << "A specific anatomical and injury span should retain its established parent\n";
+            ++failures;
+        }
+    }
+    {
+        Material material(std::vector<Source>{{"description", normalize("右膝关节未见骨折。")}}, "");
+        Evidence evidence;
+        Json candidates = Json::array({{{"clauseId", "C"}, {"text", "右膝关节骨折"},
+            {"logic", {{"op", "condition"}, {"conditionId", "C:0"}, {"text", "右膝关节骨折"},
+                       {"state", "unknown"}, {"locked", false}, {"factIds", Json::array()}}}}});
+        Json checks = Json::array({{{"conditionId", "C:0"}, {"status", "contradicted"},
+            {"relation", "contradiction"}, {"quote", "未见骨折"}, {"passageId", material.passages.front().id()},
+            {"factIds", Json::array()}, {"rationale", "右膝检查未见骨折"}}});
+        if (!confirmExclusions(material, candidates, checks, &evidence, true)) {
+            std::cerr << "Verified negative examination coverage must not require a positive injury entity\n";
+            ++failures;
+        }
+        checks[0]["quote"] = "不能排除骨折";
+        if (confirmExclusions(material, candidates, checks, &evidence, true)) {
+            std::cerr << "Unverified negative coverage must remain unknown\n";
             ++failures;
         }
     }
