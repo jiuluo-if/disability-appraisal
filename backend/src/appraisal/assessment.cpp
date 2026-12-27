@@ -2122,18 +2122,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     comparison = {{"clauseId", batchSelectedClause}, {"source", "complete_batch_selection"}};
                 }
             }
-            // A complete single batch already saw the entire source. If it
-            // left the sole objective proof unselected without a competing
-            // supported candidate, another call cannot add evidence.
-            if (!batchCompared && proposals.size() == 1 && uniqueProposals.size() == 1 &&
-                objectiveIds.count(proposals.front().decision.refs.front().at("id").get<std::string>()) &&
-                batches.size() == 1 && batches.front().passages.empty() && inputBatches.size() == 1 &&
-                !pendingMayChangeGrade && !additionalNeedsComparison) {
-                chosen = 0;
-                batchCompared = true;
-                comparison = {{"source", "complete_batch_verified_proof"},
-                              {"programSelectedClauseId", proposals.front().decision.refs.front().at("id")}};
-            }
             comparisonValid = batchCompared || (uniqueProposals.size() == 1 && !requiresExplicitComparison);
             if (!batchCompared && (uniqueProposals.size() > 1 || requiresExplicitComparison)) {
                 OrderedJson choices = OrderedJson::array();
@@ -2584,10 +2572,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 packet.dump(), Strings{winner, challenger}, pairGrades);
                         rounds.push_back({{"left", winner}, {"right", challenger}, {"result", result}});
                         const auto selected = result.value("clauseId", Json(nullptr));
-                        winner = selected.is_string() && (selected == winner || selected == challenger)
+                        winner = result.value("status", std::string("grade")) == "grade" && selected.is_string() &&
+                            (selected == winner || selected == challenger)
                             ? selected.get<std::string>() : std::string{};
                     }
                     comparison = {{"clauseId", winner.empty() ? Json(nullptr) : Json(winner)},
+                                  {"status", winner.empty() ? "review" : "grade"},
                                   {"pairwiseComparisons", std::move(rounds)}};
                 } else
                     comparison = {{"clauseId", nullptr}, {"reason", "全局比较证据超过上下文预算"}};
@@ -2603,16 +2593,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // The global comparison already considered these proofs.
                 // Repeating the same model call cannot independently
                 // resolve a conflict with a verified higher proposal.
-                if (found == proposals.end() && uniqueProposals.size() == 1 &&
-                    !pendingMayChangeGrade && !additionalNeedsComparison) {
-                    // A null selection supplies no counterevidence to the sole
-                    // verified proof. Keep it unless a relevant candidate or
-                    // a separately verified conflict remains outstanding.
-                    chosen = 0;
-                    comparison["programSelectedClauseId"] = proposals.front().decision.refs.front().at("id");
-                    comparison["validationReason"] = "retained_verified_proof";
-                    comparisonValid = true;
-                } else if (found == proposals.end()) {
+                if (found == proposals.end()) {
                     bestDecision = baseDecision;
                     bestDecision.status = "needs_review";
                     appendUnique(bestDecision.warnings, "多个已核验条例的整体适用关系需要复核。");

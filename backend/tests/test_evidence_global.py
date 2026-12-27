@@ -632,7 +632,10 @@ class GlobalAssessmentTest(unittest.TestCase):
             if direct_batch:
                 self.assertIn("clean_input", steps)
                 self.assertIn("direct_batch", steps, (result["status"], steps))
-                self.assertNotIn("global", steps, (result["status"], steps))
+                if silent_global:
+                    self.assertIn("global", steps, (result["status"], steps))
+                else:
+                    self.assertNotIn("global", steps, (result["status"], steps))
                 return result
             if unanswered_higher:
                 self.assertIn("unanswered_review", steps, (result["status"], steps[-20:]))
@@ -749,12 +752,11 @@ class GlobalAssessmentTest(unittest.TestCase):
         proposals = result["retrievalDiagnostics"]["validatedProposals"]
         self.assertEqual(sum(ref["id"] == "5.2.5.d" for p in proposals for ref in p["references"]), 1)
 
-    def test_null_global_selection_retains_sole_verified_proof(self):
+    def test_null_global_selection_requires_review(self):
         result = self.run_case(False, direct_batch=True, silent_global=True)
-        self.assertEqual(result["status"], "preliminary")
-        self.assertEqual(result["retrievalDiagnostics"]["globalComparison"].get("source"),
-                         "complete_batch_verified_proof")
-        self.assertEqual(sum(result["executionMetrics"]["calls"]), 2)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertIsNone(result["grade"])
+        self.assertIsNone(result["retrievalDiagnostics"]["globalComparison"].get("clauseId"))
 
     def test_image_only_skips_unverifiable_grading(self):
         self.run_case(False, image_only=True)
