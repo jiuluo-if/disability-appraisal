@@ -2893,6 +2893,34 @@ int main(int argc, char** argv) {
     }
     {
         auto standard = catalog("injury");
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.1.2.c")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "any"}, {"sourceText", "颅骨粉碎性骨折或者肋骨骨折"},
+                    {"conditionText", "颅骨粉碎性骨折或者肋骨骨折"},
+                    {"children", Json::array({
+                        Json{{"op", "condition"}, {"sourceText", "颅骨粉碎性骨折"},
+                             {"conditionText", "颅骨粉碎性骨折"}, {"factMatch", {
+                                 {"field", "clinical_finding"}, {"evidenceAliases", Json::array({"额骨粉碎性骨折"})}}}},
+                        Json{{"op", "condition"}, {"sourceText", "肋骨骨折"},
+                             {"conditionText", "肋骨骨折"}, {"factMatch", {
+                                 {"field", "clinical_finding"}, {"values", Json::array({"肋骨骨折"})}}}}
+                    })}}}};
+        Material material(std::vector<Source>{{"description", normalize("检查见颅骨粉碎性骨折。")}}, "");
+        Evidence evidence;
+        Json checks = Json::array({{{"conditionId", "5.1.2.c:1"}, {"status", "satisfied"},
+            {"relation", "direct"}, {"quote", "颅骨粉碎性骨折"}, {"passageId", material.passages.front().id()},
+            {"factIds", Json::array()}, {"rationale", "原文完整记载"}}});
+        const auto result = confirmModelClause(standard, material, evidence, "5.1.2.c", checks, true);
+        const auto bindings = result.diagnostics.value("conditionRebindings", Json::array());
+        if (result.status != "preliminary" || bindings.size() != 1 ||
+            bindings.front().value("to", "") != "5.1.2.c:0") {
+            std::cerr << "Complete condition text must remain a unique match when aliases exist\n";
+            ++failures;
+        }
+    }
+    {
+        auto standard = catalog("injury");
         std::vector<Source> sources{{"description", normalize("影像见额骨粉碎性骨折。另见肋骨骨折。")}};
         Material material(sources, "");
         Evidence evidence;

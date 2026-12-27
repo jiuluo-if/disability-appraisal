@@ -3199,6 +3199,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         const auto text = node.value("sourceText", std::string{});
         const auto scope = node.value("conditionText", text);
         if (node.contains("predicate") || !surgeryNecessitySupported(scope, quote) || !semanticSite(scope, quote)) return false;
+        // An explicit complete condition remains authoritative even when aliases exist.
+        if (length16(scope) >= 4 && contains(quote, normalize(scope))) return true;
         if (node.contains("factMatch") && node.at("factMatch").contains("evidenceAliases") &&
             !node.at("factMatch").at("evidenceAliases").empty()) {
             for (const auto& alias : node.at("factMatch").at("evidenceAliases"))
