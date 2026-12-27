@@ -1789,6 +1789,13 @@ int main(int argc, char** argv) {
             std::cerr << "A different injury must not be revoked\n";
             ++failures;
         }
+        Evidence later;
+        later.facts.push_back(other);
+        later.conflicts = Json::array({{{"factIds", Json::array({"F2"})}}});
+        if (!allProofPathsDisputed(later, saved, reference)) {
+            std::cerr << "A conflict from another trial must revoke its matching witness\n";
+            ++failures;
+        }
     }
     {
         const Strings order{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"};
