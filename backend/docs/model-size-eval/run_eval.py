@@ -408,6 +408,19 @@ def replay_snapshot(cases, args):
                         proof_states[item["proofState"]] += 1
                     if item.get("executionState"):
                         execution_states[item["executionState"]] += 1
+            # Older snapshots predate blockingClauses. Reconstruct only
+            # the rank guard's inputs, without inferring medical applicability.
+            historical_blockers = []
+            if isinstance(comparison, dict) and comparison.get("validationReason") == "higher_validated_grade":
+                order = (["重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"]
+                         if case["assessmentType"] == "injury" else
+                         [f"一级", "二级", "三级", "四级", "五级", "六级", "七级", "八级", "九级", "十级"])
+                grades = {ref["id"]: proposal.get("grade") for proposal in diag.get("validatedProposals", [])
+                          for ref in proposal.get("references", []) if "id" in ref}
+                selected_grade = grades.get(comparison.get("clauseId"))
+                if selected_grade in order:
+                    historical_blockers = sorted(cid for cid, grade in grades.items()
+                                                 if grade in order and order.index(grade) < order.index(selected_grade))
             def condition_details(index, proposal):
                 checks = proposals[index]["checks"]
                 details = []
@@ -427,7 +440,8 @@ def replay_snapshot(cases, args):
                     "historicalComparison": {
                         "selectedClause": comparison.get("clauseId"),
                         "validationReason": comparison.get("validationReason"),
-                        "blockingClauses": comparison.get("blockingClauses", [])
+                        "blockingClauses": comparison.get("blockingClauses", []),
+                        "reconstructedHigherClauses": historical_blockers
                     } if isinstance(comparison, dict) else None,
                     "proposals": [
                         {"clauseId": proposals[i]["clauseId"], "status": proposal["status"],
