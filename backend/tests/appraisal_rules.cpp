@@ -1570,6 +1570,12 @@ int main(int argc, char** argv) {
             std::cerr << "Identical conditions must retain source witnesses for revalidation\n";
             ++failures;
         }
+        auto invalid = checks;
+        invalid[0]["relation"] = "unknown";
+        if (!reusableConditionChecks(standard, "5.9.2.l", "5.9.3.e", invalid).empty()) {
+            std::cerr << "Unknown relations cannot be reused as proof\n";
+            ++failures;
+        }
         for (auto& clause : standard.document["clauses"])
             if (clause.at("id") == "5.9.3.e")
                 clause["conditionLogic"]["logic"]["conditionText"] = "左股骨骨折";
