@@ -2815,7 +2815,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             const bool negativeFindings = std::any_of(evidence.facts.begin(), evidence.facts.end(), [](const Fact& fact) {
                 return fact.certainty == "excluded" && fact.source == "description" && !fact.evidence.empty();
             });
-            const bool reviewExclusion = !haveAccepted && input.type == "injury" &&
+            const bool reviewExclusion = !haveAccepted && revokedProposals.empty() && input.type == "injury" &&
                 (negativeFindings || std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
                     return entry.second.pending;
                 }));
