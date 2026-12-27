@@ -3510,6 +3510,7 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
             !hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"}) ||
             check.value("quote", std::string{}).empty() || check.value("passageId", std::string{}).empty())
             continue;
+        const auto quote = normalize(check.value("quote", std::string{}));
         for (size_t i = 0; i < from.size(); ++i) {
             if (check.value("conditionId", std::string{}) != sourceId + ":" + std::to_string(i) ||
                 from[i]->at("op") != "condition") continue;
@@ -3517,21 +3518,42 @@ Json reusableConditionChecks(const Catalog& standard, const std::string& sourceI
                 // Source fragments may differ while the complete condition
                 // and all its predicates are identical. Both fragments must
                 // be contained in that complete condition.
+                bool directTarget = false;
                 if (*from[i] != *to[j]) {
                     auto left = *from[i], right = *to[j];
                     const auto text = left.value("conditionText", std::string{});
                     const auto a = left.value("sourceText", std::string{});
                     const auto b = right.value("sourceText", std::string{});
-                    if (text.empty() || text != right.value("conditionText", std::string{}) ||
-                        a.empty() || b.empty() || !contains(text, a) || !contains(text, b)) continue;
-                    left.erase("sourceText");
-                    right.erase("sourceText");
-                    if (left != right || requiresInjuryLink(*from[i]) != requiresInjuryLink(*to[j])) continue;
+                    bool equivalent = !text.empty() && text == right.value("conditionText", std::string{}) &&
+                        !a.empty() && !b.empty() && contains(text, a) && contains(text, b);
+                    if (equivalent) {
+                        left.erase("sourceText");
+                        right.erase("sourceText");
+                        equivalent = left == right && requiresInjuryLink(*from[i]) == requiresInjuryLink(*to[j]);
+                    }
+                    if (!equivalent) {
+                        // A complete literal target can use a more specific
+                        // source witness. Its own validator must still prove
+                        // polarity, scope and injury binding.
+                        const auto targetText = to[j]->value("conditionText", std::string{});
+                        const auto targetSource = to[j]->value("sourceText", std::string{});
+                        directTarget = (targetSource.empty() || contains(targetText, targetSource)) &&
+                            to[j]->at("op") == "condition" && !from[i]->contains("predicate") &&
+                            !to[j]->contains("predicate") && !requiresInjuryLink(*from[i]) &&
+                            !requiresInjuryLink(*to[j]) && !hasQuantifiedRequirement(targetText) &&
+                            !hasAny(targetText, {"无", "未", "不", "排除"}) &&
+                            length16(targetText) >= 4 && contains(quote, normalize(targetText));
+                        if (!directTarget) continue;
+                    }
                 }
                 // The target clause validates the source witness again.
                 Json rebound = check;
                 rebound["conditionId"] = targetId + ":" + std::to_string(j);
                 rebound["factIds"] = Json::array();
+                if (directTarget) {
+                    rebound["relation"] = "direct";
+                    rebound.erase("siteMapping");
+                }
                 result.push_back(std::move(rebound));
             }
         }

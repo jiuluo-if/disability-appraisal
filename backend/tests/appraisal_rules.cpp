@@ -1780,8 +1780,23 @@ int main(int argc, char** argv) {
         }
         for (auto& clause : standard.document["clauses"])
             if (clause.at("id") == "5.9.3.e") {
-                clause["conditionLogic"]["logic"]["sourceText"] = "右股骨骨折";
+                auto& target = clause["conditionLogic"]["logic"];
+                target["sourceText"] = "股骨骨折";
+                target["conditionText"] = "股骨骨折";
+                target["factMatch"]["values"] = Json::array({"股骨骨折"});
+            }
+        const auto broader = reusableConditionChecks(standard, "5.9.2.l", "5.9.3.e", checks);
+        Evidence broaderEvidence;
+        const auto broaderProof = confirmModelClause(standard, material, broaderEvidence, "5.9.3.e", broader, true);
+        if (broader.size() != 1 || broaderProof.status != "preliminary") {
+            std::cerr << "A specific finding must revalidate a compatible broader condition\n";
+            ++failures;
+        }
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.9.3.e") {
+                clause["conditionLogic"]["logic"]["sourceText"] = "左股骨骨折";
                 clause["conditionLogic"]["logic"]["conditionText"] = "左股骨骨折";
+                clause["conditionLogic"]["logic"]["factMatch"]["values"] = Json::array({"左股骨骨折"});
             }
         if (!reusableConditionChecks(standard, "5.9.2.l", "5.9.3.e", checks).empty()) {
             std::cerr << "Different conditions cannot inherit a proof\n";
