@@ -1913,6 +1913,47 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (unresolved)
                     queueReview(id, answer.at("checks"), conditionValidation);
             }
+            if (evidenceDriven && !inputBatches.empty()) {
+                // Distinguish a condition omitted from the actual packet from
+                // one delivered to the model but left unanswered.
+                std::set<std::string> delivered;
+                std::function<void(const OrderedJson&)> collectIds = [&](const OrderedJson& node) {
+                    if (node.contains("conditionId") && node.at("conditionId").is_string())
+                        delivered.insert(node.at("conditionId").get<std::string>());
+                    if (node.contains("children"))
+                        for (const auto& child : node.at("children")) collectIds(child);
+                };
+                for (const auto& clause : context.at("clauses"))
+                    if (clause.contains("logic")) collectIds(clause.at("logic"));
+                std::map<std::string, std::string> answers;
+                auto collectAnswers = [&](const Json& checks) {
+                    for (const auto& check : checks)
+                        if (check.is_object() && check.contains("conditionId") && check.at("conditionId").is_string())
+                            answers[check.at("conditionId").get<std::string>()] = check.value("status", std::string{});
+                };
+                collectAnswers(answer.at("checks"));
+                for (const auto& extra : answer.value("additionalSelections", Json::array()))
+                    if (extra.contains("checks")) collectAnswers(extra.at("checks"));
+                std::function<void(Json&)> annotate = [&](Json& value) {
+                    if (value.is_object()) {
+                        if (value.contains("executionState") && value.contains("conditionId")) {
+                            const auto id = value.at("conditionId").get<std::string>();
+                            const auto state = value.at("executionState").get<std::string>();
+                            if (state == "not_answered_or_delivered" || state == "semantic_unverified") {
+                                const auto found = answers.find(id);
+                                value["executionState"] = !delivered.count(id) ? "not_delivered" :
+                                    found == answers.end() ? "model_not_answered" :
+                                    found->second == "unknown" ? "model_unknown" : "semantic_unverified";
+                            }
+                        }
+                        for (auto& child : value) annotate(child);
+                    } else if (value.is_array()) {
+                        for (auto& child : value) annotate(child);
+                    }
+                };
+                annotate(inputBatches.back());
+                inputBatches.back()["deliveredConditionIds"] = delivered;
+            }
             ++batchIndex;
             if (evidenceDriven && batchIndex == batches.size()) {
                 // Collect outstanding proposals from every necessary retrieval

@@ -924,6 +924,10 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case(False, unanswered_higher=True)
         self.assertEqual(result["status"], "needs_review")
         self.assertIsNone(result["grade"])
+        for batch in result["retrievalDiagnostics"]["inputBatches"]:
+            self.assertIn("deliveredConditionIds", batch)
+            for item in batch["validation"]["conditionValidation"] or []:
+                self.assertNotEqual(item.get("executionState"), "not_answered_or_delivered")
 
     def test_unbound_exclusion_keeps_review(self):
         result = self.run_case(False, unanswered_higher="excluded")
