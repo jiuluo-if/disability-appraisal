@@ -40,7 +40,8 @@ int main(int argc, char** argv) {
                     Json checks = Json::array({{{"conditionId", "A:0"}, {"status", "contradicted"},
                         {"relation", "contradiction"}, {"quote", "未见肋骨骨折"},
                         {"passageId", material.passages.front().id()}, {"rationale", "明确阴性"}}});
-                    if (!confirmExclusions(material, scope, checks, &evidence, true)) {
+                    if (!confirmExclusions(material, scope, checks, &evidence) ||
+                        confirmExclusions(material, scope, checks, &evidence, true)) {
                         std::cerr << "A source-only negative must support scoped exclusion\n";
                         return 1;
                     }
@@ -2537,7 +2538,7 @@ int main(int argc, char** argv) {
         covered.facts = {negative};
         Material withImage(std::vector<Source>{{"description", normalize("本次右膝活动正常。")},
                                               {"image-1", normalize("左膝活动受限。")}}, "");
-        if (!confirmExclusions(material, candidates, Json::array(), &covered, true) ||
+        if (confirmExclusions(material, candidates, Json::array(), &covered, true) ||
             confirmExclusions(withImage, candidates, Json::array(), &covered, true)) {
             std::cerr << "Whole-case exclusion must cover unverified image material\n";
             ++failures;
@@ -3603,7 +3604,12 @@ int main(int argc, char** argv) {
             std::cerr << "Negative examination findings must initiate exclusion review\n";
             ++failures;
         }
-        if (!confirmExclusions(material, candidates, checks, &evidence, true)) {
+        if (confirmExclusions(material, candidates, checks, &evidence, true)) {
+            std::cerr << "A local examination cannot establish whole-case coverage\n";
+            ++failures;
+        }
+        Material whole(std::vector<Source>{{"description", normalize("右膝关节未见骨折。全身检查未见损伤。")}}, "");
+        if (!confirmExclusions(whole, candidates, checks, &evidence, true)) {
             std::cerr << "Verified negative examination coverage must not require a positive injury entity\n";
             ++failures;
         }

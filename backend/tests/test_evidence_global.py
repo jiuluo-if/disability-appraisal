@@ -554,7 +554,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                     time.sleep(0.1)
             description = "右股骨粉碎性骨折。"
             if negative_split:
-                description = "未见鼓室积血。未见舌骨骨折。" + "资料归档完成。" * 600
+                description = "全身检查未见损伤。未见鼓室积血。未见舌骨骨折。" + "资料归档完成。" * 600
             elif direct_batch:
                 description = "左眶内壁骨折。\n三、鉴定结论：轻伤二级"
             elif unanswered_higher:

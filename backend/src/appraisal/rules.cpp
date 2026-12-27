@@ -3203,6 +3203,8 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         return supported;
     };
     std::set<std::string> coveredEntities;
+    bool positiveInjuryCovered = false;
+    std::set<std::string> coveredPositiveFacts;
     for (const auto& candidate : candidates) {
         negativeFacts.clear();
         leafFailures = Json::array();
@@ -3229,12 +3231,22 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
             });
             if (!linked)
                 return fail("exclusion_not_linked_to_supported_injury", candidate.value("clauseId", std::string{}));
-            if (!positive->injuryEntity.empty())
-                coveredEntities.insert(positive->injuryEntity);
+            coveredPositiveFacts.insert(positive->id);
+            if (!positive->injuryEntity.empty()) coveredEntities.insert(positive->injuryEntity);
+            positiveInjuryCovered |= !positive->injuryEntity.empty() || positive->field == "injury_type" ||
+                explicitInjurySite(positive->evidence).has_value();
         }
-        for (const auto* negative : negativeFacts)
-            if (!negative->injuryEntity.empty())
-                coveredEntities.insert(negative->injuryEntity);
+        for (const auto* negative : negativeFacts) {
+            if (negative->injuryEntity.empty()) continue;
+            coveredEntities.insert(negative->injuryEntity);
+            // An explicit negative may be linked to an injury even when the
+            // candidate has no satisfied leaf for that injury.
+            for (const auto& fact : evidence->facts)
+                if (medicalFact(fact) && !fact.evidence.empty() && fact.injuryEntity == negative->injuryEntity) {
+                    positiveInjuryCovered = true;
+                    coveredPositiveFacts.insert(fact.id);
+                }
+        }
     }
     if (globalCoverage) {
         // A whole-case negative cannot cover a report whose transcription
@@ -3243,6 +3255,26 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
                 return p.source != "description" && material.inScope(p) && !p.text.empty();
             }))
             return fail("unverified_image_coverage");
+        // Without a positively identified injury, isolated normal findings
+        // cannot establish the scope of the whole case. Require an explicit
+        // current whole-body examination as well as the condition proofs.
+        if (!positiveInjuryCovered) {
+            bool wholeExamination = false;
+            if (evidence) {
+                auto trial = *evidence;
+                const std::string scopePattern =
+                    R"(全身(?:查体|体格检查|检查)(?:未见|未发现|无明显|无)(?:明显)?(?:外伤|损伤))";
+                for (const auto& passage : material.passages) {
+                    if (passage.source != "description" || !material.inScope(passage)) continue;
+                    for (const auto& match : matches(passage.text, scopePattern))
+                        if (!recordSemanticQuote(trial, material, match.group[0], passage.id(), nullptr, false, true).empty()) {
+                            wholeExamination = true;
+                            appendUnique(quotes, match.group[0]);
+                        }
+                }
+            }
+            if (!wholeExamination) return fail("whole_case_examination_unconfirmed");
+        }
         // A validated negative examination can cover a condition even
         // when no positive injury entity exists. The checks above have
         // already verified the source, finding, site and polarity for every
@@ -3250,13 +3282,14 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         if (!evidence || quotes.empty())
             return fail("no_verified_exclusion");
         for (const auto& fact : evidence->facts) {
-            if (!fact.eligible || eventFact(&fact) || fact.field == "assessment_date" ||
+            if (!fact.eligible || fact.certainty == "excluded" || fact.certainty == "uncertain" ||
+                fact.certainty == "conflicted" || eventFact(&fact) || fact.field == "assessment_date" ||
                 (!material.selectedEvent.empty() && !fact.event.empty() &&
                                   fact.event.front() != 'U' && fact.event != material.selectedEvent))
                 continue;
             if (!fact.injuryEntity.empty() && !coveredEntities.count(fact.injuryEntity))
                 return fail("uncovered_injury");
-            if (fact.field == "injury_type" && fact.injuryEntity.empty()) {
+            if (fact.field == "injury_type" && fact.injuryEntity.empty() && !coveredPositiveFacts.count(fact.id)) {
                 const bool linked = std::any_of(evidence->facts.begin(), evidence->facts.end(), [&](const Fact& other) {
                     return other.eligible && !other.injuryEntity.empty() && coveredEntities.count(other.injuryEntity) &&
                            other.source == fact.source && other.event == fact.event && other.evidence == fact.evidence;
