@@ -1763,8 +1763,12 @@ int main(int argc, char** argv) {
         for (auto& clause : standard.document["clauses"])
             if (clause.at("id") == "5.9.3.e")
                 clause["conditionLogic"]["logic"]["sourceText"] = "股骨骨折";
-        if (reusableConditionChecks(standard, "5.9.2.l", "5.9.3.e", checks).size() != 1) {
-            std::cerr << "Identical complete conditions may have different source fragments\n";
+        const auto equivalent = reusableConditionChecks(standard, "5.9.2.l", "5.9.3.e", checks);
+        Material material(std::vector<Source>{{"description", normalize("右股骨骨折。")}}, "");
+        Evidence evidence;
+        const auto validated = confirmModelClause(standard, material, evidence, "5.9.3.e", equivalent, true);
+        if (equivalent.size() != 1 || validated.status != "preliminary") {
+            std::cerr << "Identical complete conditions must revalidate across source fragments\n";
             ++failures;
         }
         for (auto& clause : standard.document["clauses"])
