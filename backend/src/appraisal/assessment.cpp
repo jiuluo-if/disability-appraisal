@@ -2159,6 +2159,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     comparison = {{"clauseId", batchSelectedClause}, {"source", "complete_batch_selection"}};
                 }
             }
+            // A complete single batch already saw the entire source. If it
+            // left the sole objective proof unselected without a competing
+            // supported candidate, another call cannot add evidence.
+            if (!batchCompared && proposals.size() == 1 && uniqueProposals.size() == 1 &&
+                objectiveIds.count(proposals.front().decision.refs.front().at("id").get<std::string>()) &&
+                batches.size() == 1 && batches.front().passages.empty() && inputBatches.size() == 1 &&
+                !pendingMayChangeGrade && !additionalNeedsComparison) {
+                chosen = 0;
+                batchCompared = true;
+                comparison = {{"source", "complete_batch_verified_proof"},
+                              {"programSelectedClauseId", proposals.front().decision.refs.front().at("id")}};
+            }
             comparisonValid = batchCompared || (uniqueProposals.size() == 1 && !requiresExplicitComparison);
             if (!batchCompared && (uniqueProposals.size() > 1 || requiresExplicitComparison)) {
                 OrderedJson choices = OrderedJson::array();
