@@ -2054,22 +2054,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             rebuildComparison = false;
             // Only a verified conflict on the same source witness can
             // invalidate a saved proof. Missing later answers do not.
-            // Conflicts can be discovered in a later proposal's trial evidence.
-            // Retain those snapshots even if their own proposal is removed.
-            std::vector<std::shared_ptr<Evidence>> trialEvidence;
-            for (const auto& proposal : proposals)
-                if (!proposal.evidence->conflicts.empty() &&
-                    std::find(trialEvidence.begin(), trialEvidence.end(), proposal.evidence) == trialEvidence.end())
-                    trialEvidence.push_back(proposal.evidence);
             for (auto it = proposals.begin(); it != proposals.end();) {
                 auto& ref = it->decision.refs.front();
-                bool disputed = allProofPathsDisputed(evidence, *it->evidence, ref);
-                for (const auto& trial : trialEvidence) {
-                    if (disputed) break;
-                    if (trial.get() != &evidence)
-                        disputed = allProofPathsDisputed(*trial, *it->evidence, ref);
-                }
-                if (!disputed) { ++it; continue; }
+                if (!allProofPathsDisputed(evidence, *it->evidence, ref)) { ++it; continue; }
                 const auto id = ref.at("id").get<std::string>();
                 revokedProposals.push_back({{"clauseId", id}, {"reason", "disputed_source_witness"}});
                 markPotential(id, it->decision.grade.get<std::string>(), false);

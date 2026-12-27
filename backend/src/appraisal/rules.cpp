@@ -3417,8 +3417,9 @@ bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, Json&
     }
     std::set<std::string> disputed;
     for (const auto& fact : current.facts)
-        if (ids.count(fact.id) && !fact.source.empty() && !fact.event.empty() &&
-            fact.event.front() != 'U' && !fact.injuryEntity.empty())
+        if (ids.count(fact.id) && !fact.source.empty() && !fact.event.empty() && fact.event.front() != 'U' &&
+            (!fact.injuryEntity.empty() ||
+             (explicitInjurySite(fact.evidence).has_value() && !multipleUnboundInjuries(fact.evidence))))
             disputed.insert(comparisonFactKey(fact).dump());
     auto pathDisputed = [&](const Json& path) {
         for (const auto& condition : path)

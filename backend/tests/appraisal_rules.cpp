@@ -1789,11 +1789,23 @@ int main(int argc, char** argv) {
             std::cerr << "A different injury must not be revoked\n";
             ++failures;
         }
-        Evidence later;
-        later.facts.push_back(other);
-        later.conflicts = Json::array({{{"factIds", Json::array({"F2"})}}});
-        if (!allProofPathsDisputed(later, saved, reference)) {
-            std::cerr << "A conflict from another trial must revoke its matching witness\n";
+        Evidence unbound, unboundSaved;
+        Fact single = fact;
+        single.injuryEntity.clear();
+        unbound.facts.push_back(single);
+        unboundSaved.facts.push_back(single);
+        unbound.conflicts = Json::array({{{"factIds", Json::array({"F1"})}}});
+        Json singleRef = {{"conditions", first}};
+        if (!allProofPathsDisputed(unbound, unboundSaved, singleRef)) {
+            std::cerr << "A uniquely identified source injury can be disputed without an entity ID\n";
+            ++failures;
+        }
+        single.evidence += "，左肋骨骨折";
+        unbound.facts.front() = single;
+        unboundSaved.facts.front() = single;
+        singleRef = {{"conditions", first}};
+        if (allProofPathsDisputed(unbound, unboundSaved, singleRef)) {
+            std::cerr << "An ambiguous multi-injury quotation must not revoke a specific proof\n";
             ++failures;
         }
     }
