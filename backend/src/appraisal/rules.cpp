@@ -3845,6 +3845,33 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     }
                 }
             }
+            if (check.value("status", "") == "contradicted" && check.value("relation", "") == "contradiction" &&
+                parentGroups[index] && groundedQuote(check)) {
+                auto verifies = [&](size_t i) {
+                    const auto text = leaves[i]->value("conditionText", leaves[i]->value("sourceText", std::string{}));
+                    const auto cid = id + ":" + std::to_string(i);
+                    Json leaf = {{"op", "condition"}, {"conditionId", cid}, {"text", text},
+                                 {"state", "unknown"}, {"locked", false}, {"factIds", Json::array()}};
+                    Json candidate = {{"clauseId", id}, {"text", text}, {"logic", leaf}};
+                    auto rebound = check;
+                    rebound["conditionId"] = cid;
+                    return confirmExclusions(material, Json::array({candidate}), Json::array({rebound}), nullptr);
+                };
+                if (!verifies(index)) {
+                    std::optional<size_t> target;
+                    for (size_t i = 0; i < leaves.size(); ++i) {
+                        if (parentGroups[i] != parentGroups[index] || !verifies(i)) continue;
+                        if (target) { target.reset(); break; }
+                        target = i;
+                    }
+                    if (target && *target != index) {
+                        decision.diagnostics["conditionRebindings"].push_back({{"from", key},
+                            {"to", id + ":" + std::to_string(*target)}, {"reason", "unique_verified_contradiction"}});
+                        index = *target;
+                        check["conditionId"] = id + ":" + std::to_string(index);
+                    }
+                }
+            }
         } else {
             if (!check.contains("index") || !check.at("index").is_number_unsigned())
                 return reject("invalid_condition_index");

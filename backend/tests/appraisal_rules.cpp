@@ -4751,5 +4751,28 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    {
+        auto standard = catalog("injury");
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.9.2.l") {
+                auto leaf = [](const std::string& text) -> Json {
+                    return {{"op", "condition"}, {"sourceText", text}, {"conditionText", text}};
+                };
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "any"}, {"children", Json::array({leaf("右股骨骨折"), leaf("左肱骨骨折")})}}}};
+            }
+        Material material(std::vector<Source>{{"description", normalize("右股骨未见骨折。")}}, "");
+        Evidence evidence;
+        Json checks = Json::array({{{"conditionId", "5.9.2.l:1"}, {"status", "contradicted"},
+            {"relation", "contradiction"}, {"quote", "右股骨未见骨折"},
+            {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+            {"rationale", "原文明确排除右股骨骨折"}}});
+        const auto result = confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true);
+        const auto rebindings = result.diagnostics.value("conditionRebindings", Json::array());
+        if (rebindings.empty() || rebindings.at(0).value("to", "") != "5.9.2.l:0") {
+            std::cerr << "A uniquely verified contradiction must bind to its matching sibling condition\n";
+            return 1;
+        }
+    }
     return failures ? 1 : 0;
 }
