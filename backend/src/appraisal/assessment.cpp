@@ -661,48 +661,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             if (std::none_of(proofs.begin(), proofs.end(), [&](const Json& prior) { return sameProof(prior, check); }))
                 proofs.push_back(std::move(check));
         };
-        // Keep only independently validated semantic checks. The evidence
-        // produced during a failed proposal lives in a trial copy, so carry
-        // its source checks forward and validate them again in the next trial.
-        auto rememberChecks = [&](const std::string& id, const Json& checks, const Decision& result) {
-            const auto trace = result.diagnostics.value("conditionValidation", Json::array());
-            const auto rebindings = result.diagnostics.value("conditionRebindings", Json::array());
-            const auto alternatives = result.diagnostics.value("validatedConditionAlternatives", Json::array());
-            auto save = [&](const std::string& cid, Json check) {
-                check["conditionId"] = cid;
-                check["status"] = "satisfied";
-                saveProof(id, std::move(check));
-            };
-            for (const auto& item : trace) {
-                const auto reason = item.value("reason", std::string{});
-                if (reason == "conflicting_condition_evidence") {
-                    const auto cid = item.value("conditionId", std::string{});
-                    for (const auto& check : checks)
-                        if (check.value("conditionId", std::string{}) == cid &&
-                            check.value("status", std::string{}) == "conflict")
-                            saveProof(id, check);
-                    continue;
-                }
-                if (reason != "semantic_supported" && reason != "measurement_verified") continue;
-                const auto cid = item.value("conditionId", std::string{});
-                bool hasAlternatives = false;
-                for (const auto& check : alternatives)
-                    if (check.value("conditionId", std::string{}) == cid) {
-                        save(cid, check);
-                        hasAlternatives = true;
-                    }
-                if (hasAlternatives) continue;
-                for (const auto& check : checks) {
-                    const auto original = check.value("conditionId", std::string{});
-                    const auto binding = std::find_if(rebindings.begin(), rebindings.end(), [&](const Json& entry) {
-                        return entry.value("from", std::string{}) == original;
-                    });
-                    const auto resolved = binding == rebindings.end() ? original : binding->value("to", original);
-                    if (resolved == cid && check.value("status", std::string{}) == "satisfied") {
-                        save(cid, check);
-                    }
-                }
-            }
+        // Store only individual witnesses emitted by the validator. Recheck
+        // them against the target condition when restoring or reusing them.
+        auto rememberChecks = [&](const std::string& id, const Decision& result) {
+            for (const auto& check : result.diagnostics.value("validatedConditionChecks", Json::array()))
+                saveProof(id, check);
         };
         auto restoreChecks = [&](const std::string& id, Json checks) {
             const auto saved = candidateStates.find(id);
@@ -1564,7 +1527,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     }
                     if (!primaryAlreadyStored)
                         confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), restored, evidenceDriven);
-                    rememberChecks(selected.get<std::string>(), restored, confirmed);
+                    rememberChecks(selected.get<std::string>(), confirmed);
                 }
                 if (evidenceDriven) {
                     conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
@@ -1603,7 +1566,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (gradingCitationsInInput && !checks.empty()) {
                         const auto restored = restoreChecks(id, checks);
                         auto reviewed = confirmModelClause(standard, material, trialEvidence, id, restored, true);
-                        rememberChecks(id, restored, reviewed);
+                        rememberChecks(id, reviewed);
                         conditionValidation = reviewed.diagnostics.value("conditionValidation", Json::array());
                         rememberPotential(id, conditionValidation, checks);
                     }
@@ -1622,7 +1585,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     auto trial = evidence;
                     auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, scoped, material, trial));
                     auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-                    rememberChecks(id, restored, verified);
+                    rememberChecks(id, verified);
                     if (verified.status == "preliminary") {
                         storeProposal(std::move(verified), std::move(trial), Json::array());
                         additionalNeedsComparison = true;
@@ -1838,7 +1801,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         }
                         const auto restored = restoreChecks(id, checks);
                         auto independent = confirmModelClause(standard, material, extraEvidence, id, restored, true);
-                        rememberChecks(id, restored, independent);
+                        rememberChecks(id, independent);
                         inputBatches.back()["additionalValidation"].push_back({{"clauseId", id},
                             {"accepted", independent.status == "preliminary"}, {"validation", independent.diagnostics}});
                         if (independent.status != "preliminary") {
@@ -2437,7 +2400,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 auto trial = evidence;
                                 auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, checks, material, trial));
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-                                rememberChecks(id, restored, verified);
+                                rememberChecks(id, verified);
                                 if (verified.status == "preliminary") {
                                     storeProposal(std::move(verified), std::move(trial), Json::array());
                                     appendUnique(programConfirmedIds, id);
@@ -2525,7 +2488,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 auto restored = restoreChecks(otherId, selectUnresolvedChecks(
                                     Json::array({alternative}), otherId, checks, material, trial));
                                 auto verified = confirmModelClause(standard, material, trial, otherId, restored, true);
-                                rememberChecks(otherId, restored, verified);
+                                rememberChecks(otherId, verified);
                                 if (verified.status == "preliminary") {
                                     storeProposal(std::move(verified), std::move(trial), Json::array());
                                     appendUnique(programConfirmedIds, otherId);
@@ -2544,7 +2507,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     locatedChecks(id), material, trial);
                                 const auto restored = restoreChecks(id, checks);
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-                                rememberChecks(id, restored, verified);
+                                rememberChecks(id, verified);
                                 comparison["pendingValidation"] = verified.diagnostics;
                                 if (verified.status == "preliminary") {
                                     appendUnique(programConfirmedIds, id);

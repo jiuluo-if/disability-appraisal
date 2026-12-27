@@ -3248,6 +3248,19 @@ int main(int argc, char** argv) {
             std::cerr << "An exact source alias may repair a misassigned leaf without proving the whole clause\n";
             ++failures;
         }
+        auto competing = checks;
+        auto invalidWitness = checks[1];
+        invalidWitness["factIds"] = Json::array({"missing-fact"});
+        competing.push_back(invalidWitness);
+        Evidence competingEvidence;
+        const auto checked = confirmModelClause(standard, material, competingEvidence, "5.1.2.c", competing, true);
+        const auto witnesses = checked.diagnostics.value("validatedConditionChecks", Json::array());
+        if (witnesses.empty() || std::any_of(witnesses.begin(), witnesses.end(), [](const Json& witness) {
+                return witness.value("factIds", Json::array()) == Json::array({"missing-fact"});
+            })) {
+            std::cerr << "Only individually verified witnesses may be retained\n";
+            ++failures;
+        }
         checks[0]["conditionId"] = "5.1.2.c:999";
         auto invalid = confirmModelClause(standard, material, evidence, "5.1.2.c", checks, true);
         if (invalid.diagnostics.value("conditionValidation", Json::array()).empty() ||

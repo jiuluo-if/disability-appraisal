@@ -4023,6 +4023,11 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
             conditions.push_back(std::move(detail));
             if (evidenceDriven) {
+                // Preserve the exact witness that passed validation. A condition
+                // can have several proposals with different source citations.
+                if ((reason == "semantic_supported" || reason == "measurement_verified") &&
+                    verdict != indexed.end() && result.met == true)
+                    decision.diagnostics["validatedConditionChecks"].push_back(verdict->second);
                 const auto proofState = conflicted || reason == "conflicting_condition_evidence" ? "conflict" :
                     !result.met.has_value() ? "unknown" : *result.met ? "satisfied" : "contradicted";
                 const bool answered = std::any_of(checks.begin(), checks.end(), [&](const Json& check) {
@@ -4255,8 +4260,6 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             }
             firstAlternative = false;
             if (result.met != true) return;
-            if (reason == "semantic_supported" || reason == "measurement_verified")
-                decision.diagnostics["validatedConditionAlternatives"].push_back(check);
             std::vector<ProofPath> scratch;
             for (auto path : proofPaths(result, scratch)) {
                 for (const auto* fact : path.facts)
