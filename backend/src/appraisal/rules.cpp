@@ -3077,11 +3077,13 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
     return result;
 }
 
+Json comparisonFactKey(const Fact& fact) {
+    return Json::array({fact.source, fact.event, fact.injuryEntity, fact.evidence,
+        fact.field, fact.value, fact.side, fact.unit, fact.measurementAt,
+        fact.attributes.value("anatomy", Json(nullptr))});
+}
+
 bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, Json& reference) {
-    auto key = [](const Fact& f) {
-        return Json::array({f.source, f.event, f.injuryEntity, f.evidence, f.field, f.value,
-                            f.side, f.unit, f.measurementAt, f.attributes.value("anatomy", Json(nullptr))}).dump();
-    };
     std::set<std::string> ids;
     for (const auto& conflict : current.conflicts)
         for (const auto& id : conflict.value("factIds", Json::array()))
@@ -3097,12 +3099,12 @@ bool allProofPathsDisputed(const Evidence& current, const Evidence& saved, Json&
     for (const auto& fact : current.facts)
         if (ids.count(fact.id) && !fact.source.empty() && !fact.event.empty() &&
             fact.event.front() != 'U' && !fact.injuryEntity.empty())
-            disputed.insert(key(fact));
+            disputed.insert(comparisonFactKey(fact).dump());
     auto pathDisputed = [&](const Json& path) {
         for (const auto& condition : path)
             for (const auto& id : condition.at("factIds"))
                 for (const auto& fact : saved.facts)
-                    if (id == fact.id && disputed.count(key(fact))) return true;
+                    if (id == fact.id && disputed.count(comparisonFactKey(fact).dump())) return true;
         return false;
     };
     if (!reference.contains("conditions")) return false;

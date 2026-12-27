@@ -9,11 +9,6 @@
 
 namespace appraisal {
 namespace {
-Json comparisonFactKey(const Fact& fact) {
-    return Json::array({fact.source, fact.event, fact.injuryEntity, fact.evidence,
-        fact.field, fact.value, fact.side, fact.unit, fact.measurementAt,
-        fact.attributes.value("anatomy", Json(nullptr))});
-}
 constexpr char factPrompt[] =
     "逐字摘录本段病历明确记载的主要事实。field用提示中的字段或clinical_finding，value用原文短语。"
     "evidence复制原文连续短句。肯定记载填reported，否定填excluded，疑似填uncertain。保留部位、数字和单位。两个记录"
