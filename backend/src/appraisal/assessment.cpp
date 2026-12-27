@@ -726,6 +726,52 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             const auto found = candidateStates.find(id);
             return found != candidateStates.end() && found->second.excluded;
         };
+        auto candidateEntities = [&](const Json& candidate) {
+            std::set<std::string> entities;
+            auto collectIds = [&](const Json& ids) {
+                for (const auto& id : ids)
+                    for (const auto& fact : evidence.facts)
+                        if (id == fact.id && fact.eligible && !fact.injuryEntity.empty())
+                            entities.insert(fact.injuryEntity);
+            };
+            std::function<void(const Json&)> visit = [&](const Json& node) {
+                if (node.contains("factIds")) collectIds(node.at("factIds"));
+                if (node.contains("children"))
+                    for (const auto& child : node.at("children")) visit(child);
+            };
+            visit(candidate.at("logic"));
+            const auto state = candidateStates.find(candidate.at("clauseId").get<std::string>());
+            if (state != candidateStates.end())
+                for (const auto& proof : state->second.proofs) {
+                    if (proof.contains("factIds")) collectIds(proof.at("factIds"));
+                    const auto quote = normalize(proof.value("quote", std::string{}));
+                    const auto passage = proof.value("passageId", std::string{});
+                    if (quote.empty()) continue;
+                    for (const auto& fact : evidence.facts)
+                        if (fact.eligible && !fact.injuryEntity.empty() && contains(fact.evidence, quote) &&
+                            std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
+                                return ref.value("passageId", std::string{}) == passage;
+                            })) entities.insert(fact.injuryEntity);
+                }
+            return entities;
+        };
+        auto sharesProvenInjury = [&](const Json& candidate, const ValidatedProposal& proposal) {
+            const auto entities = candidateEntities(candidate);
+            if (entities.empty()) return false;
+            const auto& ref = proposal.decision.refs.front();
+            auto matchesPath = [&](const Json& path) {
+                for (const auto& condition : path)
+                    for (const auto& id : condition.at("factIds"))
+                        for (const auto& fact : proposal.evidence->facts)
+                            if (id == fact.id && fact.eligible && entities.count(fact.injuryEntity)) return true;
+                return false;
+            };
+            if (matchesPath(ref.at("conditions"))) return true;
+            if (ref.contains("proofAlternatives"))
+                for (const auto& path : ref.at("proofAlternatives"))
+                    if (matchesPath(path)) return true;
+            return false;
+        };
         auto reviewCanAffect = [&](const Json& candidate, size_t bestRank) {
             // An independent candidate at the same grade cannot change the
             // case grade. Same-injury applicability is checked below.
@@ -739,16 +785,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 (state == candidateStates.end() || state->second.reviewRequest.is_null() ||
                  !medicalPendingSupport(candidate, state->second.reviewRequest.at("validation"),
                                         state->second.reviewRequest.at("priorChecks"), material, evidence))) return false;
-            const auto group = candidate.value("retrievalInjuryId", std::string{});
             for (const auto& proposal : proposals) {
                 if (!proposal.decision.grade.is_string() ||
                     size_t(gradeRank(proposal.decision.grade.get<std::string>())) != bestRank) continue;
-                const auto& ref = proposal.decision.refs.front();
-                const auto found = retrievalGroups.find(ref.at("id").get<std::string>());
-                // A more specific clause for the same injury can change which
-                // standard applies even when its nominal grade is lower.
-                if ((!group.empty() && found != retrievalGroups.end() && group == found->second) ||
-                    candidate.at("category") == ref.at("category")) return true;
+                if (sharesProvenInjury(candidate, proposal)) return true;
             }
             return false;
         };
@@ -1938,12 +1978,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             // A lower or equal grade can be the more specific
                             // standard for the same injury. Compare applicability
                             // before discarding it by nominal rank.
-                            const auto group = candidate.value("retrievalInjuryId", std::string{});
                             const bool related = std::any_of(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
-                                const auto& ref = p.decision.refs.front();
-                                const auto found = retrievalGroups.find(ref.at("id").get<std::string>());
-                                return candidate.at("category") == ref.at("category") ||
-                                    (!group.empty() && found != retrievalGroups.end() && found->second == group);
+                                return sharesProvenInjury(candidate, p);
                             });
                             if (candidate.value("reviewOnly", false) ||
                                 (size_t(gradeRank(candidate.at("grade").get<std::string>())) >= best && !related) ||
