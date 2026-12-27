@@ -191,7 +191,7 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
 
 bool gradeSelectionConsistent(const Strings& order, const std::string& selected, const Strings& validated) {
     const auto rank = std::find(order.begin(), order.end(), selected);
-    if (rank == order.end())
+    if (rank == order.end() || std::find(validated.begin(), validated.end(), selected) == validated.end())
         return false;
     for (const auto& grade : validated) {
         const auto other = std::find(order.begin(), order.end(), grade);

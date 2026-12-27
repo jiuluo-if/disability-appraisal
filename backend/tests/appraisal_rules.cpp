@@ -1586,7 +1586,8 @@ int main(int argc, char** argv) {
     }
     {
         const Strings order{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"};
-        if (gradeSelectionConsistent(order, "轻微伤", {"轻伤二级", "轻微伤"}) ||
+        if (gradeSelectionConsistent(order, "重伤一级", {"轻伤二级"}) ||
+            gradeSelectionConsistent(order, "轻微伤", {"轻伤二级", "轻微伤"}) ||
             !gradeSelectionConsistent(order, "轻伤二级", {"轻伤二级", "轻微伤"}) ||
             gradeSelectionConsistent(order, "未知", {"轻微伤"})) {
             std::cerr << "Global selection must agree with verified grade ordering\n";
