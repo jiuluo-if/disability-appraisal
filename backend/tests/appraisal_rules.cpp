@@ -814,10 +814,24 @@ int main(int argc, char** argv) {
         Json exclusionReplay = nullptr;
         if (request.contains("exclusionChecks")) {
             const auto& checks = request.at("exclusionChecks");
-            const auto scope = exclusionScope(replayCandidates, checks, &evidence);
+            // Match the production global scope, including source-only clauses.
+            auto allCandidates = replayCandidates;
+            Strings sourceIds, scopeIds;
+            for (auto& candidate : sourceExclusionCandidates(standard, material, evidence)) {
+                sourceIds.push_back(candidate.at("clauseId").get<std::string>());
+                auto existing = std::find_if(allCandidates.begin(), allCandidates.end(), [&](const Json& item) {
+                    return item.at("clauseId") == candidate.at("clauseId");
+                });
+                if (existing == allCandidates.end()) allCandidates.push_back(std::move(candidate));
+                else (*existing)["sourceExclusionCandidate"] = true;
+            }
+            const auto scope = exclusionScope(allCandidates, checks, &evidence, &material);
+            for (const auto& candidate : scope)
+                scopeIds.push_back(candidate.at("clauseId").get<std::string>());
             Json validation = Json::array();
             const bool accepted = confirmExclusions(material, scope, checks, &evidence, true, &validation);
-            exclusionReplay = {{"accepted", accepted}, {"scopeCount", scope.size()}, {"validation", validation}};
+            exclusionReplay = {{"accepted", accepted}, {"scopeCount", scope.size()}, {"validation", validation},
+                               {"scopeClauseIds", scopeIds}, {"sourceClauseIds", sourceIds}};
         }
         if (request.contains("proposals") && request.at("proposals").is_array()) {
             for (const auto& proposal : request.at("proposals")) {
