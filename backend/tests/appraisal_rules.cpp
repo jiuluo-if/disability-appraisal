@@ -4804,5 +4804,29 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    {
+        auto standard = catalog("injury");
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.2.5.c")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "condition"}, {"sourceText", "右前臂创口长4cm以上"}, {"conditionText", "右前臂创口长4cm以上"},
+                    {"predicate", {{"field", "wound_length_cm"}, {"operator", "gte"}, {"value", 4}, {"unit", "cm"},
+                                   {"evidenceGroups", Json::array({Json::array({"前臂"}), Json::array({"创口"})})}}}}}};
+        const std::vector<Source> sources{{"description", normalize("右前臂创口长2cm。")}};
+        Material material(sources, "");
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        Json checks = Json::array({{{"conditionId", "5.2.5.c:0"}, {"status", "contradicted"},
+            {"relation", "contradiction"}, {"quote", "右前臂创口长2cm"},
+            {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+            {"rationale", "实测2cm低于4cm"}}});
+        const auto result = confirmModelClause(standard, material, evidence, "5.2.5.c", checks, true);
+        const auto proofs = result.diagnostics.value("validatedConditionProofs", Json::array());
+        if (std::none_of(proofs.begin(), proofs.end(), [](const Json& proof) {
+                return proof.at("state") == "contradicted" && !proof.at("facts").empty();
+            })) {
+            std::cerr << "An objectively contradicted threshold must retain its measured witness " << result.diagnostics.dump() << '\n';
+            return 1;
+        }
+    }
     return failures ? 1 : 0;
 }

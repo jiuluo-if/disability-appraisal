@@ -4068,7 +4068,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     ((reason == "objective_satisfied" && result.met == true && verdict->second.value("status", "") == "satisfied") ||
                      (reason == "objective_contradicted" && result.met == false && verdict->second.value("status", "") == "contradicted"));
                 if ((((reason == "semantic_supported" || reason == "measurement_verified") && result.met == true ||
-                       reason == "semantic_contradicted" && result.met == false) || objectiveAgreement) && verdict != indexed.end()) {
+                       (reason == "semantic_contradicted" || reason == "measurement_contradicted") && result.met == false) || objectiveAgreement) && verdict != indexed.end()) {
                     const auto& check = verdict->second;
                     const auto quote = normalize(check.value("quote", std::string{}));
                     const auto passage = check.value("passageId", std::string{});
@@ -4079,7 +4079,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     Json witnesses = Json::array();
                     for (const auto& fact : evidence.facts)
                         if (used.count(fact.id) && (result.met == true ? fact.eligible || (op == "not" && fact.certainty == "excluded")
-                                                                        : fact.certainty == "excluded" || (op == "not" && fact.eligible)) && !quote.empty() &&
+                                                                        : fact.certainty == "excluded" || ((op == "not" || objectiveAgreement || reason == "measurement_contradicted") && fact.eligible)) && !quote.empty() &&
                             (fact.evidence == quote || contains(fact.evidence, quote)) &&
                             std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
                                 return ref.value("passageId", std::string{}) == passage;
@@ -4134,7 +4134,9 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                 }
             }
         } else if (evidenceDriven && verdict != indexed.end() && verdict->second.value("status", "") == "contradicted" &&
-            node.at("op") == "condition" && known.met != true) {
+            node.at("op") == "condition" && known.met != true &&
+            (!node.contains("predicate") || !matches(normalize(verdict->second.value("quote", std::string{})),
+                R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名)))", 1).empty())) {
             const auto& check = verdict->second;
             const auto text = node.value("conditionText", node.value("sourceText", std::string{}));
             Json leaf = {{"op", "condition"}, {"conditionId", id + ":" + std::to_string(at)},
@@ -4159,14 +4161,17 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     reason = "semantic_contradicted";
                 } else reason = "negative_quote_or_context_unconfirmed";
             } else reason = "contradiction_unconfirmed";
-        } else if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
+        } else if (verdict != indexed.end() && (verdict->second.value("status", "") == "satisfied" ||
+                   (evidenceDriven && verdict->second.value("status", "") == "contradicted" && node.contains("predicate")))) {
             const auto& check = verdict->second;
+            const bool negativeMeasurement = check.value("status", "") == "contradicted";
             const auto quote = check.value("quote", std::string{});
             const auto passageId = check.value("passageId", std::string{});
             if (evidenceDriven) {
                 if (check.value("conditionId", std::string{}) != id + ":" + std::to_string(at) ||
                     passageId.empty() || quote.empty() ||
-                    !hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"}) ||
+                    !(negativeMeasurement ? check.value("relation", "") == "contradiction" :
+                        hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"})) ||
                     !check.contains("factIds") || !check.at("factIds").is_array()) {
                     reason = "incomplete_semantic_evidence";
                     return finish(resolved);
@@ -4259,17 +4264,23 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                                            (other.injuryEntity.empty() || fact->injuryEntity.empty() ||
                                             other.injuryEntity == fact->injuryEntity) &&
                                            fitsMeasurement(predicate, other, evidence.facts) &&
-                                           !compare(*other.number, predicate.at("operator"), *target);
+                                           compare(*other.number, predicate.at("operator"), *target) == negativeMeasurement;
                                 });
-                            if (ageKnown && target && !conflicting && compare(*value, predicate.at("operator"), *target)) {
+                            const auto field = predicate.at("field").get<std::string>();
+                            // A single low reading cannot exclude an existential
+                            // joint or a count of additional unobserved sites.
+                            const bool canExclude = field != "joint_function_loss_percent" && field != "fracture_site_count" &&
+                                field != "fractured_rib_count" && field.rfind("scoped_", 0) != 0;
+                            if (ageKnown && target && !conflicting && (!negativeMeasurement || canExclude) &&
+                                compare(*value, predicate.at("operator"), *target) != negativeMeasurement) {
                                 const auto measuredId = recordVerifiedMeasurement(evidence, *passage, predicate,
                                     normalize(quote), *value, factId);
                                 auto measured = std::find_if(evidence.facts.begin(), evidence.facts.end(),
                                     [&](const Fact& f) { return f.id == measuredId && f.eligible; });
                                 if (measured != evidence.facts.end()) {
-                                    resolved.met = true;
+                                    resolved.met = !negativeMeasurement;
                                     resolved.proof.push_back(&*measured);
-                                    reason = "measurement_verified";
+                                    reason = negativeMeasurement ? "measurement_contradicted" : "measurement_verified";
                                 } else
                                     reason = "measurement_not_verified";
                             } else
