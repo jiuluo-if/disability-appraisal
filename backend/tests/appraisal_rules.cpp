@@ -7,6 +7,27 @@ int main(int argc, char** argv) {
     using namespace appraisal;
     if (argc == 1) {
         {
+            // Compound negations without a confirmation fallback must expose
+            // their individual conditions to the proof engine.
+            std::function<bool(const Json&)> valid = [&](const Json& node) {
+                if (!node.contains("children")) return true;
+                if (node.value("op", "") == "not" && !node.contains("confirmedBy") &&
+                    node.at("children").size() == 1) {
+                    const auto op = node.at("children").front().value("op", "");
+                    if (op == "all" || op == "any") return false;
+                }
+                return std::all_of(node.at("children").begin(), node.at("children").end(), valid);
+            };
+            for (const std::string type : {"injury", "disability"})
+                for (const auto& clause : catalog(type).document.at("clauses")) {
+                    const auto& logic = clause.at("conditionLogic");
+                    if (logic.at("annotation") == "explicit" && !valid(logic.at("logic"))) {
+                        std::cerr << "Compound exclusions must expose condition proofs\n";
+                        return 1;
+                    }
+                }
+        }
+        {
             Material material(std::vector<Source>{{"description", normalize("未见肋骨骨折。")}}, "");
             const Evidence evidence;
             const auto candidates = sourceExclusionCandidates(catalog("injury"), material, evidence);

@@ -269,6 +269,36 @@ Catalog::Catalog(const std::string& type)
     for (auto& clause : sourceDocument.at("clauses"))
         clause["conditionLogic"] = metadata.at(clause.at("id").get<std::string>());
     document = sourceDocument;
+    // Expose compound exclusions as independently provable leaves. Keep the
+    // original form when it has a separately curated confirmation fallback.
+    std::function<Json(const Json&)> expandExclusions = [&](const Json& node) -> Json {
+        Json result = node;
+        if (!result.contains("children")) return result;
+        for (auto& child : result["children"]) child = expandExclusions(child);
+        if (result.value("op", "") != "not" || result.contains("confirmedBy") ||
+            result.at("children").size() != 1) return result;
+        const auto child = result.at("children").front();
+        const auto op = child.value("op", "");
+        if ((op != "all" && op != "any") || !child.contains("children") ||
+            child.at("children").empty()) return result;
+        Json children = Json::array();
+        for (const auto& part : child.at("children")) {
+            Json negated = {{"op", "not"}, {"children", Json::array({part})}};
+            for (const char* key : {"sourceText", "conditionText"})
+                if (part.contains(key)) negated[key] = part.at(key);
+            if (negated.contains("conditionText"))
+                negated["conditionText"] = negated.at("conditionText").get<std::string>() + "除外";
+            children.push_back(std::move(negated));
+        }
+        return Json{{"op", op == "all" ? "any" : "all"}, {"children", std::move(children)},
+                    {"sourceText", result.value("sourceText", std::string{})},
+                    {"conditionText", result.value("conditionText", std::string{})}};
+    };
+    for (auto& clause : document.at("clauses")) {
+        auto& annotation = clause.at("conditionLogic");
+        if (annotation.at("annotation") == "explicit")
+            annotation["logic"] = expandExclusions(annotation.at("logic"));
+    }
     const auto& clauses = document.at("clauses");
     conditionTexts.resize(clauses.size());
     for (size_t i = 0; i < clauses.size(); ++i) {
