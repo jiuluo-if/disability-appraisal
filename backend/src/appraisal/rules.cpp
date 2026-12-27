@@ -3489,8 +3489,21 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                             detail["model"][key] = verdict->second.at(key);
             }
             conditions.push_back(std::move(detail));
-            if (evidenceDriven)
-                trace.push_back({{"conditionId", id + ":" + std::to_string(at)}, {"reason", reason}});
+            if (evidenceDriven) {
+                const auto proofState = conflicted || reason == "conflicting_condition_evidence" ? "conflict" :
+                    !result.met.has_value() ? "unknown" : *result.met ? "satisfied" : "contradicted";
+                const bool answered = std::any_of(checks.begin(), checks.end(), [&](const Json& check) {
+                    return check.is_object() && check.value("conditionId", std::string{}) == id + ":" + std::to_string(at);
+                });
+                const std::string execution = proofState == std::string("conflict") ? "source_conflict" :
+                    proofState != std::string("unknown") ? "verified" :
+                    reason == "condition_or_injury_binding_unresolved" ? "binding_unresolved" :
+                    reason == "quote_conflicted" ? "source_conflict" :
+                    reason == "quote_not_found" || reason == "invalid_citation" ? "citation_error" :
+                    !answered ? "not_answered_or_delivered" : "semantic_unverified";
+                trace.push_back({{"conditionId", id + ":" + std::to_string(at)}, {"reason", reason},
+                                 {"proofState", proofState}, {"executionState", execution}});
+            }
             return result;
         };
         if (verdict != indexed.end() && verdict->second.value("status", "") == "satisfied") {
