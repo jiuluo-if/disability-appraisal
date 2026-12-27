@@ -22,7 +22,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                  budget_probe=False, extraction_gap=False, nonselected_proof=False, count_comparison_tokens=False,
                  cross_checks=False, passage_split=False, duplicate_proof=False, retry_contract=False,
                  joint_comparison=False, direct_batch=False, silent_global=False, single_scope=False, global_split=False, compact_proof=False,
-                 unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False, allow_unverified=False, negative_split=False):
+                 unanswered_higher=False, independent_injury=False, independent_extra=False, image_only=False, allow_unverified=False,
+                 negative_split=False, negative_final_rejected=False):
         steps = []
         comparison_tokenizations = []
         retry_instructions = []
@@ -53,7 +54,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                                    (padding == "overflow" or '"sourcePassagesScoped"' not in content))
                     if negative_split and content.startswith("{"):
                         packet = json.loads(content)
-                        if "exclusionCandidates" in packet:
+                        if "exclusionCandidates" in packet and not packet.get("caseDecision"):
                             global_full = len(packet["exclusionCandidates"]) > 1
                     count = len(content) // (8 if padding else 2)
                     if negative_split and '"exclusionCandidates"' in content:
@@ -176,7 +177,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
                     if negative_split and "exclusionCandidates" in context:
-                        steps.append("negative_packet")
+                        steps.append("negative_case_decision" if context.get("caseDecision") else "negative_packet")
                         checks = []
                         for candidate in context["exclusionCandidates"]:
                             for leaf in leaves(candidate["logic"]):
@@ -187,7 +188,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                                     checks.append({"conditionId": leaf["conditionId"], "quote": negative,
                                         "passageId": passage["passageId"], "factIds": [],
                                         "relation": "contradiction", "rationale": "原文明确阴性"})
-                        output.update(status="not_minor", clauseId=None, checks=checks)
+                        output.update(status="insufficient" if context.get("caseDecision") and negative_final_rejected else "not_minor",
+                                      clauseId=None, checks=checks)
                     elif negative_split:
                         output.update(status="insufficient", clauseId=None, checks=[])
                     elif nonunion in ("empty_review", "silent_review"):
@@ -815,7 +817,10 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case("negative_split", negative_split=True)
         comparison = result["retrievalDiagnostics"]["exclusionComparison"]
         self.assertGreater(len(comparison["packetReviews"]), 1)
+        self.assertEqual(comparison["caseDecision"]["status"], "not_minor")
         self.assertEqual(result["status"], "not_minor")
+        rejected = self.run_case("negative_split", negative_split=True, negative_final_rejected=True)
+        self.assertNotEqual(rejected["status"], "not_minor")
 
     def test_clause_exclusion_survives_an_inconclusive_batch(self):
         result = self.run_case("negative_review")

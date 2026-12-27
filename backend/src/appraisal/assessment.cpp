@@ -3138,8 +3138,33 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             std::all_of(scope.begin(), scope.end(), [&](const Json& candidate) {
                                 return scopedIds.count(candidate.at("clauseId").get<std::string>()) != 0;
                             });
-                        globallyExcluded = sameScope &&
+                        const bool proofComplete = sameScope &&
                             confirmExclusions(material, scope, combined, &evidence, true, &exclusionValidation, &exclusionQuotes);
+                        // Packet decisions establish condition witnesses.
+                        // A case-level conclusion still requires a model choice.
+                        if (proofComplete) {
+                            OrderedJson finalPacket = context;
+                            finalPacket.erase("otherCandidates");
+                            finalPacket["facts"] = OrderedJson::array();
+                            finalPacket["priorChecks"] = OrderedJson(combined);
+                            finalPacket["caseDecision"] = true;
+                            if (withinBudget(finalPacket.dump(), 11500)) {
+                                try {
+                                    for (const auto& id : ids) appendUnique(globalModelIds, id);
+                                    auto final = model.complete(Stage::Reference,
+                                        "根据全部原文和已核验的条件反证作全案选择。只有所有医学上合理适用的条例均已排除，"
+                                        "且检查范围覆盖本次全部损伤时才填not_minor，clauseId填null。"
+                                        "存在未解决的适用关系填review，材料不足填insufficient。"
+                                        "priorChecks为已核验见证，无需重复引用。", finalPacket.dump(), ids, grades, true);
+                                    exclusionComparison["caseDecision"] = final;
+                                    globallyExcluded = final.value("status", std::string{}) == "not_minor" &&
+                                        final.at("clauseId").is_null();
+                                } catch (const Error& error) {
+                                    if (error.code != "OUTPUT_TRUNCATED" && error.code != "CONTEXT_TOO_LONG" &&
+                                        error.code != "MODEL_CONTEXT_EXCEEDED") throw;
+                                }
+                            }
+                        }
                         if (!globallyExcluded)
                             exclusionValidation.push_back({{"reason", "exclusion_scope_unconfirmed"}});
                     } else exclusionValidation.push_back({{"reason", "exclusion_packet_unresolved"}});
