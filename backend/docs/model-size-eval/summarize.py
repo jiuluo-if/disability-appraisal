@@ -29,6 +29,11 @@ def normalize_scoring(row):
         row["exactMatch"] = int(strict_match(row.get("expectedStatus"), row.get("expectedGrade"),
                                              row.get("actualStatus"), row.get("actualGrade"),
                                              row.get("gradingMode") == "grade_only"))
+        row["statusMatch"] = (int(row.get("actualStatus") == row["expectedStatus"])
+                              if row.get("expectedStatus") is not None else None)
+    if "expectedGrade" in row and "actualGrade" in row:
+        row["gradeMatch"] = (int(row.get("actualGrade") == row["expectedGrade"])
+                             if row.get("expectedGrade") is not None else None)
     return row
 
 
@@ -270,6 +275,10 @@ def pipeline_metrics(rows):
     candidates = [r for r in graded if r.get("candidateHit") is not None]
     retained = [r for r in candidates if r.get("retainedHit") is not None]
     usage = [r["executionMetrics"] for r in rows if r.get("executionMetrics")]
+    clause_hits = [r["clauseHit"] for r in rows if r.get("clauseHit") is not None]
+    grade_hits = [r["gradeMatch"] for r in rows if r.get("gradeMatch") is not None]
+    stage_calls = [sum(u.get("calls", [])[i] if len(u.get("calls", [])) > i else 0 for u in usage)
+                   for i in range(4)]
     times = [r["elapsedSeconds"] for r in rows if not r.get("errorCode")]
     complete = [group for group in cases.values() if len(group) == group[0].get("repeatCount", 3)]
     rejected = [r for r in graded if r.get("correctModelRejected") is not None]
@@ -311,6 +320,8 @@ def pipeline_metrics(rows):
         "outputGradeErrors": output_errors,
         "outputGradeErrorRate": output_errors / len(outputs) if outputs else None,
         "jointStatusGradeMatchRate": sum(r["exactMatch"] for r in joint) / len(joint) if joint else None,
+        "finalClauseMatches": [sum(clause_hits), len(clause_hits)],
+        "gradeMatches": [sum(grade_hits), len(grade_hits)],
         "notMinorCases": len(negatives),
         "notMinorMatchRate": (sum(r.get("actualStatus") == "not_minor" and not r.get("actualGrade") for r in negatives)
                               / len(negatives) if negatives else None),
@@ -345,6 +356,8 @@ def pipeline_metrics(rows):
         "gradedMaterialInsufficient": sum(r.get("expectedStatus") == "insufficient" and bool(r.get("actualGrade"))
                                           for r in rows),
         "modelCalls": sum(sum(u.get("calls", [])) for u in usage),
+        "meanModelCalls": sum(sum(u.get("calls", [])) for u in usage) / len(usage) if usage else None,
+        "modelCallsByStage": dict(zip(("transcribe", "extract", "review", "reference"), stage_calls)),
         "medianSeconds": round(statistics.median(times), 2) if times else None,
         "p95Seconds": round(percentile(times, .95), 2) if times else None,
         "promptTokens": sum(u.get("promptTokens", 0) for u in usage),
@@ -452,8 +465,8 @@ def main():
     lines.extend(["", "## 判级与调用指标", "",
                   "按评估类型分别统计。等级符合率仅反映参考标签，不能证明专业鉴定准确率。"
                   "错级率与拒判率以参考可判级样本为分母。调用与 Token 仅统计记录了用量的运行。", "",
-                  "| 配置 / 类型 | 正确等级输出率 | 错级率 | 拒判率 | 否定符合率 | 错误放行数 | 错误否定数 | 调用数 | 输入 / 输出 Token | 用量记录数 |",
-                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
+                  "| 配置 / 类型 | 条例命中 | 等级命中 | 正确等级输出率 | 错级率 | 拒判率 | 否定符合率 | 错误放行数 | 错误否定数 | 调用数 / 均值 | 输入 / 输出 Token | 用量记录数 |",
+                  "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"])
     for model in model_order:
         by_type = defaultdict(list)
         for row in by_model[model]:
@@ -463,11 +476,14 @@ def main():
             rate = lambda key: f"{metrics[key]:.1%}" if metrics[key] is not None else "—"
             usage = metrics["usageRuns"]
             calls = metrics["modelCalls"] if usage else "—"
+            mean_calls = f"{metrics['meanModelCalls']:.2f}" if usage else "—"
+            matches = lambda key: f"{metrics[key][0]}/{metrics[key][1]}" if metrics[key][1] else "—"
             tokens = f"{metrics['promptTokens']} / {metrics['completionTokens']}" if usage else "—"
-            lines.append(f"| {configuration_label(model)} / {kind} | {rate('correctGradeCoverage')} "
+            lines.append(f"| {configuration_label(model)} / {kind} | {matches('finalClauseMatches')} "
+                         f"| {matches('gradeMatches')} | {rate('correctGradeCoverage')} "
                          f"| {rate('wrongGradeRateAmongGradable')} | {rate('refusalRateAmongGradable')} "
                          f"| {rate('notMinorMatchRate')} | {metrics['falseRelease']} | {metrics['falseNotMinor']} "
-                         f"| {calls} | {tokens} | {usage} |")
+                         f"| {calls} / {mean_calls} | {tokens} | {usage} |")
     lines.extend(["", "## 成对模型差异", "", "正值表示后一模型更符合历史标签。按同一病例配对并按簇重采样。",
                   "unknown-settings 表示未记录推理配置，无法据此确认同配置对照。配置记录由运行者提供。", ""])
     lines.append("| 对比 | 加权等级准确率差 | 95% CI | 配对样本/簇 |" if grade_only else "| 对比 | 完全一致率差 | 95% CI | 配对样本/簇 |")
