@@ -2044,6 +2044,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         if (evidenceDriven) {
             Json comparison = nullptr;
             Json comparisonRounds = Json::array();
+            Json revokedProposals = Json::array();
             Json targetedReviewResults = Json::array();
             size_t chosen = 0;
             bool comparisonValid = false;
@@ -2051,7 +2052,55 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool rebuildComparison;
             do {
             rebuildComparison = false;
+            // Only a verified conflict on the same source witness can
+            // invalidate a saved proof. Missing later answers do not.
+            std::set<std::string> disputedIds;
+            for (const auto& conflict : evidence.conflicts)
+                for (const auto& fid : conflict.value("factIds", Json::array()))
+                    if (fid.is_string()) disputedIds.insert(fid.get<std::string>());
+            for (size_t previous = 0; previous != disputedIds.size();) {
+                previous = disputedIds.size();
+                for (const auto& fact : evidence.facts)
+                    if (std::any_of(fact.parents.begin(), fact.parents.end(),
+                                    [&](const std::string& id) { return disputedIds.count(id); }))
+                        disputedIds.insert(fact.id);
+            }
+            std::set<std::string> disputedKeys;
+            for (const auto& fact : evidence.facts)
+                if (disputedIds.count(fact.id) && !fact.source.empty() && !fact.event.empty() &&
+                    fact.event.front() != 'U' && !fact.injuryEntity.empty())
+                    disputedKeys.insert(comparisonFactKey(fact).dump());
+            if (!disputedKeys.empty()) {
+                for (auto it = proposals.begin(); it != proposals.end();) {
+                    const auto& ref = it->decision.refs.front();
+                    auto disputedPath = [&](const Json& path) {
+                        for (const auto& condition : path)
+                            for (const auto& fid : condition.at("factIds"))
+                                for (const auto& fact : it->evidence->facts)
+                                    if (fid == fact.id && disputedKeys.count(comparisonFactKey(fact).dump()))
+                                        return true;
+                        return false;
+                    };
+                    bool disputed = disputedPath(ref.at("conditions"));
+                    if (disputed && ref.contains("proofAlternatives"))
+                        for (const auto& path : ref.at("proofAlternatives"))
+                            if (!disputedPath(path)) { disputed = false; break; }
+                    if (!disputed) { ++it; continue; }
+                    const auto id = ref.at("id").get<std::string>();
+                    revokedProposals.push_back({{"clauseId", id}, {"reason", "disputed_source_witness"}});
+                    markPotential(id, it->decision.grade.get<std::string>(), false);
+                    it = proposals.erase(it);
+                }
+            }
             comparison = nullptr;
+            if (proposals.empty() && !revokedProposals.empty()) {
+                bestDecision = baseDecision;
+                bestDecision.status = "needs_review";
+                bestDecision.grade = nullptr;
+                bestDecision.refs = Json::array();
+                comparison = {{"validationReason", "disputed_source_witness"}};
+                break;
+            }
             // One clause can have distinct proofs for different injuries.
             // Preserve them until comparison instead of dropping later batches.
             std::set<std::string> uniqueProposals;
@@ -2920,6 +2969,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             decision.diagnostics["verifiedConditionProofCount"] = std::move(proofCounts);
             decision.diagnostics["validatedProposals"] = std::move(validatedProposals);
+            decision.diagnostics["revokedProposals"] = std::move(revokedProposals);
             decision.diagnostics["categoryExpansion"] = categoryExpansion;
             decision.diagnostics["deferredGlobalReviewClauseIds"] = deferredGlobalReviews;
             Strings batchModelIds;
