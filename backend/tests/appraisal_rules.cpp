@@ -1103,6 +1103,17 @@ int main(int argc, char** argv) {
                 {"relation", "direct"}, {"quote", quote}, {"passageId", passage->id()},
                 {"factIds", Json::array()}, {"rationale", "核对同一损伤的复查记录"}}});
             const auto result = confirmModelClause(standard, material, evidence, "5.9.3.g", checks, true);
+            if (expected && result.status == "preliminary") {
+                const auto proofs = result.diagnostics.value("validatedConditionProofs", Json::array());
+                const bool retained = std::any_of(proofs.begin(), proofs.end(), [](const Json& proof) {
+                    return proof.at("check").at("conditionId") == "5.9.3.g:1" &&
+                           proof.at("state") == "satisfied" && !proof.at("facts").empty();
+                });
+                if (!retained) {
+                    std::cerr << "A satisfied negation must retain its source-backed negative witness\n";
+                    ++failures;
+                }
+            }
             if ((result.status == "preliminary") != expected) {
                 std::cerr << "Negated conditions require explicit, scoped exclusion evidence "
                           << result.diagnostics.value("conditionValidation", Json::array()).dump() << '\n';

@@ -4075,7 +4075,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                         for (const auto* fact : path.facts) used.insert(fact->id);
                     Json witnesses = Json::array();
                     for (const auto& fact : evidence.facts)
-                        if (used.count(fact.id) && (result.met == true ? fact.eligible : fact.certainty == "excluded") && !quote.empty() &&
+                        if (used.count(fact.id) && (result.met == true ? fact.eligible || (op == "not" && fact.certainty == "excluded")
+                                                                        : fact.certainty == "excluded") && !quote.empty() &&
                             (fact.evidence == quote || contains(fact.evidence, quote)) &&
                             std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
                                 return ref.value("passageId", std::string{}) == passage;
