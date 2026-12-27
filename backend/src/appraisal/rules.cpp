@@ -3812,15 +3812,44 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     // leaf. Evaluate the condition tree against the resulting evidence set
     // so an earlier compatible leaf can use the same fact as well.
     const auto initialFactCount = evidence.facts.size();
+    // Recording a quote can also link an existing fact to a cause or injury.
+    // Such changes affect origin compatibility even when no fact was appended.
+    struct FactScope {
+        std::string injury;
+        Strings parents;
+        bool eligible;
+        Json refs;
+    };
+    std::vector<FactScope> initialScopes;
+    if (evidenceDriven)
+        for (const auto& fact : evidence.facts)
+            initialScopes.push_back({fact.injuryEntity, fact.parents, fact.eligible, fact.refs});
     const auto initialDiagnostics = decision.diagnostics;
     auto met = evaluateModel(root);
-    if (evidenceDriven && evidence.facts.size() != initialFactCount) {
+    bool scopeChanged = evidence.facts.size() != initialFactCount;
+    if (evidenceDriven && !scopeChanged)
+        for (size_t i = 0; i < initialScopes.size(); ++i)
+            if (initialScopes[i].injury != evidence.facts[i].injuryEntity ||
+                initialScopes[i].parents != evidence.facts[i].parents ||
+                initialScopes[i].eligible != evidence.facts[i].eligible ||
+                initialScopes[i].refs != evidence.facts[i].refs) {
+                scopeChanged = true;
+                break;
+            }
+    if (evidenceDriven && scopeChanged) {
         met = {};
         index = 0;
         conditions = Json::array();
         trace = Json::array();
+        const auto discoveredMeasurements = decision.diagnostics.value("targetedMeasurements", Json::array());
         decision.diagnostics = initialDiagnostics;
         met = evaluateModel(root);
+        for (const auto& measurement : discoveredMeasurements) {
+            auto& retained = decision.diagnostics["targetedMeasurements"];
+            if (retained.is_null()) retained = Json::array();
+            if (std::find(retained.begin(), retained.end(), measurement) == retained.end())
+                retained.push_back(measurement);
+        }
     }
     if (evidenceDriven)
         decision.diagnostics["conditionValidation"] = std::move(trace);
