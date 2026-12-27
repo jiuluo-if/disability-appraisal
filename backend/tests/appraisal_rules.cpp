@@ -1536,6 +1536,25 @@ int main(int argc, char** argv) {
         }
     }
     {
+        auto standard = catalog("injury");
+        for (auto& clause : standard.document["clauses"])
+            if (clause.at("id") == "5.9.2.l")
+                clause["conditionLogic"] = {{"annotation", "explicit"}, {"logic", {
+                    {"op", "all"}, {"children", Json::array({
+                        Json{{"op", "condition"}, {"conditionText", "股骨骨折"}, {"sourceText", "股骨骨折"}, {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({"股骨骨折"})}}}},
+                        Json{{"op", "condition"}, {"conditionText", "右股骨骨折"}, {"sourceText", "右股骨骨折"}, {"factMatch", {{"field", "clinical_finding"}, {"values", Json::array({"右股骨骨折"})}}}}
+                    })}}}};
+        Material material(std::vector<Source>{{"description", normalize("右股骨骨折。")}}, "");
+        Evidence evidence;
+        Json checks = Json::array({{{"conditionId", "5.9.2.l:0"}, {"status", "satisfied"},
+            {"relation", "direct"}, {"quote", "右股骨骨折"}, {"passageId", material.passages.front().id()},
+            {"factIds", Json::array()}, {"rationale", "原文记载右股骨骨折"}}});
+        if (confirmModelClause(standard, material, evidence, "5.9.2.l", checks, true).status != "preliminary") {
+            std::cerr << "One explicit finding must support compatible conditions\n";
+            ++failures;
+        }
+    }
+    {
         const Strings order{"重伤一级", "重伤二级", "轻伤一级", "轻伤二级", "轻微伤"};
         if (gradeSelectionConsistent(order, "轻微伤", {"轻伤二级", "轻微伤"}) ||
             !gradeSelectionConsistent(order, "轻伤二级", {"轻伤二级", "轻微伤"}) ||
