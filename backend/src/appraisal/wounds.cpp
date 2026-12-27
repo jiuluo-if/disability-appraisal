@@ -19,6 +19,16 @@ int woundStart(const std::string& clause, int at) {
     if (sites.empty())
         return std::max(0, at - 12);
     const auto& last = sites.back();
+    // Do not carry a site across an unrelated examination or a new wound.
+    // A measurement-only continuation may retain the preceding wound site.
+    const auto following = slice16(before, last.end, length16(before));
+    const auto boundaries = matches(following, "[,、;]");
+    if (!boundaries.empty()) {
+        const auto prefix = slice16(before, last.start, last.end + boundaries.front().start);
+        const auto suffix = slice16(following, boundaries.back().end, length16(following));
+        if (matches(prefix, lesion, 1).empty() || !matches(suffix, lesion, 1).empty())
+            return last.end + boundaries.back().end;
+    }
     const auto separators = matches(firstChars(before, last.start), "[,、;]");
     if (!separators.empty())
         return separators.back().end;
@@ -528,7 +538,8 @@ std::vector<WoundTotal> woundTotals(const Source& source, const std::vector<Fact
                 face.push_back({f, location, location, {}, count});
             auto prefix = slice16(text, std::max(0, at - 28), at);
             auto ears = matches(prefix, "(" + sides + ")?(耳廓内|耳廓外|耳屏|耳垂|耳背|耳前|耳后|耳廓)");
-            if (!ears.empty() && test(f->evidence, "创口|伤口|裂口|裂创|裂伤|瘢痕|疤痕")) {
+            if (!ears.empty() && contains(f->evidence, ears.back().group[2]) &&
+                test(f->evidence, "创口|伤口|裂口|裂创|裂伤|瘢痕|疤痕")) {
                 auto gap = slice16(prefix, ears.back().end, length16(prefix));
                 if (length16(gap) <= 16 && !test(gap, "头皮|额部|颞部|面部|之后|复查|再次")) {
                     auto side = ears.back().group[1];

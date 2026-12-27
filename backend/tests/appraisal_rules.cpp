@@ -2093,6 +2093,34 @@ int main(int argc, char** argv) {
     {
         const auto& standard = catalog("injury");
         for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"面部瘢痕长1.6cm，另一处瘢痕长5.2cm。", false},
+                 {"面部瘢痕长5.2cm。", true}}) {
+            Material material(std::vector<Source>{{"description", normalize(quote)}}, "");
+            Evidence evidence;
+            const auto decision = confirmModelClause(standard, material, evidence, "5.2.4.a", Json::array(), true);
+            if ((decision.status == "preliminary") != expected) {
+                std::cerr << "A different wound must not inherit the first wound's site\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
+                 {"颈部划伤长6cm。", true}, {"颈部检查，划伤6cm。", false},
+                 {"颈部检查，前臂划伤6cm。", false}}) {
+            Material material(std::vector<Source>{{"description", normalize(quote)}}, "");
+            Evidence evidence;
+            const auto decision = confirmModelClause(standard, material, evidence, "5.5.5.d", Json::array(), true);
+            if ((decision.status == "preliminary") != expected) {
+                std::cerr << "A measurement must belong to the same anatomical finding\n";
+                ++failures;
+            }
+        }
+    }
+    {
+        const auto& standard = catalog("injury");
+        for (const auto& [quote, expected] : std::vector<std::pair<std::string, bool>>{
                  {"颈部擦伤面积5cm2。", true}, {"颈部擦伤面积3cm2。", false},
                  {"未见颈部擦伤面积5cm2。", false}, {"前臂擦伤面积5cm2。", false},
                  {"颈部擦伤面积5cm2。颈部擦伤面积3cm2。", false}}) {

@@ -782,6 +782,48 @@ bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<
     if (field == "aggregate_wound_length_cm" && predicate.contains("evidenceGroups"))
         for (const auto& group : predicate.at("evidenceGroups"))
             scalp |= std::find(group.begin(), group.end(), "头皮") != group.end();
+    // A scoped measurement must identify its subject and reading in the
+    // same source statement. Broad extracted quotations can span unrelated
+    // examinations or injuries. Aggregates and parser-linked joint readings
+    // have separate scope validation below.
+    if (predicate.contains("evidenceGroups") && predicate.at("evidenceGroups").size() > 1 &&
+        !(field.rfind("aggregate_", 0) == 0 && fact.field == field &&
+          fact.origin == FactOrigin::Parser && fact.parents.size() > 1) &&
+        !(field == "joint_function_loss_percent" && fact.origin == FactOrigin::Parser && fact.refs.size() > 1) &&
+        hasAny(fact.evidence, {",", "，", "、", ";", "；"})) {
+        bool scoped = false;
+        const auto parts = matches(fact.evidence, R"([^,，、;；。\n]+)");
+        const auto& groups = predicate.at("evidenceGroups");
+        auto hasIndicators = [&](const std::string& statement) {
+            return std::all_of(groups.begin(), groups.end(), [&](const Json& group) {
+                return std::any_of(group.begin(), group.end(), [&](const Json& term) {
+                    return term.is_string() && contains(statement, normalize(term.get<std::string>()));
+                });
+            });
+        };
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto& statement = parts[i].group[0];
+            const bool indicators = hasIndicators(statement);
+            if (!fact.number) continue;
+            for (const auto& reading : quantities(statement)) {
+                // A following pure measurement can continue the immediately
+                // preceding complete finding without introducing a new subject.
+                const bool continuation = i > 0 && hasIndicators(parts[i - 1].group[0]) &&
+                    !matches(slice16(statement, 0, reading.start),
+                             R"(^(?:长(?:度)?|宽(?:度)?|面积|深(?:度)?)(?:为|达)?\s*$)", 1).empty() &&
+                    slice16(statement, reading.end, length16(statement)).empty();
+                if (!indicators && !continuation) continue;
+                double value = quantityValue(reading.group[1]);
+                auto unit = reading.group[2];
+                if (unit == "厘米") unit = "cm";
+                if (unit == "平方厘米") unit = "cm2";
+                if (unit == "％") unit = "%";
+                if (unit == "mm") { unit = "cm"; value /= 10; }
+                if (unit == fact.unit && compare(value, "eq", *fact.number)) scoped = true;
+            }
+        }
+        if (!scoped) return false;
+    }
     const bool singleWound = fact.field == "wound_length_cm" && (field == "wound_length_cm" || scalp);
     if (!fact.number || (fact.unit != predicate.value("unit", "") && !(singleWound && fact.unit == "cross_region")))
         return false;
