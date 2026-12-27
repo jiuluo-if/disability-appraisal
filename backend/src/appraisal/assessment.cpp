@@ -24,7 +24,7 @@ constexpr char imagePrompt[] =
 const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
     return reviewBatch ? "集中复核reviewRequests中的候选，优先解决validation指出的未成立条件。"
                     "priorChecks是待核实的旧提议，须重新对照sourcePassages。"
-                    "verifiedChecks为已核验条件，无需重复输出；保留与其明确冲突的原文。"
+                    "verifiedProofs为已核验的正反证，无需重复输出；保留与其明确冲突的原文。"
                     "逐一处理本批请求。可成立时必须给出未解决条件的原文定位，无法成立时保留未知或明确反证。"
                     "单个已核实事实可用factId定位，quote和passageId可留空由程序回查。"
                     "依据原文核对医学语义和数值，选择全部必要条件成立的最高适用等级。"
@@ -53,7 +53,7 @@ const char* assessmentInstruction(bool reviewBatch, bool evidenceDriven) {
                     "relation说明原文与条件的关系。direct直接记载，synonym同义，subtype医学下位类型，"
                     "causal明确因果，contradiction明确矛盾，unknown未知，missing缺材料，conflict冲突。"
                     "direct表示原文直接满足全部限定，医学改写用synonym或subtype，因果用causal并引用伤因。"
-                    "rationale简述医学对应依据。facts的passageIds指向原文，quote逐字引用，factIds可为空。"
+                    "rationale简述医学对应依据。同一条件的同一引文只输出一次。facts的passageIds指向原文，quote逐字引用，factIds可为空。"
                     "若单个已核实事实足以定位证据，可只填该factId，quote和passageId留空由程序回查。"
                     "measurementPending表示数值待核，请定位包含部位、指标和实测值的连续原文，"
                     "在checks中给出quote及passageId，程序核算阈值。数值和时间阈值不得推断。"
@@ -643,15 +643,24 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool reviewOnly = false;
             bool pending = false;
             bool excluded = false;
-            Json verifiedChecks = Json::object();
-            Json verifiedAlternatives = Json::array();
-            Json exclusions = Json::array();
+            Json proofs = Json::array();
             Json reviewRequest = nullptr;
             bool reviewQueued = false;
             bool bindingPending = false;
             size_t reviewOrigin = 0;
         };
         std::map<std::string, CandidateState> candidateStates;
+        auto sameProof = [](const Json& a, const Json& b) {
+            for (const char* key : {"conditionId", "status", "relation", "quote", "passageId"})
+                if (a.value(key, std::string{}) != b.value(key, std::string{})) return false;
+            return a.value("factIds", Json::array()) == b.value("factIds", Json::array()) &&
+                   a.value("siteMapping", Json(nullptr)) == b.value("siteMapping", Json(nullptr));
+        };
+        auto saveProof = [&](const std::string& id, Json check) {
+            auto& proofs = candidateStates[id].proofs;
+            if (std::none_of(proofs.begin(), proofs.end(), [&](const Json& prior) { return sameProof(prior, check); }))
+                proofs.push_back(std::move(check));
+        };
         // Keep only independently validated semantic checks. The evidence
         // produced during a failed proposal lives in a trial copy, so carry
         // its source checks forward and validate them again in the next trial.
@@ -661,22 +670,19 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             const auto alternatives = result.diagnostics.value("validatedConditionAlternatives", Json::array());
             auto save = [&](const std::string& cid, Json check) {
                 check["conditionId"] = cid;
-                auto& state = candidateStates[id];
-                if (!state.verifiedChecks.contains(cid)) {
-                    state.verifiedChecks[cid] = std::move(check);
-                    return;
-                }
-                const auto same = [&](const Json& other) {
-                    return other.value("conditionId", std::string{}) == cid &&
-                        other.value("quote", std::string{}) == check.value("quote", std::string{}) &&
-                        other.value("passageId", std::string{}) == check.value("passageId", std::string{});
-                };
-                if (!same(state.verifiedChecks.at(cid)) &&
-                    std::none_of(state.verifiedAlternatives.begin(), state.verifiedAlternatives.end(), same))
-                    state.verifiedAlternatives.push_back(std::move(check));
+                check["status"] = "satisfied";
+                saveProof(id, std::move(check));
             };
             for (const auto& item : trace) {
                 const auto reason = item.value("reason", std::string{});
+                if (reason == "conflicting_condition_evidence") {
+                    const auto cid = item.value("conditionId", std::string{});
+                    for (const auto& check : checks)
+                        if (check.value("conditionId", std::string{}) == cid &&
+                            check.value("status", std::string{}) == "conflict")
+                            saveProof(id, check);
+                    continue;
+                }
                 if (reason != "semantic_supported" && reason != "measurement_verified") continue;
                 const auto cid = item.value("conditionId", std::string{});
                 bool hasAlternatives = false;
@@ -701,43 +707,28 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto restoreChecks = [&](const std::string& id, Json checks) {
             const auto saved = candidateStates.find(id);
             if (saved == candidateStates.end()) return checks;
-            for (const auto& [cid, check] : saved->second.verifiedChecks.items()) {
+            auto restore = [&](const Json& check) {
+                const auto cid = check.at("conditionId").get<std::string>();
+                const auto same = [&](const Json& item) { return sameProof(item, check); };
+                if (std::any_of(checks.begin(), checks.end(), same)) return;
                 auto current = std::find_if(checks.begin(), checks.end(), [&](const Json& item) {
                     return item.value("conditionId", std::string{}) == cid;
                 });
                 if (current == checks.end()) checks.push_back(check);
-                else if (current->value("status", std::string{}) == "satisfied") {
-                    // Preserve independently located witnesses for the same leaf.
-                    // The validator checks each witness and its injury binding.
+                else {
+                    // Replace an ungrounded proposal. Keep every grounded
+                    // witness and contradiction for the scoped validator.
                     const auto quote = normalize(current->value("quote", std::string{}));
                     const auto passage = current->value("passageId", std::string{});
                     const bool grounded = !quote.empty() && std::any_of(material.passages.begin(), material.passages.end(),
                         [&](const Passage& p) { return p.id() == passage && material.inScope(p) && contains(p.text, quote); });
-                    const bool distinct = quote != normalize(check.value("quote", std::string{})) ||
-                        passage != check.value("passageId", std::string{}) ||
-                        current->value("relation", std::string{}) != check.value("relation", std::string{});
-                    if ((grounded || current->value("relation", std::string{}) == "causal") && distinct)
-                        checks.push_back(check);
-                    else *current = check;
+                    const auto status = current->value("status", std::string{});
+                    if (status == "unknown" || (!grounded && current->value("relation", std::string{}) != "causal"))
+                        *current = check;
+                    else checks.push_back(check);
                 }
-                else if (current->value("status", std::string{}) != "contradicted") *current = check;
-                else {
-                    // Keep the verified support alongside a new contradiction
-                    // so the validator can require resolution of the conflict.
-                    checks.push_back(check);
-                }
-            }
-            for (const auto& check : saved->second.verifiedAlternatives) {
-                const auto cid = check.at("conditionId").get<std::string>();
-                const bool conflict = std::any_of(checks.begin(), checks.end(), [&](const Json& item) {
-                    return item.value("conditionId", std::string{}) == cid && item.value("status", std::string{}) == "contradicted";
-                });
-                const bool duplicate = std::any_of(checks.begin(), checks.end(), [&](const Json& item) {
-                    return item.value("conditionId", std::string{}) == cid && item.value("quote", std::string{}) == check.value("quote", std::string{}) &&
-                        item.value("passageId", std::string{}) == check.value("passageId", std::string{});
-                });
-                if (!conflict && !duplicate) checks.push_back(check);
-            }
+            };
+            for (const auto& check : saved->second.proofs) restore(check);
             return checks;
         };
         auto hasPotential = [&](const std::string& id) {
@@ -768,7 +759,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             return found != candidateStates.end() && found->second.excluded;
         };
         auto reviewCanAffect = [&](const Json& candidate, size_t bestRank) {
-            if (size_t(gradeRank(candidate.at("grade").get<std::string>())) <= bestRank) return true;
+            // An independent candidate at the same grade cannot change the
+            // case grade. Same-injury applicability is checked below.
+            if (size_t(gradeRank(candidate.at("grade").get<std::string>())) < bestRank) return true;
             const auto id = candidate.at("clauseId").get<std::string>();
             const auto state = candidateStates.find(id);
             // A queued review can carry medical support even when the model
@@ -780,6 +773,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                         state->second.reviewRequest.at("priorChecks"), material, evidence))) return false;
             const auto group = candidate.value("retrievalInjuryId", std::string{});
             for (const auto& proposal : proposals) {
+                if (!proposal.decision.grade.is_string() ||
+                    size_t(gradeRank(proposal.decision.grade.get<std::string>())) != bestRank) continue;
                 const auto& ref = proposal.decision.refs.front();
                 const auto found = retrievalGroups.find(ref.at("id").get<std::string>());
                 // A more specific clause for the same injury can change which
@@ -797,8 +792,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         auto reviewPacket = [&](const std::string& id) {
             Json packet = *reviewRequest(id);
             const auto& state = candidateStates.at(id);
-            if (!state.verifiedChecks.empty()) packet["verifiedChecks"] = state.verifiedChecks;
-            if (!state.verifiedAlternatives.empty()) packet["verifiedAlternatives"] = state.verifiedAlternatives;
+            if (!state.proofs.empty()) packet["verifiedProofs"] = state.proofs;
             return packet;
         };
         auto confirmSiteMappings = [&](const std::string& id, Json checks) {
@@ -819,20 +813,35 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         };
         bool globalNegativeProposed = false;
         Strings exclusionQuotes;
-        auto sameExclusion = [](const Json& prior, const Json& check) {
-            for (const char* key : {"conditionId", "status", "relation", "passageId", "quote"})
-                if (prior.value(key, std::string{}) != check.value(key, std::string{})) return false;
-            return true;
-        };
         auto rememberExclusions = [&](const Json& checks) {
             for (const auto& check : checks) {
                 const auto condition = check.value("conditionId", std::string{});
                 const auto separator = condition.rfind(':');
                 if (separator == std::string::npos) continue;
-                auto& exclusions = candidateStates[condition.substr(0, separator)].exclusions;
-                const bool duplicate = std::any_of(exclusions.begin(), exclusions.end(),
-                    [&](const Json& prior) { return sameExclusion(prior, check); });
-                if (!duplicate) exclusions.push_back(check);
+                const auto id = condition.substr(0, separator);
+                const Json* candidate = nullptr;
+                for (const auto& batch : batches)
+                    for (const auto& item : batch.candidates)
+                        if (item.at("clauseId").get_ref<const std::string&>() == id) candidate = &item;
+                if (!candidate) continue;
+                std::function<const Json*(const Json&)> locate = [&](const Json& node) -> const Json* {
+                    if (node.contains("children")) {
+                        for (const auto& child : node.at("children"))
+                            if (const auto* found = locate(child)) return found;
+                        return nullptr;
+                    }
+                    return node.value("conditionId", std::string{}) == condition ? &node : nullptr;
+                };
+                const auto* leaf = locate(candidate->at("logic"));
+                if (!leaf || (leaf->value("locked", false) && leaf->value("state", "") == "contradicted")) continue;
+                // A partial exclusion is reusable only after the same source
+                // and polarity checks as a complete exclusion.
+                Json scoped = {{"clauseId", id}, {"text", candidate->at("text")}, {"logic", *leaf}};
+                if (!confirmExclusions(material, Json::array({scoped}), Json::array({check}), &evidence)) continue;
+                auto exclusion = check;
+                exclusion["status"] = "contradicted";
+                exclusion["relation"] = "contradiction";
+                saveProof(id, std::move(exclusion));
             }
         };
         Json inputBatches = Json::array();
@@ -915,7 +924,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         }
         for (size_t batchIndex = 0; batchIndex < batches.size();) {
             const bool reviewBatch = batches[batchIndex].review;
-            if (reviewBatch && input.type == "injury" && !proposals.empty()) {
+            if (reviewBatch && !proposals.empty()) {
                 size_t bestRank = gradeOrder.size();
                 for (const auto& p : proposals)
                     if (p.decision.grade.is_string())
@@ -1183,7 +1192,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 context["sourcePassagesScoped"] = true;
                 if (context.contains("reviewRequests"))
                     for (auto& request : context["reviewRequests"])
-                        for (const char* field : {"priorChecks", "verifiedChecks", "verifiedAlternatives"}) {
+                        for (const char* field : {"priorChecks", "verifiedProofs"}) {
                             if (!request.contains(field)) continue;
                             auto& checks = request[field];
                             for (auto it = checks.begin(); it != checks.end();)
@@ -1212,7 +1221,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 const auto id = candidates.front().at("clauseId").get<std::string>();
                 if (reviewRequest(id)) {
                     const auto packet = reviewPacket(id);
-                    for (const char* field : {"priorChecks", "verifiedChecks", "verifiedAlternatives"})
+                    for (const char* field : {"priorChecks", "verifiedProofs"})
                         if (packet.contains(field))
                             for (const auto& check : packet.at(field))
                                 required.insert(check.value("passageId", std::string{}));
@@ -1438,8 +1447,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 };
                 findOptional(candidate->at("logic"));
                 Json pendingValidation = Json::array();
+                std::set<std::string> traced;
                 if (validation.is_array())
                     for (const auto& item : validation) {
+                        traced.insert(item.value("conditionId", std::string{}));
                         const auto reason = item.value("reason", std::string{});
                         // Leaf-level reasons already identify the missing work.
                         // A clause-wide incomplete marker adds no locator.
@@ -1452,6 +1463,36 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             pendingValidation.push_back(item);
                         }
                     }
+                std::function<void(const Json&)> unanswered = [&](const Json& node) {
+                    if (node.contains("children")) {
+                        for (const auto& child : node.at("children")) unanswered(child);
+                        return;
+                    }
+                    const auto cid = node.value("conditionId", std::string{});
+                    const auto state = node.value("state", std::string{});
+                    if (cid.empty() || traced.count(cid) || optionalAlternatives.count(cid) ||
+                        state == "satisfied" || state == "contradicted") return;
+                    failed.insert(cid);
+                    pendingValidation.push_back({{"conditionId", cid}, {"reason", "model_condition_unanswered"}});
+                };
+                unanswered(candidate->at("logic"));
+                auto& state = candidateStates[id];
+                // A source split may omit conditions from an earlier packet.
+                // Keep their unresolved tasks until a later packet actually
+                // resolves them, together with their original locators.
+                if (!state.reviewRequest.is_null()) {
+                    for (const auto& item : state.reviewRequest.at("validation")) {
+                        const auto cid = item.value("conditionId", std::string{});
+                        const bool resolved = std::any_of(state.proofs.begin(), state.proofs.end(), [&](const Json& proof) {
+                            const auto status = proof.value("status", std::string{});
+                            return proof.value("conditionId", std::string{}) == cid &&
+                                   (status == "satisfied" || status == "contradicted");
+                        });
+                        if (!cid.empty() && !traced.count(cid) && !optionalAlternatives.count(cid) && !resolved &&
+                            failed.insert(cid).second)
+                            pendingValidation.push_back(item);
+                    }
+                }
                 Json prior = Json::array();
                 for (const auto& check : checks) {
                     const auto cid = check.value("conditionId", std::string{});
@@ -1463,7 +1504,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         prior.push_back(std::move(locator));
                     }
                 }
-                auto& state = candidateStates[id];
                 const bool firstRequest = state.reviewRequest.is_null();
                 if (!state.reviewRequest.is_null()) {
                     // A clause may be split across source batches. Keep prior
@@ -1616,10 +1656,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         if (check.value("conditionId", std::string{}).rfind(id + ":", 0) == 0)
                             scopedChecks.push_back(check);
                     const bool citations = !scopedChecks.empty() && exclusionCitationsValid(scopedChecks);
+                    if (citations) rememberExclusions(scopedChecks);
                     const bool excluded = citations && confirmExclusions(material, Json::array({candidate}), scopedChecks, &evidence);
                     reviewValidation.push_back({{"clauseId", id}, {"reason", scopedChecks.empty() ? "no_checks" :
                         !citations ? "citation_outside_input" : excluded ? "excluded" : "exclusion_unconfirmed"}});
-                    if (excluded) markExcluded(id);
+                    if (excluded) {
+                        markExcluded(id);
+                    }
                 }
             }
             const auto quote = answer.value("evidenceQuote", std::string{});
@@ -1659,12 +1702,23 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 decision.diagnostics["modelChecks"] = answer.at("checks");
             }
             if (evidenceDriven) {
-                const auto scopedChecks = answer.at("status") == "not_minor" ? bindCitations(answer.at("checks"))
-                                                                            : Json::array();
+                auto scopedChecks = answer.at("status") == "not_minor" ? bindCitations(answer.at("checks"))
+                                                                        : Json::array();
+                const bool validNewExclusions = exclusionCitationsValid(scopedChecks);
+                if (answer.at("status") == "not_minor" && validNewExclusions)
+                    for (const auto& candidate : candidates) {
+                        const auto state = candidateStates.find(candidate.at("clauseId").get<std::string>());
+                        if (state == candidateStates.end()) continue;
+                        for (const auto& check : state->second.proofs)
+                            if (check.value("status", "") == "contradicted" &&
+                                std::none_of(scopedChecks.begin(), scopedChecks.end(),
+                                             [&](const Json& prior) { return sameProof(prior, check); }))
+                                scopedChecks.push_back(check);
+                    }
                 Json scopedExclusions = answer.at("status") == "not_minor"
                     ? exclusionScope(candidates, scopedChecks, &evidence) : Json::array();
                 const bool exclusionProposed = input.type == "injury" && answer.at("status") == "not_minor" &&
-                    exclusionCitationsValid(scopedChecks) &&
+                    validNewExclusions &&
                     (selected.is_null() || (selected.is_string() &&
                      std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end())) &&
                     !scopedExclusions.empty();
@@ -1681,7 +1735,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // A batch may establish a clause-level exclusion while still
                 // lacking enough evidence for a case-level negative. Preserve
                 // that proof for the global comparison without accepting it.
-                if (answer.at("status") != "not_minor") {
+                {
                     const auto bound = bindCitations(answer.at("checks"));
                     for (const auto& candidate : candidates) {
                         const auto id = candidate.at("clauseId").get<std::string>();
@@ -1689,8 +1743,9 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         const auto saved = candidateStates.find(id);
                         std::set<std::string> positiveConditions;
                         if (saved != candidateStates.end())
-                            for (const auto& item : saved->second.verifiedChecks.items())
-                                positiveConditions.insert(item.key());
+                            for (const auto& item : saved->second.proofs)
+                                if (item.value("status", "") == "satisfied")
+                                    positiveConditions.insert(item.at("conditionId").get<std::string>());
                         for (const auto& check : bound)
                             if (check.value("status", std::string{}) == "satisfied")
                                 positiveConditions.insert(check.value("conditionId", std::string{}));
@@ -1703,10 +1758,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 check.value("relation", std::string{}) == "contradiction")
                                 negatives.push_back(check);
                         }
-                        if (!negatives.empty() && exclusionCitationsValid(negatives) &&
-                            confirmExclusions(material, Json::array({candidate}), negatives, &evidence)) {
-                            markExcluded(id);
+                        if (!negatives.empty() && exclusionCitationsValid(negatives)) {
                             if (input.type == "injury") rememberExclusions(negatives);
+                            if (confirmExclusions(material, Json::array({candidate}), negatives, &evidence))
+                                markExcluded(id);
                         }
                     }
                 }
@@ -1878,7 +1933,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // A model may choose one clause without answering another
                 // medically supported, higher-grade candidate. Queue that
                 // unresolved proof once instead of treating silence as exclusion.
-                if (batchIndex == batches.size() && !proposals.empty()) {
+                if (batchIndex == batches.size()) {
                     size_t best = gradeOrder.size();
                     for (const auto& proposal : proposals)
                         if (proposal.decision.grade.is_string())
@@ -1888,7 +1943,18 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         for (const auto& candidate : batches[origin].candidates) {
                             const auto id = candidate.at("clauseId").get<std::string>();
                             const auto state = candidateStates.find(id);
-                            if (candidate.value("reviewOnly", false) || size_t(gradeRank(candidate.at("grade").get<std::string>())) >= best ||
+                            // A lower or equal grade can be the more specific
+                            // standard for the same injury. Compare applicability
+                            // before discarding it by nominal rank.
+                            const auto group = candidate.value("retrievalInjuryId", std::string{});
+                            const bool related = std::any_of(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
+                                const auto& ref = p.decision.refs.front();
+                                const auto found = retrievalGroups.find(ref.at("id").get<std::string>());
+                                return candidate.at("category") == ref.at("category") ||
+                                    (!group.empty() && found != retrievalGroups.end() && found->second == group);
+                            });
+                            if (candidate.value("reviewOnly", false) ||
+                                (size_t(gradeRank(candidate.at("grade").get<std::string>())) >= best && !related) ||
                                 isExcluded(id) || (state != candidateStates.end() &&
                                 (state->second.pending || !state->second.reviewRequest.is_null())) ||
                                 std::any_of(proposals.begin(), proposals.end(), [&](const ValidatedProposal& p) {
@@ -1954,7 +2020,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     reviewCandidates = std::move(unverified);
                     // Keep lower-grade clauses when they may be a more
                     // specific match for the same injury or category.
-                    if (input.type == "injury" && !proposals.empty()) {
+                    if (!proposals.empty()) {
                         size_t bestRank = gradeOrder.size();
                         for (const auto& p : proposals)
                             if (p.decision.grade.is_string())
@@ -1989,6 +2055,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         }
         if (evidenceDriven) {
             Json comparison = nullptr;
+            Json comparisonRounds = Json::array();
+            Json targetedReviewResults = Json::array();
             size_t chosen = 0;
             bool comparisonValid = false;
             std::set<std::string> targetedComparisons;
@@ -2008,15 +2076,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 if (proposal.decision.grade.is_string())
                     bestProposalRank = std::min(bestProposalRank, size_t(gradeRank(proposal.decision.grade.get<std::string>())));
             bool pendingMayChangeGrade = false;
-            if (!proposals.empty())
-                for (const auto& batch : batches)
-                    for (const auto& candidate : batch.candidates)
-                        if (hasPotential(candidate.at("clauseId").get<std::string>()) && reviewCanAffect(candidate, bestProposalRank))
-                            pendingMayChangeGrade = true;
-            const bool hasProofAlternatives = std::any_of(proposals.begin(), proposals.end(), [](const ValidatedProposal& p) {
-                return p.decision.refs.front().contains("proofAlternatives");
-            });
-            const bool requiresExplicitComparison = !objectiveIds.empty() || additionalNeedsComparison || pendingMayChangeGrade || hasProofAlternatives;
+            for (const auto& batch : batches)
+                for (const auto& candidate : batch.candidates)
+                    if (hasPotential(candidate.at("clauseId").get<std::string>()) && reviewCanAffect(candidate, bestProposalRank))
+                        pendingMayChangeGrade = true;
+            // Alternative proofs of the same clause already establish the
+            // same grade. Compare clauses or unresolved applicability instead.
+            const bool requiresExplicitComparison = !objectiveIds.empty() || additionalNeedsComparison || pendingMayChangeGrade;
             for (const auto& id : objectiveIds) {
                 appendUnique(programConfirmedIds, id);
             }
@@ -2025,7 +2091,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             bool batchCompared = false;
             if (!batchSelectedClause.empty() && proposals.size() == 1 && uniqueProposals.size() == 1 &&
                 std::all_of(batches.begin(), batches.end(), [](const ModelBatch& batch) { return batch.passages.empty(); }) &&
-                !pendingMayChangeGrade && !hasProofAlternatives &&
+                !pendingMayChangeGrade &&
                 !additionalNeedsComparison && !inputBatches.empty()) {
                 std::set<std::string> sent;
                 for (const auto& batch : inputBatches)
@@ -2189,7 +2255,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         collect(candidate.at("logic"));
                         if (reviewRequest(id)) {
                             const auto request = reviewPacket(id);
-                            for (const auto* field : {"priorChecks", "verifiedChecks", "verifiedAlternatives"})
+                            for (const auto* field : {"priorChecks", "verifiedProofs"})
                                 if (request.contains(field))
                                     for (const auto& check : request.at(field))
                                         locations.insert(check.value("passageId", std::string{}));
@@ -2287,6 +2353,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 const auto result = model.complete(Stage::Review, assessmentInstruction(true, true) +
                                     std::string("本批仅提供部分原文，缺少记录不能作为否定依据。"), packet.dump(),
                                     Strings{id}, Strings{candidate.at("grade").get<std::string>()}, true);
+                                targetedReviewResults.push_back({{"clauseId", id}, {"passageIds", visible}, {"result", result}});
                                 proposedGrade |= result.value("status", std::string{}) == "grade" &&
                                                  result.value("clauseId", Json(nullptr)) == id;
                                 for (const auto& check : result.at("checks"))
@@ -2301,6 +2368,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             reviewPassages(passages);
                             checks = confirmSiteMappings(id, std::move(checks));
                             if (!proposedGrade && confirmExclusions(material, Json::array({candidate}), checks, &evidence)) {
+                                rememberExclusions(checks);
                                 markExcluded(id);
                                 rebuildComparison = true;
                             } else {
@@ -2350,13 +2418,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             "比较已核验的choices与仍待核的clauses。待核条例仅在全部必要条件有原文支持时才可选。"
                             "若选择待核条例，checks填写其未解决条件的逐字原文、passageId、relation和rationale。"
                             "已核验条件直接复用。确定主参考条例时status填grade且clauseId填该条例编号。"
-                            "reviewRequests中的verifiedChecks无需重复引用，程序将重新核验。"
+                            "reviewRequests中的verifiedProofs无需重复引用，程序将重新核验。"
                             "choices中state为satisfied的条件及measurements数值已核验，结合原文归属比较适用关系。"
                             "distinctMinimum表示组内至少需要该数量的不同关节，limbGroups限定同一肢体。"
                             "requirement为已核验条件的阈值，verifiedMinimum为证据可确认的数量下界。"
                             "sourcePassages提供已引用证据的原文语境。"
                             "sourcePassagesScoped为true时仅提供相关引文语境，缺少证据不能作为反证。"
-                            "checks可同时填写其他待核条例已找到的条件证据或明确反证，缺材料填unknown。"
+                            "checks可同时填写其他待核条例已找到的条件证据或明确反证，缺材料填unknown。同一条件的同一引文只输出一次。"
                             "无法确定较重候选适用关系时status填review且clauseId为null。"
                             "同一损伤选择实际适用的最高等级，独立损伤分别核对。已核验条例无需重复引文。",
                             comparisonContext.dump(), allowed, grades, true);
@@ -2380,12 +2448,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             if (comparison.value("status", std::string{}) == "grade" && selectedClause == otherId) continue;
                             const auto checks = locatedChecks(otherId);
                             if (checks.empty()) continue;
+                            rememberExclusions(checks);
                             Json validation = Json::array();
                             const bool excluded = confirmExclusions(material, Json::array({alternative}), checks,
                                                                     &evidence, false, &validation);
                             comparison["pendingExclusions"].push_back({{"clauseId", otherId}, {"excluded", excluded},
                                                                       {"validation", validation}});
-                            if (excluded) markExcluded(otherId);
+                            if (excluded) {
+                                rememberExclusions(checks);
+                                markExcluded(otherId);
+                            }
                             else {
                                 // A comparison can also supply a complete proof for a
                                 // nonselected candidate. Retain it for the next global
@@ -2403,7 +2475,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 }
                             }
                         }
-                        if (rebuildComparison) continue;
                         if (comparison.value("status", std::string{}) == "grade" && selectedClause.is_string()) {
                             const auto id = selectedClause.get<std::string>();
                             auto candidate = std::find_if(pending.begin(), pending.end(),
@@ -2414,6 +2485,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     confirmSiteMappings(id, locatedChecks(id)), material, trial);
                                 const auto restored = restoreChecks(id, checks);
                                 auto verified = confirmModelClause(standard, material, trial, id, restored, true);
+                                rememberChecks(id, restored, verified);
                                 comparison["pendingValidation"] = verified.diagnostics;
                                 if (verified.status == "preliminary") {
                                     appendUnique(programConfirmedIds, id);
@@ -2421,6 +2493,10 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                     clearPotential(id);
                                 }
                             }
+                        }
+                        if (rebuildComparison) {
+                            comparisonRounds.push_back(comparison);
+                            continue;
                         }
                     } else comparison = model.complete(Stage::Reference,
                         "比较已核验的候选条例和条件证据，区分同一损伤、独立损伤及更具体的适用条件。"
@@ -2750,18 +2826,27 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             Json exclusionValidation = Json::array();
             Json exclusionChecks = Json::array();
             for (const auto& [id, state] : candidateStates)
-                for (const auto& check : state.exclusions) exclusionChecks.push_back(check);
+                for (const auto& check : state.proofs)
+                    if (check.value("status", "") == "contradicted") exclusionChecks.push_back(check);
             // A plausible unresolved injury clause prevents a global negative
             // conclusion even when a different batch supplied exclusions.
             bool globallyExcluded = !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
                                     && std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
                                         return entry.second.pending;
                                     });
-            if (globallyExcluded) {
+            const bool reviewExclusion = !haveAccepted && input.type == "injury" &&
+                std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
+                    return entry.second.pending;
+                });
+            if (reviewExclusion) {
                 Json allCandidates = Json::array();
                 for (const auto& batch : batches)
                     for (const auto& candidate : batch.candidates)
                         allCandidates.push_back(candidate);
+                // Deferred retrieval is a scheduling decision. Its supported
+                // clauses still participate in the global negative proof.
+                for (const auto& candidate : deferredCandidates)
+                    allCandidates.push_back(candidate);
                 // Rebuild the scope globally, including partially supported
                 // alternatives from batches that did not propose exclusion.
                 auto globalScope = exclusionScope(allCandidates, exclusionChecks, &evidence);
@@ -2802,7 +2887,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 OrderedJson context = {{"assessmentType", input.type}, {"otherCandidates", otherCandidates},
                                        {"exclusionCandidates", scoped}, {"sourcePassages", passages}, {"facts", facts},
                                        {"priorChecks", OrderedJson(exclusionChecks)}};
-                if (!globallyExcluded && !ids.empty() && withinBudget(context.dump(), 11500)) {
+                // Extraction may have missed an explicit counterexample in the
+                // source. Let the model inspect the original passages for the
+                // medically relevant scope even without a prior negative proposal.
+                // The result still requires independent global proof validation.
+                if (!globallyExcluded && !ids.empty() && !passages.empty() && withinBudget(context.dump(), 11500)) {
                     try {
                         for (const auto& id : ids)
                             appendUnique(globalModelIds, id);
@@ -2826,7 +2915,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (exclusionComparison.is_object() && exclusionComparison.at("status") == "not_minor") {
                         Json checks = exclusionChecks;
                         for (const auto& check : exclusionComparison.at("checks"))
-                            if (std::none_of(checks.begin(), checks.end(), [&](const Json& prior) { return sameExclusion(prior, check); }))
+                            if (std::none_of(checks.begin(), checks.end(), [&](const Json& prior) { return sameProof(prior, check); }))
                                 checks.push_back(check);
                         auto scope = exclusionScope(allCandidates, checks, &evidence);
                         std::set<std::string> permitted(ids.begin(), ids.end());
@@ -2852,8 +2941,17 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             decision.diagnostics.update(stages);
             decision.diagnostics["inputBatches"] = std::move(inputBatches);
             decision.diagnostics["globalComparison"] = std::move(comparison);
+            decision.diagnostics["comparisonRounds"] = std::move(comparisonRounds);
+            decision.diagnostics["targetedReviewResults"] = std::move(targetedReviewResults);
             decision.diagnostics["exclusionComparison"] = std::move(exclusionComparison);
             decision.diagnostics["exclusionValidation"] = std::move(exclusionValidation);
+            Json proofCounts = {{"satisfied", 0}, {"contradicted", 0}};
+            for (const auto& [id, state] : candidateStates)
+                for (const auto& proof : state.proofs) {
+                    const auto status = proof.value("status", std::string{});
+                    if (proofCounts.contains(status)) proofCounts[status] = proofCounts.at(status).get<int>() + 1;
+                }
+            decision.diagnostics["verifiedConditionProofCount"] = std::move(proofCounts);
             decision.diagnostics["validatedProposals"] = std::move(validatedProposals);
             decision.diagnostics["categoryExpansion"] = categoryExpansion;
             decision.diagnostics["deferredGlobalReviewClauseIds"] = deferredGlobalReviews;

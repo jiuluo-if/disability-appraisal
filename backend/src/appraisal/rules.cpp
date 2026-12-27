@@ -15,6 +15,17 @@ static bool medicalFact(const Fact& fact) {
     return fact.eligible && fact.field.rfind("age_at_", 0) != 0 && fact.field != "injury_date" &&
            fact.field != "assessment_date" && fact.field != "prior_injury" && fact.field != "other";
 }
+static int explicitSide(const std::string& text) {
+    const bool left = contains(text, "左"), right = contains(text, "右");
+    return left == right ? 0 : left ? -1 : 1;
+}
+static int factSide(const Fact& fact) {
+    if (fact.side == "left" || fact.side == "左" || fact.side == "左侧") return -1;
+    if (fact.side == "right" || fact.side == "右" || fact.side == "右侧") return 1;
+    if (fact.side == "both" || fact.side == "双" || fact.side == "双侧" || fact.side == "两侧" || fact.side == "total")
+        return 0;
+    return explicitSide(fact.evidence);
+}
 
 bool unresolvedGradeProposal(const Json& validation, bool unverifiedPrimary) {
     if (!validation.is_array())
@@ -22,7 +33,9 @@ bool unresolvedGradeProposal(const Json& validation, bool unverifiedPrimary) {
     return std::any_of(validation.begin(), validation.end(), [&](const Json& item) {
         const auto reason = item.value("reason", std::string{});
         return reason == "objective_satisfied" || reason == "semantic_supported" || reason == "measurement_verified" ||
-               reason == "quote_conflicted" || reason == "site_unconfirmed" || reason == "measurement_not_verified" ||
+               reason == "conflicting_condition_evidence" ||
+               reason == "quote_conflicted" || reason == "site_unconfirmed" || reason == "semantic_grounding_missing" ||
+               reason == "trauma_causation_unconfirmed" || reason == "measurement_not_verified" ||
                reason == "measurement_threshold_unconfirmed" || reason == "quantity_unconfirmed" || (unverifiedPrimary &&
                (reason == "semantic_unresolved" || reason == "citation_outside_input" ||
                 reason == "duplicate_condition_id" || reason == "invalid_condition_id"));
@@ -82,13 +95,16 @@ bool medicalPendingSupport(const Json& candidate, const Json& validation, const 
                     if (fact.id == fid && medicalFact(fact)) supported.insert(id);
         }
         if (reason != "semantic_supported" && reason != "measurement_verified" &&
+            reason != "conflicting_condition_evidence" &&
             reason != "measurement_not_verified" && reason != "measurement_threshold_unconfirmed" &&
             reason != "quote_conflicted" && reason != "semantic_unresolved" && reason != "site_unconfirmed" &&
+            reason != "semantic_grounding_missing" && reason != "trauma_causation_unconfirmed" &&
             reason != "quantity_unconfirmed") continue;
         for (const auto& check : checks) {
             if (check.value("conditionId", std::string{}) != id) continue;
             const auto relation = check.value("relation", std::string{});
             if (relation != "direct" && relation != "synonym" && relation != "subtype" && relation != "causal") continue;
+            if (reason == "trauma_causation_unconfirmed" && relation != "causal") continue;
             const auto quote = normalize(check.value("quote", std::string{}));
             const auto passage = check.value("passageId", std::string{});
             const auto text = leaf->second->value("text", std::string{});
@@ -246,9 +262,10 @@ bool historicalFinding(const std::string& evidence, const std::string& finding) 
 }
 
 constexpr char fractionPattern[] = R"((?<![0-9.])([0-9]{1,6})\s*/\s*([0-9]{1,6})(?![0-9]))";
+constexpr char decimalPattern[] = R"((?<![0-9.])([0-9]{1,6}\.[0-9]{1,6})(?![0-9.]))";
 
 bool hasQuantifiedRequirement(const std::string& text) {
-    if (!matches(text, fractionPattern, 2).empty()) return true;
+    if (!matches(text, fractionPattern, 2).empty() || !matches(text, decimalPattern, 1).empty()) return true;
     return !matches(text, R"((?:[0-9一二两三四五六七八九十]+(?:\.[0-9]+)?|[ⅠⅡⅢⅣⅤⅥ]+|[IVX]+)\s*(?:周|天|日|个月|月|年|级|度|平方厘米|厘米|cm2|cm|mm|dBHL|%|％|分|处|根|枚|节|只))", 1).empty();
 }
 
@@ -287,6 +304,19 @@ bool traumaCausationSupported(const std::string& quote, const std::string& conte
 }
 
 constexpr char quantityPattern[] = R"((?<![0-9.第])([0-9]{1,6}(?:\.[0-9]{1,4})?|[一二两三四五六七八九十]+)\s*(dBHL|平方厘米|厘米|cm2|cm|mm|个月|周|天|日|月|年|级|度|%|％|分|处|根|枚|节|只))";
+
+std::vector<Match> quantities(const std::string& text) {
+    auto result = matches(text, quantityPattern);
+    for (auto decimal : matches(text, decimalPattern, 1)) {
+        if (std::any_of(result.begin(), result.end(), [&](const Match& item) {
+                return decimal.start < item.end && item.start < decimal.end;
+            })) continue;
+        decimal.group.push_back(""); // Unitless readings, such as visual acuity.
+        result.push_back(std::move(decimal));
+    }
+    std::sort(result.begin(), result.end(), [](const Match& a, const Match& b) { return a.start < b.start; });
+    return result;
+}
 
 double quantityValue(const std::string& token) {
     if (!token.empty() && token.front() >= '0' && token.front() <= '9')
@@ -628,13 +658,17 @@ bool quantifiedSupport(const std::string& condition, const std::string& quote) {
         // Other numeric requirements in the same condition still need proof.
         auto remainder = condition;
         remainder.erase(remainder.find(required.group[0]), required.group[0].size());
-        if (!matches(remainder, quantityPattern, 2).empty())
+        if (!quantities(remainder).empty())
             return quantifiedSupport(remainder, quote);
         return true;
     }
-    const auto required = matches(condition, quantityPattern);
-    const auto measured = matches(quote, quantityPattern);
+    const auto required = quantities(condition);
+    const auto measured = quantities(quote);
     if (required.empty() || measured.empty())
+        return false;
+    // A unitless reading must have one unambiguous value in the cited scope.
+    if (std::any_of(required.begin(), required.end(), [](const Match& m) { return m.group[2].empty(); }) &&
+        std::count_if(measured.begin(), measured.end(), [](const Match& m) { return m.group[2].empty(); }) != 1)
         return false;
     auto operation = [](const std::string& text, const Match& match) {
         const auto before = slice16(text, std::max(0, match.start - 3), match.start);
@@ -779,6 +813,24 @@ bool fitsMeasurement(const Json& predicate, const Fact& fact, const std::vector<
             return false;
     }
     if (predicate.contains("evidenceGroups")) {
+        if (field == "aggregate_wound_length_cm" && fact.aggregateRegion == "face" && !fact.parents.empty()) {
+            if (!facialParentsSupportTotal(fact, facts)) return false;
+            Json findingGroups = Json::array();
+            for (const auto& group : predicate.at("evidenceGroups")) {
+                // A computed total need not contain the words used to report
+                // a total. Anatomical and lesion constraints still apply to
+                // every contributing wound.
+                const bool totalMarker = !group.empty() && std::all_of(group.begin(), group.end(), [](const Json& term) {
+                    return term.is_string() && hasAny(term.get<std::string>(), {"累计", "合计", "总计", "总长", "共长"});
+                });
+                if (!totalMarker) findingGroups.push_back(group);
+            }
+            for (const auto& id : fact.parents) {
+                const auto parent = std::find_if(facts.begin(), facts.end(), [&](const Fact& f) { return f.id == id; });
+                if (parent == facts.end() || !woundMatchesPredicate(*parent, findingGroups)) return false;
+            }
+            return true;
+        }
         // Region-specific wound lengths must name a concrete location in the measured quote.
         if (field == "wound_length_cm" && predicate["evidenceGroups"][0][0] == "肢体" &&
             !hasAny(fact.evidence, {"上肢", "上臂", "前臂", "肘", "腕", "手", "肩", "下肢", "髋", "大腿", "股", "膝",
@@ -941,7 +993,26 @@ bool counterexample(const Context& ctx, const Fact& fact) {
                     const auto comma = left ? p.text.rfind(',', left - 1) : std::string::npos;
                     const auto prefix = p.text.substr(comma == std::string::npos ? 0 : comma + 1,
                         left - (comma == std::string::npos ? 0 : comma + 1));
-                    negatedBoundary |= hasAny(prefix, {"未见", "未发现", "否认", "排除", "未证实", "可疑", "待核"});
+                    if (hasAny(prefix, {"未见", "未发现", "否认", "排除", "未证实", "可疑", "待核"})) {
+                        // A negative statement about an explicitly different
+                        // organ does not extend across the comma to this fact.
+                        const auto finding = fact.value.is_string() ? fact.value.get<std::string>() : fact.evidence;
+                        bool targetSite = false, prefixSite = false, sharedSite = false;
+                        for (const auto& group : anatomicalGroups()) {
+                            const auto mentions = [&](const std::string& text) {
+                                return std::any_of(group.begin(), group.end(), [&](const auto& site) { return contains(text, site); });
+                            };
+                            const bool target = mentions(finding), prior = mentions(prefix);
+                            targetSite |= target;
+                            prefixSite |= prior;
+                            sharedSite |= target && prior;
+                        }
+                        const int targetSide = factSide(fact);
+                        const int priorSide = explicitSide(prefix);
+                        const bool opposite = targetSide && priorSide && targetSide != priorSide &&
+                            !hasAny(prefix, {"除", "双侧", "两侧", "左右", "不排除"});
+                        negatedBoundary |= !opposite && (!targetSite || !prefixSite || sharedSite);
+                    }
                 }
                 if (left != std::string::npos && !negatedBoundary && left + boundary.size() <= pos)
                     start = std::max(start, left + boundary.size());
@@ -1089,6 +1160,15 @@ Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
     bool measured = node.contains("predicate");
     auto matchesFinding = [&](const Fact& fact) {
         const auto finding = node.value("conditionText", node.value("sourceText", std::string{}));
+        if (requiresInjuryLink(node)) {
+            const bool linked = std::any_of(ctx.material.passages.begin(), ctx.material.passages.end(), [&](const Passage& p) {
+                if (p.source != fact.source || !ctx.material.inScope(p)) return false;
+                const auto value = fact.value.is_string() ? fact.value.get<std::string>() : std::string{};
+                const auto& quote = !value.empty() && contains(p.text, value) ? value : fact.evidence;
+                return localCausalSupport(quote, p.text, true);
+            });
+            if (!linked) return false;
+        }
         if (matchWords(node.at("factMatch"), fact, finding)) return true;
         // An independently eligible, verbatim complete finding can be indexed
         // under another field. Do not infer quantities or causal relations.
@@ -1188,12 +1268,6 @@ Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
             no.proof.push_back(&f);
         }
     }
-    auto laterality = [](const Fact& f) {
-        if (f.side == "left" || f.side == "左" || f.side == "左侧") return -1;
-        if (f.side == "right" || f.side == "右" || f.side == "右侧") return 1;
-        const bool left = contains(f.evidence, "左"), right = contains(f.evidence, "右");
-        return left == right ? 0 : left ? -1 : 1;
-    };
     if (!conflictingJoints.empty()) {
         yes.proof.erase(std::remove_if(yes.proof.begin(), yes.proof.end(), [&](const Fact* f) {
             return conflictingJoints.count(jointKey(*f)) != 0;
@@ -1203,7 +1277,7 @@ Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
     for (const auto* positive : yes.proof)
         for (const auto* negative : localNegatives)
             if (positive->event == negative->event &&
-                (!laterality(*positive) || !laterality(*negative) || laterality(*positive) == laterality(*negative)))
+                (!factSide(*positive) || !factSide(*negative) || factSide(*positive) == factSide(*negative)))
                 ambiguous = true;
     if (sided) {
         for (auto* f : yes.proof)
@@ -1325,9 +1399,12 @@ Check leaf(const Json& node, const Context& ctx, bool compactDistinct = false) {
 }
 
 bool requiresInjuryLink(const Json& node) {
-    if (hasAny(node.value("sourceText", std::string{}),
-               {"遗留", "后遗", "该损伤", "该骨折", "损伤致", "骨折致", "导致", "所致", "继发"}))
-        return true;
+    for (const char* key : {"sourceText", "conditionText"}) {
+        const auto text = normalize(node.value(key, std::string{}));
+        if (text.rfind("致", 0) == 0 || hasAny(text,
+            {"遗留", "后遗", "该损伤", "该骨折", "损伤致", "骨折致", "导致", "所致", "继发"}))
+            return true;
+    }
     return node.contains("children") && std::any_of(node.at("children").begin(), node.at("children").end(),
         [](const Json& child) { return requiresInjuryLink(child); });
 }
@@ -1347,14 +1424,6 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
     const auto references = matches(relationText, R"(该(眼|耳|手|足|膝|髋|肩|肘|腕|踝))", 1);
     if (!linkedInjury && !references.empty())
         region = references.front().group[1];
-    auto side = [](const Fact* fact) -> std::string {
-        if (fact->side == "left" || fact->side == "右侧" || fact->side == "右")
-            return fact->side == "left" ? "left" : "right";
-        if (fact->side == "right" || fact->side == "左侧" || fact->side == "左")
-            return fact->side == "right" ? "right" : "left";
-        const bool left = contains(fact->evidence, "左"), right = contains(fact->evidence, "右");
-        return left == right ? std::string{} : left ? "left" : "right";
-    };
     auto anchor = std::find_if(checks.begin(), checks.end(), [&](const Check& check) {
         return std::any_of(check.proof.begin(), check.proof.end(), [&](const Fact* f) { return !eventFact(f); });
     });
@@ -1413,7 +1482,7 @@ bool sameOrigin(const std::vector<Check>& checks, bool sharedFact, bool linkedIn
                      !matches(first->evidence, R"((?:共|累计|合计)?\s*[0-9一二两三四五六七八九十]+\s*处)", 1).empty());
                 const bool sameRegion = !region.empty() && !first->injuryEntity.empty() && !f->injuryEntity.empty() &&
                     !first->event.empty() && first->event.front() != 'U' && first->event == f->event &&
-                    !side(first).empty() && side(first) == side(f) && contains(first->evidence, region) && contains(f->evidence, region);
+                    factSide(*first) != 0 && factSide(*first) == factSide(*f) && contains(first->evidence, region) && contains(f->evidence, region);
                 if (!first->injuryEntity.empty() && !f->injuryEntity.empty() &&
                     first->injuryEntity != f->injuryEntity && !sameRegion && !causalLink && !explicitCoordination)
                     return false;
@@ -1655,12 +1724,16 @@ Check tree(const Json& node, const Context& ctx, const std::string& relationText
         return cache->emplace(&node, leaf(node, ctx, compactDistinct)).first->second;
     }
     if (op == "not") {
-        if (node.contains("confirmedBy")) {
-            auto confirmed = leaf({{"factMatch", node["confirmedBy"]}}, ctx);
-            if (confirmed.met == true)
-                return confirmed;
-        }
         auto result = tree(node.at("children").at(0), ctx, {}, cache);
+        // An explicit excluded finding takes precedence over a broader
+        // confirmation. The latter can resolve an unknown child only.
+        if (node.contains("confirmedBy")) {
+            if (!result.met.has_value()) {
+                auto confirmed = leaf({{"factMatch", node["confirmedBy"]}}, ctx);
+                if (confirmed.met == true)
+                    return confirmed;
+            }
+        }
         if (result.met) {
             result.met = !*result.met;
             result.paths.clear();
@@ -1674,9 +1747,8 @@ Check tree(const Json& node, const Context& ctx, const std::string& relationText
     for (const auto& child : node.at("children")) {
         children.push_back(tree(child, ctx, {}, cache));
         const auto& result = children.back();
-        // A false conjunct decides the tree. At the root, an undisputed
-        // disjunction needs only its first complete proof. Nested disjunctions
-        // must retain alternatives for their parent's injury binding.
+        // Boolean retrieval needs only the first root proof. The model
+        // validator separately retains independent root alternatives.
         if ((op == "all" && result.met == false) ||
             (op == "any" && firstProofOnly && result.met == true &&
              (!result.proof.empty() || !result.paths.empty())))
@@ -2096,11 +2168,10 @@ bool semanticRelationSupported(const Json& node, const Json& check, const std::s
             return has(text) && has(quote);
         });
     };
+    // Direct evidence needs an observable match. A generic explanation such
+    // as "符合" cannot establish an unrelated clinical finding.
     if (matchingGroup(anatomicalGroups()) && matchingGroup(injuryTypeGroups()))
         return true;
-    // A direct proposal may describe a clinical sign in different words.
-    // A rationale may identify both findings without using a fixed relation word.
-    // The caller still checks the source, site, qualifiers and causal scope.
     const bool explains = (contains(rationale, normalize(quote)) && contains(rationale, normalize(text))) ||
         hasAny(rationale, {"属于", "符合", "对应", "等同", "表现为", "提示", "相当于"});
     return explains && semanticSite(text, quote);
@@ -2470,13 +2541,29 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
     std::set<std::string> medicalWitnesses;
     for (const auto& fact : evidence.facts)
         if (medicalFact(fact)) medicalWitnesses.insert(fact.id);
-    std::function<bool(const Json&)> hasVerifiedCondition = [&](const Json& node) {
-        if (node.contains("children"))
-            return std::any_of(node.at("children").begin(), node.at("children").end(), hasVerifiedCondition);
-        return node.value("state", "") == "satisfied" && node.contains("factIds") &&
+    // A witness in a disproved branch cannot make a different open branch
+    // medically supported. Keep the clause deferred until its path is relevant.
+    using PathSupport = std::pair<bool, bool>;
+    std::function<PathSupport(const Json&)> verifiedPath = [&](const Json& node) -> PathSupport {
+        if (node.contains("children")) {
+            const auto op = node.value("op", std::string{});
+            if (op == "not") return {true, false};
+            bool possible = op == "all" && !node.at("children").empty();
+            bool witness = false;
+            for (const auto& child : node.at("children")) {
+                const auto [open, supported] = verifiedPath(child);
+                possible = op == "any" ? possible || open : possible && open;
+                witness |= open && supported;
+            }
+            return {possible, possible && witness};
+        }
+        const auto state = node.value("state", std::string{});
+        const bool possible = !(node.value("locked", false) && state == "contradicted");
+        const bool witness = state == "satisfied" && node.contains("factIds") &&
             std::any_of(node.at("factIds").begin(), node.at("factIds").end(), [&](const Json& id) {
                 return id.is_string() && medicalWitnesses.count(id.get<std::string>()) != 0;
             });
+        return {possible, possible && witness};
     };
     Json rawIds = Json::array(), retainedIds = Json::array(), filtered = Json::array();
     for (const auto& entry : ranked) {
@@ -2525,7 +2612,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
             candidate["retrievalInjuryId"] = retrievalInjury;
         // Age and dates alone do not establish a relevant injury. Keep those
         // candidates available for grade-sensitive expansion as well.
-        if (!initialCandidates.count(entry.first) && !hasVerifiedCondition(logic) &&
+        if (!initialCandidates.count(entry.first) && !verifiedPath(logic).second &&
             !measurementCandidates.count(entry.first)) {
             if (deferred)
                 deferred->push_back(std::move(candidate));
@@ -2545,7 +2632,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
 
 Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* evidence) {
     Json scoped = Json::array();
-    if (!checks.is_array() || checks.empty())
+    if (!checks.is_array())
         return scoped;
     std::map<std::string, size_t> owners;
     std::set<size_t> selected;
@@ -2575,12 +2662,16 @@ Json exclusionScope(const Json& candidates, const Json& checks, const Evidence* 
     std::function<bool(const Json&)> supported = [&](const Json& node) {
         if (node.contains("children"))
             return std::any_of(node.at("children").begin(), node.at("children").end(), supported);
-        if (!node.value("locked", false) || node.value("state", "") != "satisfied" ||
+        const auto state = node.value("state", "");
+        if (!node.value("locked", false) || (state != "satisfied" && state != "contradicted") ||
             !node.contains("factIds") || node.at("factIds").empty()) return false;
         if (!evidence) return true;
         return std::any_of(node.at("factIds").begin(), node.at("factIds").end(), [&](const Json& id) {
             return std::any_of(evidence->facts.begin(), evidence->facts.end(), [&](const Fact& fact) {
-                return fact.id == id && medicalFact(fact);
+                const bool negativeMedical = state == "contradicted" && fact.certainty == "excluded" &&
+                    !fact.evidence.empty() && fact.field != "other" && fact.field != "prior_injury" &&
+                    fact.field != "injury_date" && fact.field != "assessment_date" && fact.field.rfind("age_at_", 0) != 0;
+                return fact.id == id && (medicalFact(fact) || negativeMedical);
             });
         });
     };
@@ -2873,6 +2964,7 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
 Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const Json& checks,
                             const Material& material, const Evidence& evidence) {
     std::set<std::string> unresolved;
+    std::set<std::string> conditions;
     std::set<std::string> alternativeSources;
     std::function<void(const Json&)> collect = [&](const Json& node) {
         if (node.contains("children")) {
@@ -2891,9 +2983,12 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             }
             for (const auto& child : node.at("children"))
                 collect(child);
-        } else if (node.contains("conditionId") && node.value("state", "") != "satisfied" &&
-                   node.value("state", "") != "contradicted")
-            unresolved.insert(node.at("conditionId").get<std::string>());
+        } else if (node.contains("conditionId")) {
+            const auto cid = node.at("conditionId").get<std::string>();
+            conditions.insert(cid);
+            if (node.value("state", "") != "satisfied" && node.value("state", "") != "contradicted")
+                unresolved.insert(cid);
+        }
     };
     bool bindingPending = false;
     for (const auto& candidate : candidates)
@@ -2911,7 +3006,7 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
         for (const auto& fid : check.at("factIds"))
             if (!fid.is_string() || !linkedFactForPassage(evidence, fid.get<std::string>(), passage, quote))
                 return false;
-        return !check.value("rationale", std::string{}).empty() && !hasAny(check.value("relation", std::string{}), {"unknown", "missing", "conflict"}) &&
+        return !check.value("rationale", std::string{}).empty() && !hasAny(check.value("relation", std::string{}), {"unknown", "missing"}) &&
                !check.value("relation", std::string{}).empty();
     };
     Json result = Json::array();
@@ -2926,7 +3021,8 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             const bool injuryBinding = bindingPending && check.value("status", "") == "satisfied" &&
                 hasAny(check.value("relation", std::string{}), {"direct", "synonym", "subtype", "causal"}) &&
                 grounded(check) && key.rfind(id + ":", 0) == 0;
-            if (!unresolved.count(key) && !possibleRebinding && !injuryBinding)
+            const bool conflict = conditions.count(key) && check.value("status", "") == "conflict" && grounded(check);
+            if (!unresolved.count(key) && !possibleRebinding && !injuryBinding && !conflict)
                 continue;
             auto [it, inserted] = positions.emplace(key, result.size());
             if (inserted)
@@ -2944,9 +3040,11 @@ Json selectUnresolvedChecks(const Json& candidates, const std::string& id, const
             }
             else if (!grounded(result[it->second]) && grounded(check))
                 result[it->second] = check;
-            else if (check.at("status") == "satisfied" && grounded(check) && grounded(result[it->second]) &&
+            else if ((check.at("status") == "satisfied" || check.at("status") == "contradicted") &&
+                     grounded(check) && grounded(result[it->second]) &&
                      (check.value("quote", std::string{}) != result[it->second].value("quote", std::string{}) ||
-                      check.value("passageId", std::string{}) != result[it->second].value("passageId", std::string{})) &&
+                      check.value("passageId", std::string{}) != result[it->second].value("passageId", std::string{}) ||
+                      check.value("factIds", Json::array()) != result[it->second].value("factIds", Json::array())) &&
                      std::find(result.begin(), result.end(), check) == result.end())
                 result.push_back(check);
         }
@@ -3006,6 +3104,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     };
     std::map<size_t, Json> indexed;
     std::map<size_t, std::vector<Json>> alternativeVerdicts;
+    std::set<size_t> conflictedConditions;
     auto checkInjury = [&](const Json& check) -> std::optional<std::string> {
         const auto quote = normalize(check.value("quote", std::string{}));
         const auto passage = check.value("passageId", std::string{});
@@ -3022,6 +3121,34 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
     Json scopedChecks = checks;
     std::map<std::string, std::set<std::string>> disputedInjuries;
     if (evidenceDriven) {
+        // A finding alone cannot prove a causal condition. When the model
+        // also supplies counterevidence, do not treat that unproved causal
+        // proposal as a competing proof and reject the entire condition.
+        for (auto it = scopedChecks.begin(); it != scopedChecks.end();) {
+            const auto& check = *it;
+            if (!check.is_object()) { ++it; continue; }
+            const auto cid = check.value("conditionId", std::string{});
+            bool unproved = false;
+            const auto prefix = id + ":";
+            size_t leaf = leaves.size();
+            if (check.value("status", "") == "satisfied" && cid.rfind(prefix, 0) == 0) {
+                const auto parsed = std::from_chars(cid.data() + prefix.size(), cid.data() + cid.size(), leaf);
+                if (parsed.ec == std::errc{} && parsed.ptr == cid.data() + cid.size() && leaf < leaves.size() &&
+                    (requiresInjuryLink(*leaves[leaf]) || check.value("relation", "") == "causal") &&
+                    std::any_of(checks.begin(), checks.end(), [&](const Json& other) {
+                        return other.is_object() && other.value("conditionId", std::string{}) == cid &&
+                               other.value("status", "") == "contradicted" && groundedQuote(other);
+                    })) {
+                    const auto quote = normalize(check.value("quote", std::string{}));
+                    const auto passage = check.value("passageId", std::string{});
+                    for (const auto& p : material.passages)
+                        if (p.id() == passage && material.inScope(p))
+                            unproved = !localCausalSupport(quote, p.text, requiresInjuryLink(*leaves[leaf]));
+                }
+            }
+            if (unproved) it = scopedChecks.erase(it);
+            else ++it;
+        }
         struct Scope {
             std::set<std::string> positive, negative;
             bool unbound = false;
@@ -3094,6 +3221,11 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             auto parsed = std::from_chars(key.data() + prefix.size(), key.data() + key.size(), index);
             if (parsed.ec != std::errc{} || parsed.ptr != key.data() + key.size() || index >= leaves.size())
                 return reject("invalid_condition_id");
+            if (check.value("status", "") == "conflict") {
+                if (groundedQuote(check))
+                    conflictedConditions.insert(index);
+                continue;
+            }
             if (check.value("status", "") == "satisfied" && check.value("relation", "") == "direct" && groundedQuote(check)) {
                 const auto quote = normalize(check.value("quote", std::string{}));
                 if (!exactLeaf(index, quote)) {
@@ -3123,6 +3255,16 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         auto [entry, inserted] = indexed.emplace(index, check);
         if (!inserted) {
             if (evidenceDriven && entry->second == check) continue;
+            // A verdict without a source passage cannot override a grounded
+            // verdict. The surviving check still undergoes full validation.
+            if (evidenceDriven) {
+                const bool oldGrounded = groundedQuote(entry->second);
+                const bool newGrounded = groundedQuote(check);
+                if (oldGrounded != newGrounded) {
+                    if (newGrounded) entry->second = check;
+                    continue;
+                }
+            }
             // Repeated grounded exclusions do not conflict with each other.
             // Keep a verdict so a later positive check still triggers review.
             if (evidenceDriven && entry->second.value("status", "") == "contradicted" &&
@@ -3142,6 +3284,14 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     if (newExact) entry->second = check;
                     continue;
                 }
+            }
+            // Unresolved opposing witnesses affect this condition's proof
+            // path. Another branch of an any-node can still be complete.
+            if (evidenceDriven && groundedQuote(entry->second) && groundedQuote(check) &&
+                ((entry->second.value("status", "") == "satisfied" && check.value("status", "") == "contradicted") ||
+                 (entry->second.value("status", "") == "contradicted" && check.value("status", "") == "satisfied"))) {
+                conflictedConditions.insert(index);
+                continue;
             }
             return reject("duplicate_condition_id");
         }
@@ -3170,10 +3320,12 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
             return combineChecks(node, children, &node == &root ? found->at("text").get<std::string>()
                                                                 : node.value("sourceText", std::string{}),
                                  &node == &root && evidence.conflicts.empty(),
-                                 &node == &root && (!alternativeVerdicts.empty() || independentWitnesses));
+                                 &node == &root && (op == "any" || !alternativeVerdicts.empty() || independentWitnesses));
         }
         const size_t at = index++;
         auto known = tree(node, ctx, {}, nullptr, &node == &root);
+        const bool conflicted = conflictedConditions.count(at) != 0;
+        if (conflicted) known = {};
         const auto disputed = disputedInjuries.find(id + ":" + std::to_string(at));
         if (known.met == true && disputed != disputedInjuries.end()) {
             auto isDisputed = [&](const Fact* fact) {
@@ -3193,7 +3345,7 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         // Recover a uniquely located, explicitly scoped measurement even if
         // the model omitted the citation. Reuse the same measurement parser
         // and tree evaluation used for model-located readings.
-        if (evidenceDriven && !known.met.has_value() && node.contains("predicate") &&
+        if (evidenceDriven && !conflicted && !known.met.has_value() && node.contains("predicate") &&
             node.at("predicate").contains("evidenceGroups") && !requiresInjuryLink(node) &&
             !hasAny(node.value("conditionText", std::string{}), {"致", "导致", "引起", "继发", "遗留"}) &&
             std::none_of(node.at("predicate").at("evidenceGroups").begin(),
@@ -3249,8 +3401,8 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
         Check resolved;
         if (known.met.has_value())
             resolved = known;
-        auto verdict = indexed.find(at);
-        std::string reason = known.met == true ? "objective_satisfied" :
+        auto verdict = conflicted ? indexed.end() : indexed.find(at);
+        std::string reason = conflicted ? "conflicting_condition_evidence" : known.met == true ? "objective_satisfied" :
                              known.met == false ? "objective_contradicted" : "semantic_unresolved";
         bool semanticAlternative = false;
         auto finish = [&](Check result) {
@@ -3324,7 +3476,30 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                     }
                 }
             }
-            if (known.met == true && (lockedCondition(node) || verdict->second.value("relation", "") == "causal")) {
+            if (evidenceDriven && node.at("op") == "not" && !known.met.has_value() &&
+                node.at("children").size() == 1 && node.at("children").front().at("op") == "condition") {
+                // Prove a negated leaf with the same explicit counterevidence
+                // validator used by exclusion review. Missing text is unknown.
+                const auto& child = node.at("children").front();
+                const auto finding = child.value("conditionText", child.value("sourceText", std::string{}));
+                Json leaf = {{"op", "condition"}, {"conditionId", id + ":" + std::to_string(at)}, {"text", finding},
+                             {"state", "unknown"}, {"locked", false}, {"factIds", Json::array()}};
+                Json clause = {{"clauseId", id}, {"text", finding}, {"logic", leaf}};
+                Json negative = check;
+                negative["status"] = "contradicted";
+                negative["relation"] = "contradiction";
+                if (confirmExclusions(material, Json::array({clause}), Json::array({negative}), &evidence)) {
+                    std::string failure;
+                    const auto factId = recordSemanticQuote(evidence, material, quote, passageId, &failure, false, true);
+                    auto fact = std::find_if(evidence.facts.begin(), evidence.facts.end(),
+                                             [&](const Fact& f) { return f.id == factId; });
+                    if (fact != evidence.facts.end()) {
+                        resolved.met = true;
+                        resolved.proof.push_back(&*fact);
+                        reason = "semantic_supported";
+                    } else reason = failure;
+                } else reason = "exclusion_unconfirmed";
+            } else if (known.met == true && (lockedCondition(node) || verdict->second.value("relation", "") == "causal")) {
                 resolved = known;
                 // A verified leaf may still need a source-backed causal path
                 // to another verified leaf. Retain the original witnesses.

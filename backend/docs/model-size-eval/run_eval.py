@@ -272,6 +272,7 @@ def replay_snapshot(cases, args):
     """Recheck stored proposals locally without calling an inference service."""
     by_id = {case["caseId"]: case for case in cases}
     totals, reasons, combined_reasons, semantic_inputs, seen_cases = Counter(), Counter(), Counter(), Counter(), set()
+    retrieval = Counter()
     with args.replay_snapshot.open(encoding="utf-8") as source:
         for line in source:
             if not line.strip():
@@ -287,18 +288,45 @@ def replay_snapshot(cases, args):
             diag = row.get("retrievalDiagnostics") or {}
             proposals, seen = [], set()
             by_clause = defaultdict(list)
-            for batch in diag.get("inputBatches") or []:
+            def add_checks(checks):
                 checks_by_clause = defaultdict(list)
-                for check in batch.get("checks") or []:
+                for check in checks:
                     cid = check.get("conditionId")
                     if isinstance(cid, str) and ":" in cid:
-                        checks_by_clause[cid.rsplit(":", 1)[0]].append(check)
+                        check = dict(check)
+                        relation = check.get("relation")
+                        if "status" not in check:
+                            check["status"] = ("contradicted" if relation == "contradiction" else
+                                               "satisfied" if relation in ("direct", "synonym", "subtype", "causal")
+                                               else "conflict" if relation == "conflict" else "unknown")
+                        group = checks_by_clause[cid.rsplit(":", 1)[0]]
+                        if check not in group:
+                            group.append(check)
                 for clause, checks in checks_by_clause.items():
                     key = json.dumps([clause, checks], sort_keys=True, ensure_ascii=False)
                     if key not in seen:
                         seen.add(key)
                         proposals.append({"clauseId": clause, "checks": checks})
                         by_clause[clause].append(checks)
+            for batch in diag.get("inputBatches") or []:
+                add_checks(batch.get("checks") or [])
+            def collect_checks(value):
+                if isinstance(value, dict):
+                    if isinstance(value.get("conditionId"), str) and "relation" in value:
+                        yield value
+                    model = value.get("model")
+                    if isinstance(model, dict) and "relation" in model and isinstance(value.get("conditionId"), str):
+                        yield dict(model, conditionId=value["conditionId"])
+                    for key, child in value.items():
+                        if key != "model":
+                            yield from collect_checks(child)
+                elif isinstance(value, list):
+                    for child in value:
+                        yield from collect_checks(child)
+            # Global and targeted reviews can supply evidence absent from the
+            # initial batch. Replay those witnesses as well.
+            for stage in ("globalComparison", "targetedReviewResults", "comparisonRounds", "validatedProposals"):
+                add_checks(collect_checks(diag.get(stage)))
             individual_count = len(proposals)
             for clause, groups in by_clause.items():
                 if len(groups) < 2:
@@ -306,8 +334,10 @@ def replay_snapshot(cases, args):
                 checks, fingerprints = [], set()
                 for group in groups:
                     for check in group:
-                        fingerprint = tuple(check.get(key) for key in
-                                            ("conditionId", "status", "relation", "passageId", "quote"))
+                        fingerprint = json.dumps(
+                            [check.get(key) for key in ("conditionId", "status", "relation", "passageId",
+                                                        "quote", "factIds", "siteMapping")],
+                            sort_keys=True, ensure_ascii=False)
                         if fingerprint not in fingerprints:
                             fingerprints.add(fingerprint)
                             checks.append(check)
@@ -324,6 +354,20 @@ def replay_snapshot(cases, args):
             result = json.loads(process.stdout)
             seen_cases.add(case["caseId"])
             totals["runs"] += 1
+            # Labels are used only here, after the rule process has returned.
+            # Deferred clauses are reachable in principle, not necessarily sent.
+            targets = set((case.get("referenceClauses") or {}).get("allowed") or [])
+            if case.get("referenceClause"):
+                targets.add(case["referenceClause"])
+            if targets:
+                initial = set(result.get("evidenceCandidateIds") or [])
+                deferred = set(result.get("deferredCandidateIds") or [])
+                retrieval["annotatedRuns"] += 1
+                retrieval["initialHit"] += bool(targets & initial)
+                retrieval["reachableHit"] += bool(targets & (initial | deferred))
+                retrieval["unreachable"] += not bool(targets & (initial | deferred))
+                retrieval["initialCandidates"] += len(initial)
+                retrieval["deferredCandidates"] += len(deferred)
             for index, proposal in enumerate(result["replay"]):
                 combined = index >= individual_count
                 totals["combinedProposals" if combined else "proposals"] += 1
@@ -345,7 +389,7 @@ def replay_snapshot(cases, args):
     if args.case_id and not set(args.case_id) <= seen_cases:
         raise ValueError("指定病例不在所选诊断快照中")
     totals["cases"] = len(seen_cases)
-    print(json.dumps({"mode": "offline-proposal-recheck", "counts": totals, "reasons": reasons,
+    print(json.dumps({"mode": "offline-proposal-recheck", "counts": totals, "retrieval": retrieval, "reasons": reasons,
                       "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}, ensure_ascii=False))
 
 

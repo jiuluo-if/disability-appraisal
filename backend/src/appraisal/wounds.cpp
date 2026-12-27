@@ -617,7 +617,23 @@ bool woundMatchesPredicate(const Fact& fact, const Json& groups) {
                 return std::any_of(group.begin(), group.end(), [&](const Json& alias) {
                     const auto& term = alias.get_ref<const std::string&>();
                     const auto& text = regional ? ctx.first : ctx.second;
-                    return contains(text, term) ||
+                    bool faceEquivalent = false;
+                    if (regional && test(term, faceSites) && test(text, faceSites)) {
+                        auto location = matches(text, faceSites, 1).front().group[0];
+                        auto target = matches(term, faceSites, 1).front().group[0];
+                        auto trimSite = [](std::string& value) {
+                            const std::string suffix = "部";
+                            if (value.size() > suffix.size() && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0)
+                                value.erase(value.size() - suffix.size());
+                            const std::string prefix = "面";
+                            if (value.size() > prefix.size() && value.compare(0, prefix.size(), prefix) == 0)
+                                value.erase(0, prefix.size());
+                        };
+                        trimSite(location);
+                        trimSite(target);
+                        faceEquivalent = !location.empty() && location == target;
+                    }
+                    return contains(text, term) || faceEquivalent ||
                            (term == "眼睑" && hasAny(text, {"下睑", "上睑"})) ||
                            (term == "口唇" && contains(text, "唇角"));
                 });
@@ -670,6 +686,25 @@ bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts)
                              std::max({1.0, std::abs(sum), std::abs(*total.number)});
     return separate && !overlappingScalpSites(sites, total.evidence) &&
            std::abs(sum - *total.number) <= tolerance;
+}
+
+bool facialParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts) {
+    // Only the source-based wound aggregation may establish this total.
+    if (total.origin != FactOrigin::Parser || total.field != "aggregate_wound_length_cm" ||
+        total.aggregateRegion != "face" || !total.number || total.parents.empty()) return false;
+    std::set<std::string> seen;
+    double sum = 0;
+    for (const auto& id : total.parents) {
+        if (!seen.insert(id).second) return false;
+        const auto parent = std::find_if(facts.begin(), facts.end(), [&](const Fact& f) { return f.id == id; });
+        if (parent == facts.end() || !parent->eligible || parent->field != "wound_length_cm" ||
+            parent->unit != "cm" || !parent->number || parent->event != total.event ||
+            parent->source != total.source || faceSite(*parent).empty()) return false;
+        sum += *parent->number * multiplicity(*parent);
+    }
+    const double tolerance = 8 * std::numeric_limits<double>::epsilon() *
+                             std::max({1.0, std::abs(sum), std::abs(*total.number)});
+    return std::abs(sum - *total.number) <= tolerance;
 }
 
 } // namespace appraisal

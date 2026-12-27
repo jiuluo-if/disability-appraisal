@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace appraisal {
@@ -178,12 +179,21 @@ void normalizeExtraction(Json& value) {
 void normalizeAssessmentChecks(Json& value) {
     auto normalizeChecks = [](Json& checks) {
         if (!checks.is_array()) return;
+        std::set<std::string> seen;
+        Json distinct = Json::array();
         for (auto& check : checks) {
             const auto relation = check.value("relation", std::string{});
-            check["status"] = relation == "contradiction" ? "contradicted" :
+            check["status"] = relation == "conflict" ? "conflict" : relation == "contradiction" ? "contradicted" :
                 (relation == "direct" || relation == "synonym" || relation == "subtype" || relation == "causal")
                     ? "satisfied" : "unknown";
+            // Repeated explanations of the same witness are one proof.
+            // Keep different relations, passages, facts and site mappings.
+            Json identity = Json::object();
+            for (const char* key : {"conditionId", "relation", "quote", "passageId", "factIds", "siteMapping"})
+                if (check.contains(key)) identity[key] = check.at(key);
+            if (seen.insert(identity.dump()).second) distinct.push_back(check);
         }
+        checks = std::move(distinct);
     };
     normalizeChecks(value["checks"]);
     if (value.contains("additionalSelections"))

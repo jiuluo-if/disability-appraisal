@@ -169,7 +169,46 @@ class GlobalAssessmentTest(unittest.TestCase):
                                         steps.append("rib_minimum")
                     output = {"status": "insufficient", "clauseId": None, "checks": [],
                               "reason": "待核", "additionalSelections": []}
-                    if unanswered_higher:
+                    if nonunion in ("empty_review", "silent_review"):
+                        if "5.9.2.c" in clauses:
+                            requests = [r for r in context.get("reviewRequests", []) if r["clauseId"] == "5.9.2.c"]
+                            if requests:
+                                if nonunion == "empty_review" and not any(v.get("reason") == "model_condition_unanswered" for v in requests[0]["validation"]):
+                                    raise AssertionError("未回答的必要条件须明确进入复核任务")
+                                steps.append("empty_review")
+                                finding = "右正中神经肘上段损伤遗留右手肌瘫(肌力2级)"
+                                passage = next(p for p in context["sourcePassages"] if finding in p["text"])
+                                output.update(status="grade", clauseId="5.9.2.c", checks=[
+                                    {"conditionId": n["conditionId"], "quote": finding, "passageId": passage["passageId"],
+                                     "factIds": [], "relation": "synonym", "rationale": "核对完整损伤"}
+                                    for n in leaves(clauses["5.9.2.c"]["logic"]) if "conditionId" in n])
+                            elif nonunion == "empty_review":
+                                output.update(status="review", clauseId="5.9.2.c")
+                            else:
+                                node = next(n for n in leaves(clauses["5.9.2.c"]["logic"])
+                                            if "conditionId" in n and "正中神经" in n.get("text", ""))
+                                finding = "右正中神经肘上段损伤遗留右手肌瘫(肌力2级)"
+                                passage = next(p for p in context["sourcePassages"] if finding in p["text"])
+                                output.update(status="insufficient", clauseId=None, checks=[{
+                                    "conditionId": node["conditionId"], "quote": finding, "passageId": passage["passageId"],
+                                    "factIds": [], "relation": "synonym", "rationale": "先核对神经损伤"}])
+                    elif nonunion == "global_only_proof":
+                        if "5.9.2.c" in clauses:
+                            nodes = [n for n in leaves(clauses["5.9.2.c"]["logic"]) if "conditionId" in n]
+                            finding = "右正中神经肘上段损伤遗留右手肌瘫(肌力2级)"
+                            passage = next(p for p in context["sourcePassages"] if finding in p["text"])
+                            if "choices" in context:
+                                steps.append("global_only_proof")
+                                output.update(status="grade", clauseId="5.9.2.c", checks=[
+                                    {"conditionId": n["conditionId"], "quote": finding, "passageId": passage["passageId"],
+                                     "factIds": [], "relation": "synonym", "rationale": "核对完整损伤"}
+                                    for n in nodes])
+                            else:
+                                node = next(n for n in nodes if "正中神经" in n.get("text", ""))
+                                output.update(status="review", clauseId="5.9.2.c", checks=[
+                                    {"conditionId": node["conditionId"], "quote": finding, "passageId": passage["passageId"],
+                                     "factIds": [], "relation": "synonym", "rationale": "先核对神经损伤"}])
+                    elif unanswered_higher:
                         if any(r["clauseId"] == "5.9.2.c" for r in context.get("reviewRequests", [])):
                             steps.append("unanswered_review")
                             output.update(status="review", clauseId=None)
@@ -273,7 +312,7 @@ class GlobalAssessmentTest(unittest.TestCase):
                             node = next(n for n in nodes if ("正中神经" if not reviewing else "肌瘫") in n.get("text", ""))
                             if reviewing:
                                 request = next(r for r in requests if r["clauseId"] == "5.9.2.c")
-                                if not request.get("verifiedChecks"):
+                                if not any(p.get("status") == "satisfied" for p in request.get("verifiedProofs", [])):
                                     raise AssertionError("复核请求须携带已核验条件")
                                 steps.append("partial_review")
                             else:
@@ -282,10 +321,27 @@ class GlobalAssessmentTest(unittest.TestCase):
                                 "conditionId": node["conditionId"], "quote": partial_quote, "passageId": passage["passageId"],
                                 "factIds": [], "relation": "synonym", "rationale": "核对临床损伤及肌力记录"}])
                             if reviewing and nonunion == "repeated_proof":
-                                saved_id = next(iter(request["verifiedChecks"]))
+                                saved_id = next(p["conditionId"] for p in request["verifiedProofs"] if p["status"] == "satisfied")
                                 output["checks"].append({"conditionId": saved_id, "quote": "右手肌瘫",
                                     "passageId": passage["passageId"], "factIds": [], "relation": "direct",
                                     "rationale": "重复判断已核验条件"})
+                    elif nonunion in ("partial_negative", "partial_negative_not_minor") and "5.9.2.l" in clauses:
+                        requests = [r for r in context.get("reviewRequests", []) if r["clauseId"] == "5.9.2.l"]
+                        if requests:
+                            if not any(p.get("status") == "contradicted" for p in requests[0].get("verifiedProofs", [])):
+                                raise AssertionError("已核验的部分反证应保留到复核")
+                            steps.append("partial_negative_reused")
+                            output.update(status="review", clauseId="5.9.2.l")
+                        else:
+                            leaf = next(l for l in leaves(clauses["5.9.2.l"]["logic"])
+                                        if "conditionId" in l and "不愈合" in l.get("text", ""))
+                            finding = "未见右股骨骨折不愈合"
+                            passage = next(p for p in context["sourcePassages"] if finding in p["text"])
+                            output.update(status="not_minor" if nonunion == "partial_negative_not_minor" else "review",
+                                          clauseId=None if nonunion == "partial_negative_not_minor" else "5.9.2.l", checks=[{
+                                "conditionId": leaf["conditionId"], "status": "contradicted", "quote": finding,
+                                "passageId": passage["passageId"], "factIds": [], "relation": "contradiction",
+                                "rationale": "原文明确排除该条件"}])
                     elif nonunion == "negative_review":
                         if "exclusionCandidates" in context:
                             steps.append("global_negative")
@@ -444,6 +500,8 @@ class GlobalAssessmentTest(unittest.TestCase):
                         not (context.get("sourcePassagesScoped") and context.get("facts") == [] and
                              "reviewRequests" in context)):
                     output["status"] = "review"
+                if nonunion == "partial_negative_not_minor" and output.get("status") == "not_minor" and output.get("checks"):
+                    output["checks"].append(dict(output["checks"][0], rationale="重复说明同一引文"))
                 self.reply({"choices": [{"finish_reason": "stop", "message": {
                     "content": json.dumps(output, ensure_ascii=False)}}]})
 
@@ -484,13 +542,13 @@ class GlobalAssessmentTest(unittest.TestCase):
                 description = "右大腿骨骨折不愈合。"
             elif nonunion == "binding_review":
                 description = "左正中神经肘上段损伤。右手遗留肌瘫（肌力2级）。"
-            elif nonunion in ("partial_proof", "repeated_proof"):
+            elif nonunion in ("partial_proof", "repeated_proof", "global_only_proof", "empty_review", "silent_review"):
                 description = "右正中神经肘上段损伤遗留右手肌瘫（肌力2级）。"
             elif nonunion == "bare_with_evidence":
                 description += "右股骨骨折不愈合。"
             elif nonunion is True:
                 description += "右股骨骨折不愈合。"
-            elif nonunion in ("excluded", "negative_review"):
+            elif nonunion in ("excluded", "negative_review", "partial_negative", "partial_negative_not_minor"):
                 description += "未见右股骨骨折不愈合。未见右股骨骨折假关节。未见右股骨骨折慢性骨髓炎。"
             elif nonunion == "review_exclusion":
                 description += "右股骨骨折不愈合。未见右股骨骨折不愈合。"
@@ -526,6 +584,9 @@ class GlobalAssessmentTest(unittest.TestCase):
             except urllib.error.HTTPError as error:
                 self.fail(f"鉴定请求失败 {error.code} {error.read().decode(errors='replace')} {steps[-20:]}")
             diagnostics = result.get("retrievalDiagnostics") or {}
+            self.assertLessEqual(set(diagnostics.get("modelInputClauseIds") or []),
+                                 set(diagnostics.get("candidateClauseIds") or []),
+                                 "送达模型的条例必须出现在检索阶段记录中")
             if image_only:
                 self.assertIn("transcribed", steps)
                 self.assertEqual(result["status"], "needs_review")
@@ -567,6 +628,16 @@ class GlobalAssessmentTest(unittest.TestCase):
                 return result
             if nonunion == "negative_review":
                 self.assertIn("global_negative", steps)
+                return result
+            if nonunion in ("partial_negative", "partial_negative_not_minor"):
+                if nonunion == "partial_negative":
+                    self.assertIn("partial_negative_reused", steps, (result["status"], steps))
+                return result
+            if nonunion == "global_only_proof":
+                self.assertIn("global_only_proof", steps, (result["status"], steps))
+                return result
+            if nonunion in ("empty_review", "silent_review"):
+                self.assertIn("empty_review", steps, (result["status"], steps, diagnostics.get("retainedClauseIds")))
                 return result
             if nonunion in ("partial_proof", "repeated_proof"):
                 self.assertIn("partial_review", steps, (steps, result["status"]))
@@ -768,6 +839,30 @@ class GlobalAssessmentTest(unittest.TestCase):
         result = self.run_case("bare_with_evidence")
         self.assertEqual(result["status"], "preliminary")
         self.assertEqual(result["grade"], "重伤二级")
+
+    def test_global_comparison_can_complete_first_proof(self):
+        result = self.run_case("global_only_proof")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_empty_model_answer_gets_condition_tasks(self):
+        result = self.run_case("empty_review")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_unselected_grounded_candidate_gets_review_without_prior_grade(self):
+        result = self.run_case("silent_review")
+        self.assertEqual(result["status"], "preliminary")
+        self.assertEqual(result["grade"], "重伤二级")
+
+    def test_partial_exclusion_is_reused_in_review(self):
+        result = self.run_case("partial_negative")
+        self.assertNotEqual(result["status"], "not_minor")
+
+    def test_incomplete_negative_proposal_preserves_partial_exclusion(self):
+        result = self.run_case("partial_negative_not_minor")
+        self.assertNotEqual(result["status"], "not_minor")
+        self.assertEqual(result["retrievalDiagnostics"]["verifiedConditionProofCount"]["contradicted"], 1)
 
     def test_unanswered_grounded_higher_candidate_is_reviewed(self):
         result = self.run_case(False, unanswered_higher=True)

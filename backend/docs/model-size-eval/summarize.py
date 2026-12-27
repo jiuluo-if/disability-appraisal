@@ -18,7 +18,8 @@ BOOTSTRAPS = 10000
 def configuration(row):
     return tuple(str(row.get(key) or "") for key in
                  ("modelId", "pipeline", "codeSha256", "dataSha256", "partition")) + (
-                     json.dumps(row.get("inferenceConfig"), sort_keys=True, ensure_ascii=False),)
+                     json.dumps(row.get("inferenceConfig"), sort_keys=True, ensure_ascii=False),
+                     row.get("assessmentType") or "unknown",)
 
 
 def normalize_scoring(row):
@@ -32,10 +33,10 @@ def normalize_scoring(row):
 
 
 def configuration_label(key):
-    model, pipeline, code, data, partition, inference = key
+    model, pipeline, code, data, partition, inference, assessment = key
     settings = "unknown-settings" if inference == "null" else hashlib.sha256(inference.encode()).hexdigest()[:12]
     return " / ".join((model, pipeline or "legacy", code[:12] or "unknown-code",
-                       data[:12] or "unknown-data", partition or "all", settings))
+                       data[:12] or "unknown-data", partition or "all", settings, assessment))
 
 
 def percentile(values, probability):
@@ -165,6 +166,66 @@ def accuracy(rows, field="exactMatch"):
     return sum(int(row[field]) for row in rows) / len(rows) if rows else None
 
 
+def condition_diagnostics(rows):
+    """Count cases with observed reasons; absent snapshots remain unclassified."""
+    coverage = 0
+    conditions, global_reasons, review_reasons = Counter(), Counter(), Counter()
+    stage_runs, stage_reasons = Counter(), defaultdict(Counter)
+    for row in rows:
+        diagnostic = row.get("retrievalDiagnostics")
+        if not isinstance(diagnostic, dict):
+            continue
+        coverage += 1
+        reasons = set()
+        stages = defaultdict(set)
+        def collect_validation(value, stage):
+            if isinstance(value, dict):
+                reason = value.get("reason")
+                if isinstance(reason, str) and reason.isascii() and reason.replace("_", "").isalnum():
+                    stages[stage].add(reason)
+                stages[stage].update(item["reason"] for item in value.get("conditionValidation") or []
+                                     if isinstance(item, dict) and item.get("reason"))
+                collect_validation(value.get("validation"), stage)
+            elif isinstance(value, list):
+                for item in value:
+                    collect_validation(item, stage)
+        for batch in diagnostic.get("inputBatches") or []:
+            stage = "review" if batch.get("reviewProposal") else "initial"
+            stages[stage]  # Record observed stages even when no validation was returned.
+            collect_validation(batch.get("validation"), stage)
+            collect_validation(batch.get("additionalValidation"), "additional")
+            if batch.get("reviewProposal") or batch.get("reviewValidation"):
+                stages["review"].update(item["reason"] for item in batch.get("reviewValidation") or []
+                                        if item.get("reason"))
+        comparison = diagnostic.get("globalComparison")
+        for item in [*(diagnostic.get("comparisonRounds") or []), comparison]:
+            if not isinstance(item, dict):
+                continue
+            stages["global"]
+            collect_validation(item.get("pendingValidation"), "global")
+            collect_validation(item.get("pendingExclusions"), "global")
+            if item.get("pairwiseComparisons"):
+                stages["pairwise"]
+        if diagnostic.get("targetedReviewResults"):
+            stages["targetedReview"]
+        collect_validation(diagnostic.get("exclusionValidation"), "exclusion")
+        for stage, observed in stages.items():
+            stage_runs[stage] += 1
+            stage_reasons[stage].update(observed)
+            reasons.update(observed)
+        conditions.update(reasons)
+        rounds = list(diagnostic.get("comparisonRounds") or [])
+        rounds.append(diagnostic.get("globalComparison"))
+        global_reasons.update({item["validationReason"] for item in rounds
+                               if isinstance(item, dict) and item.get("validationReason")})
+        review_reasons.update({item["reason"] for item in diagnostic.get("exclusionValidation") or []
+                               if item.get("reason")})
+    return {"snapshotRuns": coverage, "unattributedRuns": len(rows) - coverage,
+            "conditionReasonRuns": dict(conditions), "globalReasonRuns": dict(global_reasons),
+            "exclusionReasonRuns": dict(review_reasons), "stageRuns": dict(stage_runs),
+            "stageReasonRuns": {stage: dict(counts) for stage, counts in stage_reasons.items()}}
+
+
 def paired_pipeline_deltas(rows_a, rows_b):
     """Descriptive changes on common runs only. Call after paired_difference validates the pair."""
     left = {(r["caseId"], r.get("repeatIndex", 0)): r for r in rows_a}
@@ -269,6 +330,7 @@ def pipeline_metrics(rows):
                                     for r in rows),
         "falseReject": refusals,
         "failureStages": dict(Counter(r["failureStage"] for r in rows if r.get("failureStage"))),
+        "conditionDiagnostics": condition_diagnostics(rows),
         "completedCases": len(complete),
         "repeatConsistent": sum(len({(r.get("actualStatus"), r.get("actualGrade"), r.get("errorCode"))
                                      for r in group}) == 1 for group in complete),
@@ -309,7 +371,7 @@ def main():
                 if line.strip():
                     row = normalize_scoring(json.loads(line))
                     if not args.model_ids or row["modelId"] in args.model_ids:
-                        groups[configuration(row) + (row.get("assessmentType") or "",)].append(row)
+                        groups[configuration(row)].append(row)
         for key, rows in sorted(groups.items()):
             print(json.dumps({"group": key, **pipeline_metrics(rows)}, ensure_ascii=False))
         return
@@ -413,6 +475,8 @@ def main():
     paired_details = []
     for index, left in enumerate(model_order):
         for right in model_order[index + 1 :]:
+            if left[-1] != right[-1]:
+                continue
             difference = paired_difference(by_model[left], by_model[right], 4200 + index)
             if difference:
                 observed, low, high, cases, clusters = difference

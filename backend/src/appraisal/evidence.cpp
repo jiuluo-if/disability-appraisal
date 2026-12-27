@@ -725,11 +725,13 @@ void Observation::diagnoses() const {
     if (contains(p.text, "骨折")) {
         // Preserve the original quotation while expanding an explicitly
         // shared fracture suffix into separate, independently scoped facts.
-        const auto findings = coordinatedFractureFindings(p.text);
-        if (!findings.empty() && !historic(p.text) && !negative(p.text) && !uncertain(p.text) &&
-            !otherSubject(p.text) && !hasAny(p.text, {"如果", "假设", "分别排除"})) {
+        for (const auto& statement : matches(p.text, R"([^,。;\n]+)")) {
+            const auto& quote = statement.group[0];
+            const auto findings = coordinatedFractureFindings(quote);
+            if (findings.empty() || historic(p.text) || negative(quote) || uncertain(p.text) ||
+                otherSubject(p.text) || hasAny(p.text, {"如果", "假设", "分别排除"})) continue;
             for (const auto& value : findings)
-                add(evidence, p, "diagnosis", value, p.text, "derived", 0);
+                add(evidence, p, "diagnosis", value, quote, "derived", statement.start);
         }
         const std::string spine =
             R"((?i)(?:(?:第\s*[0-9零〇一二两三四五六七八九十百]+\s*(?:颈|胸|腰)?椎)|(?:腰\s*[0-9零〇一二两三四五六七八九十百]+\s*椎(?:体)?)|(?:[CTLS]\s*\d+))[^,。;\n]{0,16}(?:左|右|双侧)?(?:横突|棘突|椎弓根|椎弓)(?:部)?骨折)";
@@ -1380,7 +1382,8 @@ bool Material::inScope(const Passage& p) const {
 }
 
 std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& rawQuote,
-                                const std::string& passageId, std::string* failureReason, bool functionalAbsence) {
+                                const std::string& passageId, std::string* failureReason, bool functionalAbsence,
+                                bool verifiedExclusion) {
     auto fail = [&](const char* reason) {
         if (failureReason) *failureReason = reason;
         return std::string{};
@@ -1390,13 +1393,15 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         !matches(quote, R"((?:未见|未发现|未提示|无明显|无)(?:关节)?(?:功能障碍|功能受损|活动受限|活动障碍))", 1).empty();
     if (functionalAbsence && !explicitAbsence)
         return fail("functional_absence_unconfirmed");
+    if (verifiedExclusion && (functionalAbsence || !negative(quote) || uncertain(quote)))
+        return fail("exclusion_unconfirmed");
     if (length16(quote) < 2 || length16(quote) > 240)
         return fail("quote_length_invalid");
     if (!material.reviewReason.empty())
         return fail("event_scope_unresolved");
     if (failureReason) *failureReason = "quote_not_found";
     for (const auto& p : material.passages) {
-        if (!passageId.empty() && p.id() != passageId)
+        if ((verifiedExclusion && p.source != "description") || (!passageId.empty() && p.id() != passageId))
             continue;
         if (!material.inScope(p) || p.priorHistoryStart >= 0 ||
             (!material.selectedEvent.empty() && p.event != material.selectedEvent)) {
@@ -1441,7 +1446,8 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
             continue;
         }
         const auto context = contextAt(p.text, pos, pos + quote.size());
-        if (historic(context) || (negative(context) && !explicitAbsence) ||
+        if (historic(context) || (negative(context) && !explicitAbsence && !verifiedExclusion) ||
+            (verifiedExclusion && (!negative(context) || uncertain(context))) ||
             (explicitAbsence && hasAny(context, {"并非", "不能说", "不能排除", "不排除", "无法排除",
                                                  "未见无", "未发现无", "未提示无", "不能认为无"})) ||
             uncertain(context) || riskQualified(context, quote) ||
@@ -1489,7 +1495,7 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
                 containedEntities.insert(fact.injuryEntity);
                 appendUnique(parents, fact.id);
             }
-            if (fact.evidence == quote && (!explicitAbsence || fact.field == "functional_absence")) {
+            if (!verifiedExclusion && fact.evidence == quote && (!explicitAbsence || fact.field == "functional_absence")) {
                 if (!fact.injuryEntity.empty())
                     entities.insert(fact.injuryEntity);
                 if (!existing || (!fact.injuryEntity.empty() && existing->injuryEntity.empty()))
@@ -1521,14 +1527,15 @@ std::string recordSemanticQuote(Evidence& evidence, const Material& material, co
         }
         if (containedEntities.size() != 1 && maximal.size() != 1)
             parents.clear();
-        auto& fact = add(evidence, p, explicitAbsence ? "functional_absence" : "clinical_finding", quote, quote, "reported",
+        auto& fact = add(evidence, p, explicitAbsence ? "functional_absence" : "clinical_finding", quote, quote,
+                         verifiedExclusion ? "excluded" : "reported",
                          length16(p.text.substr(0, pos)), {}, {}, {}, -1, FactOrigin::Model);
         fact.parents = std::move(parents);
         // A longer quote may contain an already identified injury. Preserve
         // that link only within one statement and when the entity is unique.
         if (containedEntities.size() == 1 && !hasAny(quote, {"。", "；", ";", "另见", "另有", "分别"}))
             fact.injuryEntity = *containedEntities.begin();
-        if (!fact.eligible)
+        if (!fact.eligible && !verifiedExclusion)
             return fail("quote_not_grade_eligible");
         return fact.id;
     }

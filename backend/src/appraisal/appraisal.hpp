@@ -152,13 +152,14 @@ struct WoundTotal {
 std::vector<WoundTotal> woundTotals(const Source& source, const std::vector<Fact>& facts);
 bool woundMatchesPredicate(const Fact& fact, const Json& groups);
 bool scalpParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts);
+bool facialParentsSupportTotal(const Fact& total, const std::vector<Fact>& facts);
 bool woundSupportsFinding(const Fact& fact, const std::string& finding);
 OrderedJson extractedFact(const Fact& fact);
 std::string factsDigest(const Evidence& evidence);
 void finalizeEvidence(Evidence& evidence);
 std::string recordSemanticQuote(Evidence& evidence, const Material& material, const std::string& quote,
                                 const std::string& passageId = "", std::string* failureReason = nullptr,
-                                bool functionalAbsence = false);
+                                bool functionalAbsence = false, bool verifiedExclusion = false);
 std::string recordVerifiedMeasurement(Evidence& evidence, const Passage& passage, const Json& predicate,
                                       const std::string& quote, double value, const std::string& parent);
 bool linkedFactForPassage(const Evidence& evidence, const std::string& factId, const std::string& passageId,
