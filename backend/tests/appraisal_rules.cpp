@@ -4785,5 +4785,24 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    {
+        const auto& standard = catalog("injury");
+        Material material(std::vector<Source>{{"description", normalize("左股骨头坏死。")}}, "");
+        const std::vector<Source> sources{{"description", normalize("左股骨头坏死。")}};
+        auto evidence = verify(material, sources, Json::array(), true, &standard);
+        Json checks = Json::array({{{"conditionId", "5.9.3.g:1"}, {"status", "contradicted"},
+            {"relation", "contradiction"}, {"quote", "左股骨头坏死"},
+            {"passageId", material.passages.front().id()}, {"factIds", Json::array()},
+            {"rationale", "原文明确记载股骨头坏死"}}});
+        const auto result = confirmModelClause(standard, material, evidence, "5.9.3.g", checks, true);
+        const auto proofs = result.diagnostics.value("validatedConditionProofs", Json::array());
+        if (std::none_of(proofs.begin(), proofs.end(), [](const Json& proof) {
+                return proof.at("check").at("conditionId") == "5.9.3.g:1" &&
+                       proof.at("state") == "contradicted" && !proof.at("facts").empty();
+            })) {
+            std::cerr << "A positive finding must retain a witness contradicting its negation\n";
+            return 1;
+        }
+    }
     return failures ? 1 : 0;
 }
