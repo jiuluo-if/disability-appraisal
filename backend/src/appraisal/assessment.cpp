@@ -771,6 +771,12 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             return checks;
         };
+        auto verifyChecks = [&](const std::string& id, const Json& checks, Evidence& trial) {
+            auto restored = restoreChecks(id, checks);
+            auto verified = confirmModelClause(standard, material, trial, id, restored, true);
+            rememberChecks(id, verified);
+            return verified;
+        };
         auto hasPotential = [&](const std::string& id) {
             const auto found = candidateStates.find(id);
             return found != candidateStates.end() && found->second.pending && !found->second.reviewOnly;
@@ -884,8 +890,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             for (const auto& [id, group] : byClause) {
                 auto trial = evidence;
-                const auto verified = confirmModelClause(standard, material, trial, id, group, true);
-                rememberChecks(id, verified);
+                verifyChecks(id, group, trial);
             }
         };
         Json inputBatches = Json::array();
@@ -1661,9 +1666,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     const auto checks = unresolvedChecks(id, answer.at("checks"));
                     gradingCitationsInInput = citationsValid(checks);
                     if (gradingCitationsInInput && !checks.empty()) {
-                        const auto restored = restoreChecks(id, checks);
-                        auto reviewed = confirmModelClause(standard, material, trialEvidence, id, restored, true);
-                        rememberChecks(id, reviewed);
+                        auto reviewed = verifyChecks(id, checks, trialEvidence);
                         conditionValidation = reviewed.diagnostics.value("conditionValidation", Json::array());
                         rememberPotential(id, conditionValidation, checks);
                     }
@@ -1680,9 +1683,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             scoped.push_back(check);
                     if (scoped.empty() || !citationsValid(scoped)) continue;
                     auto trial = evidence;
-                    auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, scoped, material, trial));
-                    auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-                    rememberChecks(id, verified);
+                    auto verified = verifyChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, scoped, material, trial), trial);
                     if (verified.status == "preliminary") {
                         storeProposal(std::move(verified), std::move(trial), Json::array());
                         additionalNeedsComparison = true;
@@ -1803,9 +1804,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         });
                         if (!hasNegative) continue;
                         auto trial = evidence;
-                        const auto restored = restoreChecks(id, group->second);
-                        const auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-                        rememberChecks(id, verified);
+                        auto verified = verifyChecks(id, group->second, trial);
                         Json negatives = Json::array();
                         for (const auto& proof : verified.diagnostics.value("validatedConditionProofs", Json::array()))
                             if (proof.at("state") == "contradicted") negatives.push_back(proof.at("check"));
@@ -1896,9 +1895,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                                                                 {"reason", "citation_outside_input"}}}));
                             continue;
                         }
-                        const auto restored = restoreChecks(id, checks);
-                        auto independent = confirmModelClause(standard, material, extraEvidence, id, restored, true);
-                        rememberChecks(id, independent);
+                        auto independent = verifyChecks(id, checks, extraEvidence);
                         inputBatches.back()["additionalValidation"].push_back({{"clauseId", id},
                             {"accepted", independent.status == "preliminary"}, {"validation", independent.diagnostics}});
                         if (independent.status != "preliminary") {
@@ -2479,9 +2476,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 // without selecting a grade. Validate it now;
                                 // the global comparison still decides applicability.
                                 auto trial = evidence;
-                                auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, checks, material, trial));
-                                auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-                                rememberChecks(id, verified);
+                                auto verified = verifyChecks(id, selectUnresolvedChecks(Json::array({candidate}), id, checks, material, trial), trial);
                                 if (verified.status == "preliminary") {
                                     storeProposal(std::move(verified), std::move(trial), Json::array());
                                     appendUnique(programConfirmedIds, id);
@@ -2566,10 +2561,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 // nonselected candidate. Retain it for the next global
                                 // choice instead of leaving it as an unresolved blocker.
                                 auto trial = evidence;
-                                auto restored = restoreChecks(otherId, selectUnresolvedChecks(
-                                    Json::array({alternative}), otherId, checks, material, trial));
-                                auto verified = confirmModelClause(standard, material, trial, otherId, restored, true);
-                                rememberChecks(otherId, verified);
+                                auto verified = verifyChecks(otherId, selectUnresolvedChecks(
+                                    Json::array({alternative}), otherId, checks, material, trial), trial);
                                 if (verified.status == "preliminary") {
                                     storeProposal(std::move(verified), std::move(trial), Json::array());
                                     appendUnique(programConfirmedIds, otherId);
@@ -2586,9 +2579,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                                 auto trial = evidence;
                                 auto checks = selectUnresolvedChecks(pending, id,
                                     locatedChecks(id), material, trial);
-                                const auto restored = restoreChecks(id, checks);
-                                auto verified = confirmModelClause(standard, material, trial, id, restored, true);
-                                rememberChecks(id, verified);
+                                auto verified = verifyChecks(id, checks, trial);
                                 comparison["pendingValidation"] = verified.diagnostics;
                                 if (verified.status == "preliminary") {
                                     appendUnique(programConfirmedIds, id);
