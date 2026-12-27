@@ -273,11 +273,14 @@ def replay_snapshot(cases, args):
     by_id = {case["caseId"]: case for case in cases}
     totals, reasons, combined_reasons, semantic_inputs, seen_cases = Counter(), Counter(), Counter(), Counter(), set()
     retrieval = Counter()
+    case_details = []
     with args.replay_snapshot.open(encoding="utf-8") as source:
         for line in source:
             if not line.strip():
                 continue
             row = json.loads(line)
+            if args.replay_pipeline and row.get("pipeline") != args.replay_pipeline:
+                continue
             case = by_id.get(row["caseId"])
             if case is None or case["assessmentType"] != row["assessmentType"]:
                 raise ValueError("回放病例与输入数据不匹配")
@@ -368,6 +371,22 @@ def replay_snapshot(cases, args):
                 retrieval["unreachable"] += not bool(targets & (initial | deferred))
                 retrieval["initialCandidates"] += len(initial)
                 retrieval["deferredCandidates"] += len(deferred)
+            if args.replay_case_details:
+                case_details.append({
+                    "caseId": case["caseId"], "historicalFailureStage": row.get("failureStage"),
+                    "proposals": [
+                        {"clauseId": proposals[i]["clauseId"], "status": proposal["status"],
+                         "unresolvedCause": proposal.get("unresolvedCause"),
+                         "reasons": dict(Counter(item["reason"] for item in
+                             proposal["validation"].get("conditionValidation", []) if "reason" in item))}
+                        for i, proposal in enumerate(result["replay"]) if i < individual_count
+                    ],
+                    "combined": [
+                        {"clauseId": proposals[i]["clauseId"], "status": proposal["status"],
+                         "unresolvedCause": proposal.get("unresolvedCause")}
+                        for i, proposal in enumerate(result["replay"]) if i >= individual_count
+                    ]
+                })
             for index, proposal in enumerate(result["replay"]):
                 combined = index >= individual_count
                 totals["combinedProposals" if combined else "proposals"] += 1
@@ -386,11 +405,16 @@ def replay_snapshot(cases, args):
                         statuses = {check.get("status", "missing") for check in checks
                                     if check.get("conditionId") == item.get("conditionId")}
                         semantic_inputs["+".join(sorted(statuses)) if statuses else "no_check"] += 1
+    if not seen_cases:
+        raise ValueError("所选诊断快照没有匹配的记录")
     if args.case_id and not set(args.case_id) <= seen_cases:
         raise ValueError("指定病例不在所选诊断快照中")
     totals["cases"] = len(seen_cases)
-    print(json.dumps({"mode": "offline-proposal-recheck", "counts": totals, "retrieval": retrieval, "reasons": reasons,
-                      "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}, ensure_ascii=False))
+    summary = {"mode": "offline-proposal-recheck", "counts": totals, "retrieval": retrieval, "reasons": reasons,
+               "combinedReasons": combined_reasons, "semanticInputs": semantic_inputs}
+    if args.replay_case_details:
+        summary["cases"] = case_details
+    print(json.dumps(summary, ensure_ascii=False))
 
 
 def main():
@@ -398,6 +422,8 @@ def main():
     parser.add_argument("--model-id", help="Name plus parameter count and GGUF SHA prefix")
     parser.add_argument("--replay-snapshot", type=Path, help="离线复核已有诊断快照，不调用模型")
     parser.add_argument("--replay-executable", type=Path, help="支持 --inspect 的 appraisal-rules-test 可执行文件")
+    parser.add_argument("--replay-pipeline", help="仅回放指定 pipeline，避免混合不同实验")
+    parser.add_argument("--replay-case-details", action="store_true", help="输出不含原文的逐例证明诊断")
     parser.add_argument("--base-url", default="http://127.0.0.1:5300")
     parser.add_argument("--data", type=Path, default=HERE / "cases.jsonl")
     parser.add_argument("--output", type=Path, default=HERE / "results.jsonl")
@@ -437,6 +463,8 @@ def main():
         parser.error("在线评测需要 --model-id")
     if args.replay_executable:
         parser.error("--replay-executable 需要 --replay-snapshot")
+    if args.replay_pipeline or args.replay_case_details:
+        parser.error("--replay-pipeline 和 --replay-case-details 需要 --replay-snapshot")
     data_hash = hashlib.sha256(args.data.read_bytes()).hexdigest()
     source = HERE.parents[1]
     standards = {
