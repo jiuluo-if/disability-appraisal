@@ -122,8 +122,9 @@ Json compactLogic(const Json& node, const std::string& clauseText, bool bindingP
         result["conditionId"] = node.at("conditionId");
     if (node.at("text") != clauseText)
         result["text"] = node.at("text");
-    if (node.at("state") != "not_extracted")
-        result["state"] = node.at("state");
+    const auto displayState = node.value("executionState", node.at("state").get<std::string>());
+    if (displayState != "not_extracted")
+        result["state"] = displayState;
     if (!resolved && node.at("locked") == true)
         result["locked"] = true;
     if (!resolved && node.value("measurementPending", false))

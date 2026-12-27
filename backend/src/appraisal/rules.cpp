@@ -1966,7 +1966,7 @@ Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* 
                 related |= fact.eligible && hasField(node.at("factMatch"), fact);
         const bool materialPresent = std::any_of(ctx.material.passages.begin(), ctx.material.passages.end(),
             [&](const Passage& p) { return ctx.material.inScope(p) && !p.text.empty(); });
-        logic["state"] = !materialPresent ? "material_missing" : related ? "semantic_pending" : "not_extracted";
+        logic["executionState"] = !materialPresent ? "material_missing" : related ? "semantic_pending" : "not_extracted";
     }
     return logic;
 }
@@ -2826,7 +2826,7 @@ Json evidenceCandidates(const Catalog& standard, const Material& material, const
         Json logic;
         if (opaque) {
             logic = {{"op", "condition"}, {"conditionId", id + ":0"}, {"index", 0},
-                     {"text", clause.at("text")}, {"state", "semantic_pending"}, {"locked", true},
+                     {"text", clause.at("text")}, {"state", "unknown"}, {"executionState", "semantic_pending"}, {"locked", true},
                      {"factIds", Json::array()}};
         } else {
             logic = modelLogic(annotation.at("logic"), ctx, index, &cache, id);
@@ -3078,7 +3078,9 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
     };
     auto failLeaf = [&](const Json& node, const char* reason) {
         if (validation)
-            leafFailures.push_back({{"conditionId", node.value("conditionId", std::string{})}, {"reason", reason}});
+            leafFailures.push_back({{"conditionId", node.value("conditionId", std::string{})}, {"reason", reason},
+                {"conditionState", node.value("state", std::string("unknown"))},
+                {"factIds", node.value("factIds", Json::array())}});
         return false;
     };
     if (candidates.empty() || !checks.is_array())

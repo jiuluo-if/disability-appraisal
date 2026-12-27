@@ -4739,12 +4739,14 @@ int main(int argc, char** argv) {
                             {"relation", "contradiction"}, {"quote", "右股骨未见骨折"},
                             {"passageId", material.passages.front().id()}, {"rationale", "原文明确排除右股骨骨折"}};
         if (!confirmExclusions(material, Json::array({candidate}), Json::array({check}), nullptr)) {
-            std::cerr << "An explicit source contradiction must be checked when a locked condition is unknown\n";
+            std::cerr << "An explicit source contradiction must be checked for an unknown condition\n";
             return 1;
         }
         auto satisfied = candidate;
         satisfied["logic"]["state"] = "satisfied";
-        if (confirmExclusions(material, Json::array({satisfied}), Json::array({check}), nullptr)) {
+        Json validation = Json::array();
+        if (confirmExclusions(material, Json::array({satisfied}), Json::array({check}), nullptr, false, &validation) ||
+            validation.empty() || validation.at(0).at("conditions").at(0).value("conditionState", "") != "satisfied") {
             std::cerr << "A verified positive condition must not be silently excluded\n";
             return 1;
         }
