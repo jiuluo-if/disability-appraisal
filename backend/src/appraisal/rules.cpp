@@ -1959,6 +1959,7 @@ Json modelLogic(const Json& node, const Context& ctx, size_t& index, LeafCache* 
             logic["measurementPending"] = true;
             // Internal evidence scope, omitted from the compact model input.
             logic["measurementPredicate"] = node.at("predicate");
+            if (node.contains("ageAdjustment")) logic["measurementAgeAdjustment"] = node.at("ageAdjustment");
         }
         bool related = false;
         if (node.contains("factMatch"))
@@ -2508,6 +2509,12 @@ std::optional<double> quotedMeasurement(const Json& node, const std::string& quo
     if (!fitsMeasurement(predicate, measurement, facts))
         return {};
     return value;
+}
+
+bool measurementCanExclude(const Json& predicate) {
+    const auto field = predicate.value("field", std::string{});
+    return !field.empty() && !predicate.contains("distinctMinimum") && field != "joint_function_loss_percent" &&
+           field != "fracture_site_count" && field != "fractured_rib_count" && field.rfind("scoped_", 0) != 0;
 }
 
 bool possibleLogic(const Json& node, const Context& ctx, const std::vector<Match>& passages) {
@@ -3144,6 +3151,45 @@ bool confirmExclusions(const Material& material, const Json& candidates, const J
         auto checkEvidence = [&](const Json& check) {
             const auto conditionText = node.value("text", std::string{});
             const auto quote = normalize(check.value("quote", std::string{}));
+            // A measured counterexample is useful only for the same identified
+            // injury and event. Recheck the target threshold and source here.
+            if (evidence && node.contains("measurementPredicate") && check.value("status", "") == "contradicted" &&
+                check.value("relation", "") == "contradiction" && !check.value("rationale", std::string{}).empty()) {
+                const auto& predicate = node.at("measurementPredicate");
+                Json targetNode = {{"predicate", predicate}, {"sourceText", conditionText}};
+                if (node.contains("measurementAgeAdjustment")) targetNode["ageAdjustment"] = node.at("measurementAgeAdjustment");
+                const auto passageId = check.value("passageId", std::string{});
+                const auto passage = std::find_if(material.passages.begin(), material.passages.end(), [&](const Passage& p) {
+                    return p.id() == passageId && p.source == "description" && material.inScope(p) && contains(p.text, quote);
+                });
+                if (measurementCanExclude(predicate) && passage != material.passages.end()) {
+                    const auto reading = quotedMeasurement(targetNode, quote, *passage, evidence->facts);
+                    const auto ages = eventAges(*evidence);
+                    const auto disputed = disputedFactIds(*evidence);
+                    for (const auto& fact : evidence->facts) {
+                        if (!reading || !fact.eligible || !fact.number || fact.injuryEntity.empty() || fact.event.empty() ||
+                            fact.event.front() == 'U' || disputed.count(fact.id) || !contains(fact.evidence, quote) ||
+                            !compare(*fact.number, "eq", *reading) || !fitsMeasurement(predicate, fact, evidence->facts) ||
+                            !std::any_of(fact.refs.begin(), fact.refs.end(), [&](const Json& ref) {
+                                return ref.value("passageId", std::string{}) == passageId;
+                            })) continue;
+                        const auto age = ages.find(fact.event);
+                        if (targetNode.contains("ageAdjustment") && (age == ages.end() || !age->second.injury)) continue;
+                        const auto limit = threshold(targetNode, age == ages.end() ? EventAges{} : age->second);
+                        if (!limit || compare(*reading, predicate.at("operator"), *limit)) continue;
+                        const bool conflict = std::any_of(evidence->facts.begin(), evidence->facts.end(), [&](const Fact& other) {
+                            return other.eligible && other.injuryEntity == fact.injuryEntity && other.event == fact.event &&
+                                   (other.side.empty() || fact.side.empty() || other.side == fact.side) &&
+                                   fitsMeasurement(predicate, other, evidence->facts) &&
+                                   compare(*other.number, predicate.at("operator"), *limit);
+                        });
+                        if (conflict) continue;
+                        negativeFacts.push_back(&fact);
+                        appendUnique(quotes, fact.evidence);
+                        return true;
+                    }
+                }
+            }
             const std::string negativePattern = R"((?:未见|未发现|未提示|未查见|未检出|否认|排除|不存在|没有|无明显|无(?!名))([^,。！？;、\n]{1,80}))";
             const auto negatives = matches(quote, negativePattern);
             if (!matches(conditionText, negativePattern, 1).empty())
@@ -4266,12 +4312,9 @@ Decision confirmModelClause(const Catalog& standard, const Material& material, E
                                            fitsMeasurement(predicate, other, evidence.facts) &&
                                            compare(*other.number, predicate.at("operator"), *target) == negativeMeasurement;
                                 });
-                            const auto field = predicate.at("field").get<std::string>();
                             // A single low reading cannot exclude an existential
                             // joint or a count of additional unobserved sites.
-                            const bool canExclude = field != "joint_function_loss_percent" && field != "fracture_site_count" &&
-                                field != "fractured_rib_count" && field.rfind("scoped_", 0) != 0;
-                            if (ageKnown && target && !conflicting && (!negativeMeasurement || canExclude) &&
+                            if (ageKnown && target && !conflicting && (!negativeMeasurement || measurementCanExclude(predicate)) &&
                                 compare(*value, predicate.at("operator"), *target) != negativeMeasurement) {
                                 const auto measuredId = recordVerifiedMeasurement(evidence, *passage, predicate,
                                     normalize(quote), *value, factId);

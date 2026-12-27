@@ -4827,6 +4827,17 @@ int main(int argc, char** argv) {
             std::cerr << "An objectively contradicted threshold must retain its measured witness " << result.diagnostics.dump() << '\n';
             return 1;
         }
+        auto scoped = evidence;
+        for (auto& fact : scoped.facts) { fact.injuryEntity = "I1"; fact.event = "E1"; }
+        const auto predicate = standard.findClause("5.2.5.c")->at("conditionLogic").at("logic").at("predicate");
+        Json leaf = {{"op", "condition"}, {"conditionId", "5.2.5.c:0"}, {"text", "右前臂创口长4cm以上"},
+                     {"state", "unknown"}, {"locked", true}, {"factIds", Json::array()}, {"measurementPredicate", predicate}};
+        Json candidate = {{"clauseId", "5.2.5.c"}, {"text", "右前臂创口长4cm以上"}, {"logic", leaf}};
+        if (!confirmExclusions(material, Json::array({candidate}), checks, &scoped) ||
+            confirmExclusions(material, Json::array({candidate}), checks, &evidence)) {
+            std::cerr << "Measured exclusion requires an identified injury and event\n";
+            return 1;
+        }
     }
     return failures ? 1 : 0;
 }
