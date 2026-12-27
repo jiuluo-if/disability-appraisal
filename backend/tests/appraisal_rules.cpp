@@ -835,10 +835,61 @@ int main(int argc, char** argv) {
         auto evidenceOptions = evidenceCandidates(standard, material, evidence, evidenceIds, &retrievalStages, &deferred);
         Json replayCandidates = evidenceOptions;
         for (const auto& candidate : deferred) replayCandidates.push_back(candidate);
+        // Historical snapshots use the unexpanded catalog's condition indices.
+        // Match complete leaf definitions, never infer a new index from position.
+        size_t legacyRemapped = 0, legacyUnmapped = 0;
+        std::map<std::string, std::map<std::string, std::string>> legacyMaps;
+        auto remapLegacy = [&](Json checks) {
+            if (!request.value("legacyConditionIds", false)) return checks;
+            for (auto it = checks.begin(); it != checks.end();) {
+                if (!it->is_object()) { it = checks.erase(it); ++legacyUnmapped; continue; }
+                const auto key = it->value("conditionId", std::string{});
+                const auto split = key.rfind(':');
+                if (split == std::string::npos) { it = checks.erase(it); ++legacyUnmapped; continue; }
+                const auto clauseId = key.substr(0, split);
+                auto [mapping, fresh] = legacyMaps.try_emplace(clauseId);
+                if (fresh) {
+                    auto leaves = [](const Json& root) {
+                        Json result = Json::array();
+                        std::function<void(const Json&)> visit = [&](const Json& node) {
+                            const auto op = node.value("op", std::string{});
+                            if ((op == "all" || op == "any") && node.contains("children"))
+                                for (const auto& child : node.at("children")) visit(child);
+                            else result.push_back(node);
+                        };
+                        visit(root);
+                        return result;
+                    };
+                    const auto* current = standard.findClause(clauseId);
+                    if (current) {
+                        for (const auto& original : standard.sourceDocument.at("clauses")) {
+                            if (original.at("id") != clauseId) continue;
+                            const auto before = leaves(Json(original.at("conditionLogic").at("logic")));
+                            const auto after = leaves(current->at("conditionLogic").at("logic"));
+                            for (size_t i = 0; i < before.size(); ++i) {
+                                size_t count = 0, match = 0;
+                                for (size_t j = 0; j < after.size(); ++j)
+                                    if (before[i] == after[j]) { ++count; match = j; }
+                                if (count == 1)
+                                    mapping->second[clauseId + ":" + std::to_string(i)] =
+                                        clauseId + ":" + std::to_string(match);
+                            }
+                            break;
+                        }
+                    }
+                }
+                const auto found = mapping->second.find(key);
+                if (found == mapping->second.end()) { it = checks.erase(it); ++legacyUnmapped; continue; }
+                if (found->second != key) ++legacyRemapped;
+                (*it)["conditionId"] = found->second;
+                ++it;
+            }
+            return checks;
+        };
         Json replay = Json::array();
         Json exclusionReplay = nullptr;
         if (request.contains("exclusionChecks")) {
-            const auto& checks = request.at("exclusionChecks");
+            const auto checks = remapLegacy(request.at("exclusionChecks"));
             // Match the production global scope, including source-only clauses.
             auto allCandidates = replayCandidates;
             Strings sourceIds, scopeIds;
@@ -861,7 +912,7 @@ int main(int argc, char** argv) {
         if (request.contains("proposals") && request.at("proposals").is_array()) {
             for (const auto& proposal : request.at("proposals")) {
                 auto trial = evidence;
-                auto checks = proposal.at("checks");
+                auto checks = remapLegacy(proposal.at("checks"));
                 // The original extraction is unavailable in this offline path.
                 // Rebind quotations to source passages without trusting old fact IDs.
                 for (auto& check : checks)
@@ -930,7 +981,8 @@ int main(int argc, char** argv) {
         Json facts = Json::array();
         for (const auto& fact : evidence.facts)
             facts.push_back(fact.json());
-        std::cout << Json{{"checks", checks}, {"facts", facts}, {"replay", replay}, {"exclusionReplay", exclusionReplay},
+        std::cout << Json{{"legacyRemappedChecks", legacyRemapped}, {"legacyUnmappedChecks", legacyUnmapped},
+                          {"checks", checks}, {"facts", facts}, {"replay", replay}, {"exclusionReplay", exclusionReplay},
                           {"candidateCount", candidates.size()},
                           {"candidateBytes", options.dump().size()}, {"candidateChecks", candidateChecks},
                           {"evidenceCandidateIds", evidenceIds}, {"evidenceCandidateBytes", evidenceOptions.dump().size()},
