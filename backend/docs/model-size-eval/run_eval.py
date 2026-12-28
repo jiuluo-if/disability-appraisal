@@ -236,25 +236,62 @@ def proposal_metrics(diagnostics, grades, expected_grade):
     }
 
 
+def reference_condition_reasons(allowed, diagnostics):
+    """Report observed condition reasons, without inferring medical causation."""
+    if not allowed:
+        return None
+    reasons = defaultdict(set)
+
+    def collect(validation, batch=None):
+        if not isinstance(validation, dict):
+            return
+        delivered = set((batch or {}).get("deliveredConditionIds") or [])
+        checked = {c.get("conditionId") for c in (batch or {}).get("checks") or []
+                   if isinstance(c, dict)}
+        for item in validation.get("conditionValidation") or []:
+            if not isinstance(item, dict):
+                continue
+            cid, reason = item.get("conditionId"), item.get("reason")
+            if not isinstance(cid, str) or not isinstance(reason, str):
+                continue
+            if not any(cid.startswith(clause + ":") for clause in allowed):
+                continue
+            reasons[cid].add(reason)
+            if reason == "semantic_unresolved" and cid in delivered and "checks" in (batch or {}) and cid not in checked:
+                reasons[cid].add("model_condition_unanswered")
+
+    collect(diagnostics)
+    for batch in diagnostics.get("inputBatches") or []:
+        if isinstance(batch, dict):
+            collect(batch.get("validation"), batch)
+    return {cid: sorted(values) for cid, values in sorted(reasons.items())} or None
+
+
 def failure_stage(allowed, expected_grade, actual_grade, actual_status, diagnostics, proposals, expected_status=None):
     """Locate a label mismatch without treating a stage failure as medical proof."""
+    if actual_status == "preliminary" and expected_status not in (None, "preliminary"):
+        return "false_release"
+    if actual_status == "not_minor" and expected_status not in (None, "not_minor"):
+        return "false_not_minor"
     if expected_status == "not_minor":
         if actual_status == "not_minor":
             return None
+        if "exclusionComparison" not in diagnostics and "inputBatches" not in diagnostics:
+            return "cause_unknown"
         comparison = diagnostics.get("exclusionComparison")
         if isinstance(comparison, dict) and comparison.get("status") == "not_minor":
             return "negative_global_validation_failed"
         if any(b.get("status") == "not_minor" for b in diagnostics.get("inputBatches") or []):
             return "negative_global_not_confirmed"
         return "negative_not_proposed"
-    if not allowed or not expected_grade or (actual_status == "preliminary" and actual_grade == expected_grade):
+    if actual_status == "preliminary" and actual_grade == expected_grade and expected_grade:
         return None
-    if actual_status == "not_minor":
-        return "false_not_minor"
+    if not allowed or not expected_grade:
+        return "cause_unknown" if actual_status != expected_status else None
     stages = ("candidateClauseIds", "retainedClauseIds", "programConfirmedClauseIds",
               "batchModelInputClauseIds", "globalModelInputClauseIds")
     if any(key not in diagnostics for key in stages):
-        return None
+        return "cause_unknown"
     retrieved, retained, confirmed, batch, global_input = (
         set(diagnostics[key] or []) for key in stages)
     if not allowed & retrieved:
@@ -732,6 +769,7 @@ def main():
                     "exactMatch": int(exact_match),
                     "scoringVersion": "strict-status-v3",
                     "errorSignals": error_signals(case, actual_status, actual_grade, diagnostics, evidence_recall),
+                    "referenceConditionReasons": reference_condition_reasons(allowed, diagnostics),
                     "statusMatch": int(actual_status == expected["status"]) if expected.get("status") is not None else None,
                     "gradeMatch": int(actual_grade == expected["grade"]) if expected["grade"] else None,
                     "clauseHit": int(bool(allowed.intersection(actual_clauses))) if allowed else None,
