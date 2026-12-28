@@ -791,12 +791,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
             }
             return checks;
         };
-        auto verifyChecks = [&](const std::string& id, const Json& checks, Evidence& trial) {
+        auto verifyRestoredChecks = [&](const std::string& id, const Json& checks, Evidence& trial) {
             restoreWitnesses(trial);
-            auto restored = restoreChecks(id, checks);
-            auto verified = confirmModelClause(standard, material, trial, id, restored, true);
+            auto verified = confirmModelClause(standard, material, trial, id, checks, true);
             rememberChecks(id, verified, trial);
             return verified;
+        };
+        auto verifyChecks = [&](const std::string& id, const Json& checks, Evidence& trial) {
+            return verifyRestoredChecks(id, restoreChecks(id, checks), trial);
         };
         auto hasPotential = [&](const std::string& id) {
             const auto found = candidateStates.find(id);
@@ -1649,10 +1651,14 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             primaryAlreadyStored = true;
                         }
                     }
-                    restoreWitnesses(trialEvidence);
-                    if (!primaryAlreadyStored)
-                        confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), restored, evidenceDriven);
-                    rememberChecks(selected.get<std::string>(), confirmed, trialEvidence);
+                    if (evidenceDriven && !primaryAlreadyStored) {
+                        confirmed = verifyRestoredChecks(selected.get<std::string>(), restored, trialEvidence);
+                    } else {
+                        restoreWitnesses(trialEvidence);
+                        if (!primaryAlreadyStored)
+                            confirmed = confirmModelClause(standard, material, trialEvidence, selected.get<std::string>(), restored, false);
+                        rememberChecks(selected.get<std::string>(), confirmed, trialEvidence);
+                    }
                 }
                 if (evidenceDriven) {
                     conditionValidation = confirmed.diagnostics.value("conditionValidation", Json::array());
@@ -3137,8 +3143,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                             }
                             if (visible) {
                                 auto trial = evidence;
-                                auto restored = restoreChecks(id, selectUnresolvedChecks(Json::array({*candidate}), id, checks, material, trial));
-                                auto verified = confirmModelClause(standard, material, trial, id, restored, true);
+                                auto verified = verifyChecks(id, selectUnresolvedChecks(Json::array({*candidate}), id, checks, material, trial), trial);
                                 bool blocked = false;
                                 if (verified.grade.is_string())
                                     for (const auto& [otherId, state] : candidateStates)
