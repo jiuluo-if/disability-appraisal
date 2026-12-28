@@ -2977,45 +2977,40 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 bestEvidence = std::move(*proposals[chosen].evidence);
                 separateConclusions = std::move(proposals[chosen].independent);
             }
-            // An opaque clause proposed as medically applicable cannot be
-            // silently discarded in favor of a lower verified grade.
             const auto selectedRank = comparisonValid && bestDecision.grade.is_string()
                 ? size_t(gradeRank(bestDecision.grade.get<std::string>())) : gradeOrder.size();
-            for (const auto& [id, candidate] : candidateStates)
-                if (candidate.pending && candidate.reviewOnly && size_t(gradeRank(candidate.grade)) < selectedRank) {
-                    bestDecision = baseDecision;
-                    bestDecision.status = "needs_review";
-                    appendUnique(bestDecision.warnings, "存在可能改变等级且条件尚待复核的条例。");
-                    comparisonValid = false;
-                    comparison["validationReason"] = "unresolved_review_only_clause";
-                    separateConclusions = Json::array();
-                    break;
-                }
-            if (comparisonValid)
-                for (const auto& [id, candidate] : candidateStates) {
-                    if (!candidate.pending || candidate.reviewOnly) continue;
-                    const auto rank = size_t(gradeRank(candidate.grade));
-                    // A lower nominal grade can still be the more specific
-                    // applicable clause for the same injury. Use the same
-                    // relevance test as the comparison, including when its
-                    // context budget prevented a complete review.
-                    bool affectsGrade = rank < selectedRank;
-                    if (rank > selectedRank)
-                        for (const auto& batch : batches)
-                            for (const auto& item : batch.candidates)
-                                if (item.at("clauseId") == id && reviewCanAffect(item, selectedRank))
-                                    affectsGrade = true;
-                    if (affectsGrade) {
-                        bestDecision = baseDecision;
-                        bestDecision.status = "needs_review";
-                        appendUnique(bestDecision.warnings, "可能改变等级的候选存在原文依据但必要条件尚未解决，需复核。");
-                        comparisonValid = false;
-                        comparison["validationReason"] = "unresolved_relevant_clause";
-                        comparison["unresolvedClauseId"] = id;
-                        separateConclusions = Json::array();
+            std::string blocker;
+            bool opaqueBlocker = false;
+            for (const auto& [id, candidate] : candidateStates) {
+                if (!candidate.pending) continue;
+                const auto rank = size_t(gradeRank(candidate.grade));
+                if (candidate.reviewOnly) {
+                    if (rank < selectedRank) {
+                        blocker = id;
+                        opaqueBlocker = true;
                         break;
                     }
+                    continue;
                 }
+                if (!comparisonValid || !blocker.empty()) continue;
+                bool affectsGrade = rank < selectedRank;
+                if (rank > selectedRank)
+                    for (const auto& batch : batches)
+                        for (const auto& item : batch.candidates)
+                            if (item.at("clauseId") == id && reviewCanAffect(item, selectedRank))
+                                affectsGrade = true;
+                if (affectsGrade) blocker = id;
+            }
+            if (!blocker.empty()) {
+                bestDecision = baseDecision;
+                bestDecision.status = "needs_review";
+                appendUnique(bestDecision.warnings, opaqueBlocker ? "存在可能改变等级且条件尚待复核的条例。"
+                    : "可能改变等级的候选存在原文依据但必要条件尚未解决，需复核。");
+                comparisonValid = false;
+                comparison["validationReason"] = opaqueBlocker ? "unresolved_review_only_clause" : "unresolved_relevant_clause";
+                if (!opaqueBlocker) comparison["unresolvedClauseId"] = blocker;
+                separateConclusions = Json::array();
+            }
             decision = std::move(bestDecision);
             if (haveAccepted && decision.status == "preliminary")
                 evidence = std::move(bestEvidence);
