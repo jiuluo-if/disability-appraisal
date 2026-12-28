@@ -917,6 +917,7 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
         Json inputBatches = Json::array();
         Strings globalModelIds, programConfirmedIds;
         std::string batchSelectedClause;
+        std::set<std::string> modelSelectedClauses;
         Json separateConclusions = Json::array();
         Strings deferredGlobalReviews;
         std::map<std::string, Strings> factPassages;
@@ -1668,6 +1669,16 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                         evidence = trialEvidence;
                 }
             }
+            if (evidenceDriven && answer.at("status") == "grade") {
+                if (selected.is_string() && std::find(allowed.begin(), allowed.end(), selected.get<std::string>()) != allowed.end())
+                    modelSelectedClauses.insert(selected.get<std::string>());
+                for (const auto& extra : answer.at("additionalSelections"))
+                    if (extra.contains("clauseId") && extra.at("clauseId").is_string()) {
+                        const auto id = extra.at("clauseId").get<std::string>();
+                        if (std::find(allowed.begin(), allowed.end(), id) != allowed.end())
+                            modelSelectedClauses.insert(id);
+                    }
+            }
             if (evidenceDriven && selected.is_string()) {
                 const auto id = selected.get<std::string>();
                 if (accepted) {
@@ -2204,9 +2215,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 for (const auto& candidate : batch.candidates)
                     if (hasPotential(candidate.at("clauseId").get<std::string>()) && reviewCanAffect(candidate, bestProposalRank))
                         pendingMayChangeGrade = true;
-            // Alternative proofs of the same clause already establish the
-            // same grade. Compare clauses or unresolved applicability instead.
-            const bool requiresExplicitComparison = !objectiveIds.empty() || additionalNeedsComparison || pendingMayChangeGrade;
             for (const auto& id : objectiveIds) {
                 appendUnique(programConfirmedIds, id);
             }
@@ -2235,7 +2243,13 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     comparison = {{"clauseId", batchSelectedClause}, {"source", "complete_batch_selection"}};
                 }
             }
-            comparisonValid = batchCompared || (uniqueProposals.size() == 1 && !requiresExplicitComparison);
+            // A proof produced by condition review is not a grade choice.
+            // Reuse a single proposal only if the model explicitly selected it.
+            const bool selectedSingle = uniqueProposals.size() == 1 &&
+                modelSelectedClauses.count(*uniqueProposals.begin()) != 0;
+            const bool requiresExplicitComparison = !objectiveIds.empty() || additionalNeedsComparison ||
+                pendingMayChangeGrade || (uniqueProposals.size() == 1 && !selectedSingle);
+            comparisonValid = batchCompared || (selectedSingle && !requiresExplicitComparison);
             if (!batchCompared && (uniqueProposals.size() > 1 || requiresExplicitComparison)) {
                 OrderedJson choices = OrderedJson::array();
                 OrderedJson comparisonEvidence = OrderedJson::array();
@@ -2820,6 +2834,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 }
             }
             } while (rebuildComparison);
+            if (!comparisonValid && !proposals.empty() && bestDecision.status != "needs_review") {
+                bestDecision = baseDecision;
+                bestDecision.status = "needs_review";
+                appendUnique(bestDecision.warnings, "已核验条件尚未获得模型的明确全案选择，需复核。");
+            }
             const bool haveAccepted = !proposals.empty();
             // Collect diagnostics once, including proposals resolved by global review.
             Json validatedProposals = Json::array();
