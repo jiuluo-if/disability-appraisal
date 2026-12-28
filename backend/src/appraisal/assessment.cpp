@@ -3002,10 +3002,11 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                     if (check.value("status", "") == "contradicted") exclusionChecks.push_back(check);
             // A plausible unresolved injury clause prevents a global negative
             // conclusion even when a different batch supplied exclusions.
-            bool globallyExcluded = globalNegativeProposed && !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
+            const bool exclusionEligible = globalNegativeProposed && !haveAccepted && input.type == "injury" && !exclusionChecks.empty()
                                     && std::none_of(candidateStates.begin(), candidateStates.end(), [](const auto& entry) {
                                         return entry.second.pending;
                                     });
+            bool globallyExcluded = false;
             // Inspect source examinations even when extraction found no negative fact.
             const bool reviewExclusion = !haveAccepted && revokedProposals.empty() && input.type == "injury" &&
                 !(completeBatchOutcome == "insufficient" && batches.size() == 1);
@@ -3025,8 +3026,6 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // Rebuild the scope globally, including partially supported
                 // alternatives from batches that did not propose exclusion.
                 auto globalScope = exclusionScope(allCandidates, exclusionChecks, &proofEvidence, &material);
-                if (globalScope.empty())
-                    globallyExcluded = false;
                 Strings ids, grades;
                 for (const auto& candidate : globalScope) {
                     ids.push_back(candidate.at("clauseId").get<std::string>());
@@ -3039,8 +3038,8 @@ Json assess(const Input& input, const Catalog& standard, const Model& model, con
                 // a possible final review packet.
                 const bool completeProof = !globalScope.empty() &&
                     confirmExclusions(material, globalScope, exclusionChecks, &proofEvidence, true,
-                                      globallyExcluded ? &exclusionValidation : nullptr, &coverageQuotes);
-                globallyExcluded = globallyExcluded && completeProof;
+                                      exclusionEligible ? &exclusionValidation : nullptr, &coverageQuotes);
+                globallyExcluded = exclusionEligible && completeProof;
                 if (globallyExcluded) exclusionQuotes = coverageQuotes;
                 if (!globallyExcluded && !completeNegativeDecision && !ids.empty()) {
                     OrderedJson packet = {{"assessmentType", input.type}, {"decisionScope", "case"},
